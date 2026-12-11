@@ -1,0 +1,18 @@
+# 原生-only 示例，不包含凭据，不替换现有生产配置或默认渠道。
+# 在网关目录、已有依赖环境中查看目录（不启动认证或任务）：
+# python -m orchestra.cli super --config config/providers.native.example.yaml --list-targets
+# 主动启动官方会话：同样的 --config，改用 --target claude-personal --cwd /path/to/project。
+# 浏览器渠道页由 serve 提供；服务的配置和账本应使用独立路径，不覆盖现有实例。
+settings:
+  env_file: null
+providers: {}
+execution_targets:
+  claude-personal:
+    agent: claude_code
+    gateway: claude-official
+    model: claude-opus-5-5
+    account: {mode: configured, ref: claude-code}
+    provider: null
+model_pools:
+  agentos-superior: [claude-personal]
+  agentos-subordinate: [claude-personal]

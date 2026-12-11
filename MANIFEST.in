@@ -1,0 +1,9 @@
+include LICENSE
+include THIRD_PARTY_NOTICES.md
+include praxismesh-plugin.toml
+include gw.sh
+recursive-include config *.example.yaml providers.mock.yaml
+recursive-include docs *.md
+recursive-include scripts *.py *.sh *.mjs *.md
+recursive-include staging *.py *.sh *.md *.service
+recursive-include tests *.py *.mjs

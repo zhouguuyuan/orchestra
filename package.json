@@ -1,0 +1,10 @@
+{
+  "name": "orchestra-browser-tests",
+  "private": true,
+  "scripts": {
+    "test:channels": "node tests/test_channel_console.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

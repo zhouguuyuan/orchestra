@@ -1,0 +1,162 @@
+# 真实渠道模板。⚠️ 这里**只出现环境变量名，绝不出现 key 本体**。
+# key 通过 shell 注入：
+#   export CLAUDE_PLAN_A_KEY=sk-ant-...
+#   export OPENAI_PLAN_A_KEY=sk-...
+#   export OPENAI_PAYG_KEY=sk-...
+
+providers:
+
+  claude_plan_a:
+    adapter: anthropic
+    base_url: https://api.anthropic.com
+    api_key_env: CLAUDE_PLAN_A_KEY
+    cache_domain: claude_workspace_a      # 同一 Workspace 的多个 key 共享 prompt cache
+    billing: plan
+    priority: 100
+    windows:
+      - {name: 5h,  seconds: 18000,  limit: 100,  mode: rolling}
+      - {name: 7d,  seconds: 604800, limit: 1000, mode: fixed}
+      - {name: 30d, seconds: 2592000, limit: 3000, mode: fixed}
+    models:
+      claude-opus-4-6:
+        capabilities: [tool_calling, vision, reasoning, long_context]
+        context: 200000
+      claude-sonnet-5-5:
+        capabilities: [tool_calling, vision, long_context]
+        context: 200000
+
+  claude_plan_b:
+    adapter: anthropic
+    base_url: https://api.anthropic.com
+    api_key_env: CLAUDE_PLAN_B_KEY
+    cache_domain: claude_workspace_b      # ⚠️ 换了 workspace = 换 cache 域 = 一次全额 cache miss
+    billing: plan
+    priority: 100
+    windows:
+      - {name: 5h,  seconds: 18000,  limit: 100,  mode: rolling}
+      - {name: 7d,  seconds: 604800, limit: 1000, mode: fixed}
+      - {name: 30d, seconds: 2592000, limit: 3000, mode: fixed}
+    models:
+      claude-opus-4-6:
+        capabilities: [tool_calling, vision, reasoning, long_context]
+        context: 200000
+
+  openai_plan_a:
+    adapter: openai
+    base_url: https://api.openai.com
+    api_key_env: OPENAI_PLAN_A_KEY
+    cache_domain: openai_org_a
+    billing: plan
+    priority: 90
+    windows:
+      - {name: 5h,  seconds: 18000,  limit: 200,  mode: rolling}
+      - {name: 7d,  seconds: 604800, limit: 2000, mode: fixed}
+    models:
+      gpt-5-6:
+        capabilities: [tool_calling, vision, structured_output, long_context]
+        context: 400000
+
+  paid_backup:
+    adapter: openai
+    base_url: https://api.openai.com
+    api_key_env: OPENAI_PAYG_KEY
+    cache_domain: openai_org_payg
+    billing: payg
+    priority: -1000
+    models:
+      gpt-5-6:
+        capabilities: [tool_calling, vision, structured_output, long_context]
+        context: 400000
+
+model_aliases:
+  smart:
+    - claude_plan_a/claude-opus-4-6
+    - claude_plan_b/claude-opus-4-6
+    - openai_plan_a/gpt-5-6
+    - paid_backup/gpt-5-6
+  fast:
+    - claude_plan_a/claude-sonnet-5-5
+    - openai_plan_a/gpt-5-6
+    - paid_backup/gpt-5-6
+
+# ---------------------------------------------------------------------------
+# 基础层新增旋钮（没写 = 旧行为逐位不变）
+# ---------------------------------------------------------------------------
+#
+# ① 一个账号两种协议：`protocols` 声明同一把 key 的原生入口。
+#    旧写法要为同一个账号写两个 provider（各记一本额度账）；现在一个就够。
+#
+#   deepseek:
+#     adapter: openai_compatible
+#     base_url: https://api.deepseek.com
+#     api_key_env: DEEPSEEK_API_KEY
+#     cache_domain: deepseek
+#     protocols:
+#       anthropic: https://api.deepseek.com/anthropic
+#     models: {deepseek-flash: {capabilities: [tool_calling]}}
+#
+# ② 跨协议翻译：允许把 Anthropic 客户端的请求翻成 OpenAI 上游（经 IR）。
+#    默认关闭。开了以后这个 provider 会成为**任何**协议的候选 ——
+#    它的准入/额度/熔断仍然照常生效。
+#
+#   some_openai_only:
+#     adapter: openai_compatible
+#     base_url: https://api.example.com
+#     api_key_env: EXAMPLE_KEY
+#     cache_domain: example
+#     translate: true          # ← 新增
+#     models: {some-model: {}}
+#
+# ③ 路由组：有序成员列表，成员可嵌套另一个组。routing 只支持 order / smart。
+#
+#   groups:
+#     claude-anywhere:
+#       members:
+#         - claude_plan_a/claude-opus-4-6
+#         - deepseek/deepseek-flash        # 需要上面的 anthropic 原生入口
+#       routing: order
+#
+# ④ 中间件：作用在 IR 上的请求/回复钩子（内置名）。没配 = 空链。
+#    ⚠️ 只作用于**跨协议翻译路径**；同协议直通不经过 IR，钩子不会运行。
+#
+#   middleware:
+#     - max_tokens_floor
+#
+# 验证：
+#   python -m orchestra.cli check --config config/providers.example.yaml
+#   python -m pytest tests/test_core_translation.py tests/test_gateway_translation.py tests/test_groups.py -q
+
+settings:
+  breaker_failure_threshold: 3
+
+# ─────────────────────────────────────────────────────────────────────
+# 控制面（整段可省 ⇒ 全默认值）
+# ─────────────────────────────────────────────────────────────────────
+control:
+  # 生命周期滞回：headroom 跌破 drain 就不接新会话，回到 recover 以上才恢复。
+  # ⛔ recover 必须 >= drain，相等会让 DRAINING 变成出不来的死状态（载入时直接报错）。
+  drain_headroom: 0.10
+  recover_headroom: 0.20
+  # 量化调度（见 README「控制面」）：一整管占「最大窗口满额」的比例。
+  # 0.0 = 关（默认）⇒ 退回纯 score 选人。
+  # 单个渠道可用同名的 provider 级字段覆盖。取值＝`drain_headroom × 最小窗的份额`
+  # （例：窗口 5h/7d/30d = 6/15/30、drain 0.10 ⇒ 0.10 × 6/30 = 0.02）：
+  # 这样「有整管」与「生命周期认为可用」才是同一把尺子。⚠️ 取成最小窗的满额份额
+  # （这里是 0.2）会让账号**动过一点用量就不再可激活**，流量改走别的档。
+  # ⛔ 别抄别的渠道的值，按它自己的 windows 现算。
+  activation_quantum: 0.0
+  # 连一整管都凑不齐时的应急门槛，以**块的比例**给出（0.5 = 半管）。
+  fragment_floor: 0.5
+  # PAYG 兜底的两道钱闸（默认都不限）。
+  payg:
+    daily_soft_limit_usd: null
+    daily_hard_limit_usd: null
+    mode: availability_first
+
+# ⛔ 通知默认全关。打开 Telegram 会把用量摘要**发到第三方**，并且必须走代理。
+# control:
+#   notify_desktop: true
+#   notify_telegram: true
+#   telegram_token_env: TG_TOKEN
+#   telegram_chat_id_env: TG_CHAT_ID
+#   notify_proxy: http://127.0.0.1:7890

@@ -1,0 +1,31 @@
+[Unit]
+Description=CPA v8 runtime（staging/cpa_ops.py serve 受管包装；仓库模板）
+Documentation=file:%h/.claude/AgentOS/orchestra/staging/cpa_ops.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# 始终运行部署实例，不从开发工作树启动生产服务。
+# 本模板不会自动安装；使用前应核对 vault 与实际实例配置。
+WorkingDirectory=%h/.claude/AgentOS/orchestra
+ExecStart=%h/.claude/AgentOS/orchestra/.venv/bin/python staging/cpa_ops.py serve --manifest %h/.claude/AgentOS/orchestra/staging/cpa-v8.manifest.json --vault-root %h/.local/share/agentos-secrets/cliproxyapi --runtime-root %t/cpa-v8
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+# 2026-11-09：exit 2 仅保留给 wrapper 的确定性校验错误。旧版本把超时与
+# 子进程 exit 2 也映射到 2，会误阻自愈；现在这些路径返回 1，vault/I/O 的
+# helper exit 75 也映射到 1。瞬态可重试，但 300s 内最多启动 5 次，避免刷屏。
+# 修复确定性错误/启动限流后用 systemctl --user reset-failed cpa-v8 再 start。
+RestartPreventExitStatus=2
+KillSignal=SIGTERM
+TimeoutStopSec=120
+MemoryMax=512M
+TasksMax=64
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

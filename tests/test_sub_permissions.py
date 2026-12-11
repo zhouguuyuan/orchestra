@@ -1,0 +1,94 @@
+"""CLI 按次工具授权接线；不调用真实模型、不授予全局权限。"""
+import io
+import json
+from types import SimpleNamespace
+
+import pytest
+from orchestra import cli, external_sub, sub_executor
+from orchestra.config import GatewayConfig
+from test_execution_targets import _write
+
+
+@pytest.mark.parametrize("mode", ["pool", "fixed", "legacy"])
+@pytest.mark.parametrize("grants", [[], ["run_command"], ["run_shell_command", "view_file"]])
+def test_cli_tool_grants_are_task_local_and_reach_seatmux(tmp_path, monkeypatch, capsys, mode, grants):
+    config_path = _write(tmp_path)
+    original_text = config_path.read_text()
+    cfg = GatewayConfig.load(config_path)
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    cfg.model_pools["agentos-subordinate"] = ("hydrogen4",)
+    if mode == "legacy":
+        cfg.execution_targets = {}
+    original = cfg.external_sub
+    calls = []
+
+    def run(spec, prompt, cwd):
+        calls.append((spec, prompt, cwd))
+        return {"status": "success", "response": "done", "account": "test-account", "native_exit_code": 0}, 0, ""
+
+    monkeypatch.setattr(cli, "_load", lambda _: cfg)
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("独立测试任务"))
+    monkeypatch.setattr(external_sub, "run_external_sub", run)
+    monkeypatch.setattr(sub_executor, "run_external_sub", run)
+    argv = ["sub", "--cwd", str(workspace), "--timeout", "30"]
+    if mode == "fixed":
+        argv += ["--model", "hydrogen4"]
+    for name in grants:
+        argv += ["--allow-tool", name]
+    args = cli.build_parser().parse_args(argv)
+    assert cli.cmd_sub(args) == 0
+    assert len(calls) == 1
+    assert calls[0][0].allowed_tools == tuple(grants)
+    assert calls[0][1:] == ("独立测试任务", str(workspace))
+    assert cfg.external_sub is original and original.allowed_tools == ()
+    assert config_path.read_text() == original_text
+    assert json.loads(capsys.readouterr().out)["status"] == "success"
+
+
+@pytest.mark.parametrize("name", ["", "*", "run_*", "--all", "run_shell_command --all"])
+def test_cli_invalid_tool_grant_is_rejected_before_execution(tmp_path, monkeypatch, capsys, name):
+    cfg = GatewayConfig.load(_write(tmp_path))
+    monkeypatch.setattr(cli, "_load", lambda _: cfg)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("非法授权不得启动任务")
+
+    monkeypatch.setattr(external_sub, "run_external_sub", forbidden)
+    args = SimpleNamespace(status=False, model=None, allow_tool=[name])
+    assert cli.cmd_sub(args) == 2
+    assert "工具" in capsys.readouterr().err
+
+
+def test_cli_unconfigured_seatmux_does_not_ignore_explicit_grants(tmp_path, monkeypatch, capsys):
+    cfg = GatewayConfig.load(_write(tmp_path))
+    cfg.external_sub = None
+    monkeypatch.setattr(cli, "_load", lambda _: cfg)
+    args = SimpleNamespace(status=False, model=None, allow_tool=["run_shell_command"])
+    assert cli.cmd_sub(args) == 2
+    assert "SeatMux" in capsys.readouterr().err
+
+
+def test_fixed_http_target_rejects_seatmux_grants_before_start(tmp_path, monkeypatch, capsys):
+    cfg = GatewayConfig.load(_write(tmp_path))
+    monkeypatch.setattr(cli, "_load", lambda _: cfg)
+    prompt = io.StringIO("不能在忽略授权参数后执行此任务")
+    monkeypatch.setattr(cli.sys, "stdin", prompt)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("非SeatMux目标不得静默忽略授权参数后启动")
+
+    monkeypatch.setattr(sub_executor, "run_target", forbidden)
+    args = SimpleNamespace(status=False, model="cpa-luna", allow_tool=["run_command"],
+        cwd=str(tmp_path), timeout=30, gateway_url="http://127.0.0.1:8000")
+    assert cli.cmd_sub(args) == 2
+    assert "SeatMux" in capsys.readouterr().err
+    assert prompt.tell() == 0
+
+
+def test_cli_status_does_not_accept_execution_grants(tmp_path, monkeypatch, capsys):
+    cfg = GatewayConfig.load(_write(tmp_path))
+    monkeypatch.setattr(cli, "_load", lambda _: cfg)
+    args = SimpleNamespace(status=True, allow_tool=["run_shell_command"])
+    assert cli.cmd_sub(args) == 2
+    assert "status" in capsys.readouterr().err

@@ -1,0 +1,83 @@
+# 全假上游配置：不接任何真实渠道、不需要任何真实 key，
+# 用来把整条链路（粘滞 / 额度 / 切换 / 兜底 / 流式）跑通并拿到读数。
+#
+#   python -m orchestra.cli mock --port 9101 --name plan_a --exhaust-after 3 &
+#   python -m orchestra.cli mock --port 9102 --name plan_b --exhaust-after 3 &
+#   python -m orchestra.cli mock --port 9103 --name payg &
+#   python -m orchestra.cli probe --config config/providers.mock.yaml
+#   python -m orchestra.cli serve --config config/providers.mock.yaml
+
+providers:
+
+  plan_a:
+    adapter: anthropic
+    base_url: http://127.0.0.1:9101
+    api_key_env: MOCK_KEY_A
+    cache_domain: mock_workspace_a
+    billing: plan
+    priority: 100
+    windows:
+      - {name: 5h,  seconds: 18000,  limit: 100,  mode: rolling}
+      - {name: 7d,  seconds: 604800, limit: 1000, mode: fixed}
+      - {name: 30d, seconds: 2592000, limit: 3000, mode: fixed}
+    models:
+      claude-opus-4-6:
+        capabilities: [tool_calling, vision, reasoning, long_context]
+        context: 200000
+
+  plan_b:
+    adapter: anthropic
+    base_url: http://127.0.0.1:9102
+    api_key_env: MOCK_KEY_B
+    cache_domain: mock_workspace_b
+    billing: plan
+    priority: 100
+    windows:
+      - {name: 5h,  seconds: 18000,  limit: 100,  mode: rolling}
+      - {name: 7d,  seconds: 604800, limit: 1000, mode: fixed}
+      - {name: 30d, seconds: 2592000, limit: 3000, mode: fixed}
+    models:
+      claude-opus-4-6:
+        capabilities: [tool_calling, vision, reasoning, long_context]
+        context: 200000
+
+  # 本例兜底沿用同协议直通；跨协议需显式 translate: true 并由 Core IR 转换。
+  # 未显式允许或无法表达必要语义的候选，会在发出请求前被路由拒绝。
+  paid_backup:
+    adapter: anthropic
+    base_url: http://127.0.0.1:9103
+    api_key_env: MOCK_KEY_PAYG
+    cache_domain: mock_payg_org
+    billing: payg
+    priority: -1000
+    # 按量付费不设窗口：它是兜底，不是被节流的对象
+    models:
+      claude-opus-4-6:
+        capabilities: [tool_calling, vision, reasoning, long_context]
+        context: 200000
+
+  gpt_backup:
+    adapter: openai_compatible
+    base_url: http://127.0.0.1:9103
+    api_key_env: MOCK_KEY_PAYG
+    cache_domain: mock_payg_org
+    billing: payg
+    priority: -1000
+    models:
+      gpt-5-6:
+        capabilities: [tool_calling, vision, structured_output, long_context]
+        context: 400000
+
+model_aliases:
+  # anthropic 协议这条线：两个 plan + 一个按量的同协议兜底
+  smart:
+    - plan_a/claude-opus-4-6
+    - plan_b/claude-opus-4-6
+    - paid_backup/claude-opus-4-6
+  # openai 协议这条线，走 /v1/chat/completions
+  gpt:
+    - gpt_backup/gpt-5-6
+
+settings:
+  # 一个 session 连续失败多少次才认为该 provider 坏了
+  breaker_failure_threshold: 3

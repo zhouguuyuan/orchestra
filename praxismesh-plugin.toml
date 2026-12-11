@@ -1,0 +1,24 @@
+schema_version = 1
+id = "orchestra"
+name = "Orchestra — PraxisMesh integration"
+version = "0.1.0"
+description = "独立 Orchestra 项目的可选 PraxisMesh 集成；提供原生 Harness 执行、派工与资源路由，不随平台捆绑。"
+requires_praxismesh = ">=2.0.0a1,<3"
+permissions = ["network", "process.execute", "workspace.read", "workspace.write"]
+profiles = []
+
+[[extensions]]
+id = "runtime"
+point = "runtime"
+kind = "declarative"
+handler = "capability.call"
+[extensions.config]
+capability = "gateway.runtime"
+
+[[extensions]]
+id = "guide"
+point = "context_provider"
+kind = "declarative"
+handler = "context.template"
+[extensions.config]
+template = "Orchestra 是独立 Harness 执行控制项目；本包提供可选 PraxisMesh 插件集成。安装快照不会执行代码或启动网关。请另行安装可信发行包，并使用 orchestra-praxismesh --data-home PATH run TASK --runtime orchestra --gateway-config PATH。权限、账号、服务启动与业务验收仍分别检查。"

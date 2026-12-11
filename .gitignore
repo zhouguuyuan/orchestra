@@ -1,0 +1,27 @@
+# 本地运行资料与生成物；公开文件由源仓白名单显式导入。
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite*
+*.log
+config/*
+!config/providers.example.yaml
+!config/providers.mock.yaml
+!config/providers.native.example.yaml
+staging/results/
+staging/upstreams/
+staging/panel/
+staging/providers.*.yaml
+staging/*.settings.json
+staging/*.manifest.json

@@ -1,0 +1,123 @@
+"""测试夹具：起真实进程的假上游。
+
+E2E 必须打**真的 HTTP**，不能把上游 mock 在内存里 —— 否则「首包之前能切」
+「429 头解析」「SSE usage 结算」这些真正会出问题的地方全都测不到。
+"""
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class MockUpstream:
+    def __init__(self, name: str, port: int, proc: subprocess.Popen) -> None:
+        self.name = name
+        self.port = port
+        self.proc = proc
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def reset(self) -> None:
+        req = urllib.request.Request(f"{self.base_url}/_mock/reset", method="POST", data=b"")
+        urllib.request.urlopen(req, timeout=5).read()
+
+    def stats(self) -> dict:
+        import json
+
+        with urllib.request.urlopen(f"{self.base_url}/_mock/stats", timeout=5) as r:
+            return json.loads(r.read())
+
+    def set_fail_mode(self, mode: str = "none") -> None:
+        """运行期改判词 —— 「上游先坏、后来好了」只能靠这个入口摆出来。"""
+        req = urllib.request.Request(
+            f"{self.base_url}/_mock/fail?mode={mode}", method="POST", data=b""
+        )
+        urllib.request.urlopen(req, timeout=5).read()
+
+
+class MockFarm:
+    def __init__(self) -> None:
+        self.procs: list[subprocess.Popen] = []
+        self.mocks: dict[str, MockUpstream] = {}
+
+    def start(self, name: str, **opts) -> MockUpstream:
+        port = free_port()
+        cmd = [sys.executable, "-m", "orchestra.mock_upstream",
+               "--port", str(port), "--name", name]
+        for k, v in opts.items():
+            if v is None:
+                continue
+            cmd += [f"--{k.replace('_', '-')}", str(v)]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+        proc = subprocess.Popen(
+            cmd, cwd=ROOT, env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        mu = MockUpstream(name, port, proc)
+        self.procs.append(proc)
+        self.mocks[name] = mu
+        _wait_ready(mu)
+        return mu
+
+    def stop(self) -> None:
+        for p in self.procs:
+            p.terminate()
+        for p in self.procs:
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+
+def _wait_ready(mu: MockUpstream, timeout_s: float = 30.0) -> None:
+    deadline = time.time() + timeout_s
+    last: Exception | None = None
+    while time.time() < deadline:
+        if mu.proc.poll() is not None:
+            err = mu.proc.stderr.read().decode("utf-8", "replace") if mu.proc.stderr else ""
+            raise RuntimeError(f"假上游 {mu.name} 启动即退出：\n{err[-2000:]}")
+        try:
+            urllib.request.urlopen(f"{mu.base_url}/_mock/stats", timeout=1).read()
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(0.15)
+    raise RuntimeError(f"假上游 {mu.name} 未在 {timeout_s}s 内就绪：{last}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def mock_keys():
+    """假上游不校验 key，但网关侧必须有一个非空值才会发请求。"""
+    for name in ("MOCK_KEY_PLAN_A", "MOCK_KEY_PLAN_B", "MOCK_KEY_PLAN_C",
+                 "MOCK_KEY_PAYG", "MOCK_KEY_A", "MOCK_KEY_B"):
+        os.environ.setdefault(name, "sk-mock-test")
+    yield
+
+
+@pytest.fixture(scope="session")
+def farm():
+    f = MockFarm()
+    try:
+        yield f
+    finally:
+        f.stop()

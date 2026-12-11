@@ -1,0 +1,12 @@
+schema_version = 1
+distribution = "orchestra-harness"
+version = "0.1.0"
+
+[runtime]
+name = "orchestra"
+module = "orchestra.cli"
+arguments = ["sub", "--config", "{config}", "--cwd", "{cwd}", "--timeout", "{timeout}", "--gateway-url", "{gateway_url}"]
+
+[configuration]
+filename = "providers.yaml"
+content = "settings:\n  env_file: ''\nproviders: {}\nmodel_aliases: {}\n"

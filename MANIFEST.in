@@ -1,6 +1,7 @@
 include LICENSE
 include THIRD_PARTY_NOTICES.md
 include praxismesh-plugin.toml
+include praxismesh-deployment.toml
 include gw.sh
 recursive-include config *.example.yaml providers.mock.yaml
 recursive-include docs *.md

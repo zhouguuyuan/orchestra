@@ -7,6 +7,9 @@ name = "orchestra"
 module = "orchestra.cli"
 arguments = ["sub", "--config", "{config}", "--cwd", "{cwd}", "--timeout", "{timeout}", "--gateway-url", "{gateway_url}"]
 
+[service]
+module = "orchestra.service"
+
 [configuration]
 filename = "providers.yaml"
 content = "settings:\n  env_file: ''\nproviders: {}\nmodel_aliases: {}\n"

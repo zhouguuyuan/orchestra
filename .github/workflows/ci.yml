@@ -1,0 +1,30 @@
+name: Orchestra
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: lscpu && free -h && uptime && df -h .
+      - run: python -m pip install '.[dev]'
+      - name: Check independent configuration and service commands
+        run: python -m pytest tests/test_config.py tests/test_service_commands.py tests/test_cli_probe.py -q
+      - name: Check native channel contracts without accounts
+        run: python -m pytest tests/test_official_auth.py tests/test_official_channels.py tests/test_super_session.py -q
+      - name: Check deployment evidence and owned restart boundaries
+        run: python -m pytest tests/test_staging_code_binding.py tests/test_staging_promote.py tests/test_staging_tool_regressions.py -q
+      - run: python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orchestra-python
+          path: dist/*
+      - if: always()
+        run: free -h && uptime

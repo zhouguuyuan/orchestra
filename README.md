@@ -15,12 +15,19 @@ Orchestra 是独立的 MIT 开源项目，不是 PraxisMesh 的内置组件，�
 
 ## 安装与可选平台集成
 
+用 `pipx` 将可信的项目版本安装为 PATH 上的常驻命令；不需要每次进入源码目录：
+
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install .
-.venv/bin/orchestra --help
-.venv/bin/orchestra check --config config/providers.mock.yaml
+pipx install git+https://github.com/zhouguuyuan/orchestra.git
+orchestra --help
+orchestra on
+orchestra status
+orchestra off
 ```
+
+`on/off/status` 管理 Orchestra 自己创建的用户级 systemd 服务；默认数据根为 `ORCHESTRA_HOME` 或 XDG 的 `orchestra/`，服务只监听本机，不接管旧网关。`on` 不改客户端 settings、不导入认证；空白配置启动后软件可就绪但 Provider 仍未配置。使用 `--home` 可显式选择独立实例，`on --config PATH` 选择自己的配置。没有可用用户级 systemd 时明确失败，不退化成无人管理的后台进程。旧账本看板仍可使用 `orchestra status --config PATH`。
+
+源码开发可使用隔离 venv 安装 `.[dev]`；`gw.sh` 只保留为源码维护便捷入口，不再是日常使用前提。
 
 产品名 **Orchestra**；Python 发行包为 **`orchestra-harness`**，导入包和主 CLI 为 **`orchestra`**。原 `llm_gateway` 源码不再由 PraxisMesh 捆绑；新发行不自动修改旧服务、生产配置、账本或客户端设置。历史协议和生产模型池 alias 不是包名，不因改名重写。
 

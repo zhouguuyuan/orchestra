@@ -8,7 +8,7 @@ Orchestra 独立运行不需要 PraxisMesh。这里的 Manifest、部署描述�
 
 平台按自身随包发布的索引下载固定 Git commit，检查 Manifest，建立插件专有 Python 环境，安装本项目依赖，保留私有安装日志，再启用插件并接入同一 Task/Run/Events 与原生收据。不会在平台解释器内 import 第三方包，也不会复制账号或安装实例。
 
-首次部署生成独立的空白 `providers.yaml`，结果为 `installed_unconfigured`：**软件与平台接线已安装，Provider 认证和模型目标尚未配置。** 不冒称模型已可用，不扫描已有账号或自动接管正在运行的网关。后续在这个私有配置中明确选择自己的认证和目标；原生权限、费用和真实任务验收仍分别执行。
+部署同时启动由该插件拥有的用户级常驻服务并做本机健康检查；常用命令为 `praxismesh orchestra on / off / status`，工作台有对应按钮。独立模式使用 `orchestra on / off / status`，无需进入源码目录；两种入口复用同一个服务模块。首次部署生成独立的空白 `providers.yaml`，结果为 `installed_unconfigured`：**软件与平台接线已安装，Provider 认证和模型目标尚未配置。** 不冒称模型已可用，不扫描已有账号或自动接管正在运行的网关。后续在这个私有配置中明确选择自己的认证和目标；原生权限、费用和真实任务验收仍分别执行。
 
 CLI 等价入口（从 PraxisMesh 源码根）：
 

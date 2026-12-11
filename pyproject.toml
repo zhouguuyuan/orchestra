@@ -23,7 +23,7 @@ Issues = "https://github.com/zhouguuyuan/orchestra/issues"
 PraxisMesh = "https://github.com/zhouguuyuan/praxis-mesh"
 
 [project.scripts]
-orchestra = "orchestra.cli:main"
+orchestra = "orchestra.command:main"
 orchestra-praxismesh = "orchestra.praxismesh_plugin:main"
 
 [build-system]

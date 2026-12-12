@@ -1,0 +1,57 @@
+# 当前主会话的原生模型池
+
+## 入口与启用
+
+当前 CC 作为前端继续负责消息展示、权限、业务工具和会话历史；Orchestra 作为其已有 Messages 端点选择 Super 池。不是启动另一个需要用户操作的主会话，也不把子任务结果复制进前端。
+
+先安装 [CliWeave](https://github.com/zhouguuyuan/cliweave) 原生插件（Python 3.11+；可安装其 wheel 或 Orchestra 的 `native` extra）。连接、认证、进程清理与模型桥只有 CliWeave 一份实现；Orchestra 保留池策略、费用门禁和服务端工具适配。缺少插件时普通 HTTP 网关仍可运行，显式启用原生桥会返回可操作的安装错误。
+
+在实例候选配置的 `settings` 中显式启用，经 `orchestra publish` 发布：
+
+```yaml
+settings:
+  native_claude_bridge: true
+```
+
+池顺序仍只有一份真源：`model_pools.agentos-superior`。`claude-official` 目标仍为 `provider: null`；它通过未修改的本机 Claude Code 连接官方服务，不成为持有订阅 token 的 HTTP provider。关闭开关并发布即可回退到原来的原生 CLI/API 分离行为。未启用时旧配置行为不变。
+
+启用后，`orchestra super` 让交互 CC 连接完整的 `agentos-superior` 网关入口，而不是 exec 池首位。已经连接同一实例、请求该池的 CC 不需要重新开终端；服务升级后后续请求消费新路径。它不能改变连接其他端点或固定其他模型入口的会话，也不能在一次已在生成的模型推理中途迁移隐藏状态。
+
+## 回复和工具路径
+
+1. 当前 CC 的 Messages 请求进入网关。
+2. 选中官方目标后，网关在私有临时目录启动官方 CLI。认证、刷新与模型请求留在 CLI；不读取或复制原生凭据，不改 HOME、登录、托管策略或嵌套保护。
+3. CLI 的 partial `stream-json` 文本事件转换为同一 HTTP 连接上的 SSE，前端增量显示，不等待完成后粘贴 `result`。
+4. CLI 仅拥有显式声明的 MCP 中继工具，没有内置业务工具。每个调用通过私有 Unix socket 交回网关，再以原始名称及新 `tool_use_id` 返回当前 CC。工具输入按调用方 JSON Schema 校验。
+5. 当前 CC 执行自己的权限流程和工具，把 `tool_result` 发回。网关按会话及待处理 ID 唯一匹配，唤醒原来的 MCP 调用；不重新提交业务任务。
+6. 原生 CLI 的有效成功终态与退出码共同决定完成；HTTP 200、进程启动或文本本身不算成功。取消、断连、超时和服务关闭回收本次自有进程组、待处理调用和临时目录。
+
+只允许中继工具不等于批准业务工具：内部 MCP 回调不执行文件、Shell 或网络业务操作；真正授权仍在当前 CC。原生拒绝不能通过换目标绕过。
+
+## 额度顺流与不重放
+
+只有官方 CLI 明确返回限流/额度拒绝，且**当前模型回合**尚未交出任何文字或工具时，才冷却该目标并继续 canonical 池。前一回合已由调用方执行的工具及其结果可以作为完整历史交给后继，不能重新执行它们。已有 CC 从原 HTTP 后端接入时，完整配对的外部工具历史也可导入；本桥生成的 `toolu_cw_` ID 则必须匹配原活动会话，丢失后不能借导入来重启任务。没有重置时刻时短暂冷却 60 秒，**不声称**这是额度重置时间。连续 HTTP 后继复用已有有序路由、用量和付费门禁，不启用新费用或绕过预算。
+
+认证失败、权限拒绝、超时、协议损坏、未知启动状态，以及已交出文字或工具后的错误，不跨目标重放。错误保留为 HTTP 错误或 SSE error，不补成功终态。
+
+## 当前边界
+
+- 首次导入的是调用方完整有序历史的 JSON 表示，并把文本 system 作为 CLI 系统指令；不是原生 Messages 字节直通，不迁移模型隐藏状态或内部缓存。
+- 原生工具按 MCP 名称映射，工具调用及结果回到原前端。调用方扩展结果块（如 `tool_reference`）以 JSON 文本完整交给内部 CLI，不伪称其为 CLI 原生扩展协议。
+- 首版对直接图片、文档、音视频历史显式报 `unsupported_native_content`，不会把 base64 当文本后声称视觉成功。系统指令须为文本。
+- 原生工具轮被暂停时，不能重启网关来保住那个子进程；升级应在当前请求结束后进行。未经服务端终态证明的切换保持未验证。
+- 客户端按原池别名显示模型，不能把别名当 served-model 证明。响应 `x-gateway-provider`、`x-gateway-model` 与服务日志的 `native_bridge_selected` 用于核对实际路径；实际模型只取原生事件，未返回则未知。
+
+## 针对性验证
+
+```bash
+python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py
+```
+
+合成测试覆盖流式文字、同一前端工具往返、完整历史传给 HTTP 后继、首位明确限流、冷却、权限/认证/半途失败不重放，以及断连清理。合成 CLI 不证明真实订阅或所有前端功能；真实验收还须使用已登录的原生 CLI，通过实际 HTTP/SSE 入口完成工具往返，并分别标注真实模型与受控故障注入证据。
+
+## 参考与选择
+
+复用现有 `NativeMessages` 的工具续接、会话互斥及 HTTP 路由；保留未修改的官方 CLI。采用官方 [程序化 CLI 流](https://code.claude.com/docs/en/headless) 与 [MCP](https://modelcontextprotocol.io/specification/2025-06-18/basic) 的 stdio/Unix socket 中继，不引入另一套 OAuth 或完整 Agent SDK 依赖。
+
+[Claude Code 模型配置](https://code.claude.com/docs/en/model-config) 明确 `fallbackModel` 不处理 billing/rate-limit，所以不能用它替代本池。研究还定位了 [MendCode 的事件适配](https://github.com/MendCode/MendCode/blob/19f33d8c4f7569b423076b2133c10318e9664a60/packages/engine-claude/src/protocol.ts)；仅作为事件形状参考链接，未复制源码。未采用会跳过权限的第三方包装器。

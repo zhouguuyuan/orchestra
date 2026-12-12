@@ -14,7 +14,7 @@ orchestra sub --status
 
 浏览器地址为 `orchestra url` 的输出加 `/channels`。默认 Super 使用 `model_pools.agentos-superior` 的首位；Sub 使用同一运行配置的完整 Sub 池。官方 Claude 目标指定 `claude-opus-5-5`，通过未修改的本机 Claude Code 执行，认证与请求归官方 CLI。
 
-已配置的 Claude Pro CLI-only 目标不会成为 HTTP provider。仍在 API 网关中的既有会话继续使用 API 目标，不会把它们的上下文自动搬到 Pro。要开始新的原生首选会话，使用 `orchestra super`；`claudex` 本机便捷入口也转交它。显式 API 会话用 `orchestra super --channel gateway`。
+默认的 Claude Pro CLI-only 目标不会成为持有订阅凭据的 HTTP provider。显式启用 `settings.native_claude_bridge: true` 后，已连接该实例 Super 池的 CC 主会话可通过未修改的原生 CLI 模型后端接收增量回复、续接工具并在明确限流且尚未输出时顺流到后继；详见[主会话模型池](main-session-pool.md)。未启用时仍保持原生/API 分离。`orchestra super` 与转交它的 `claudex` 消费这项设置；显式网关入口是 `orchestra super --channel gateway`。
 
 直接运行未包装的 `claude` 仍遵循其自身设置，不能把一个 HTTP alias 当成 Pro。Orchestra 不修改正在运行会话的账号，不为认证或任务验证清除嵌套保护。
 

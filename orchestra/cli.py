@@ -1096,7 +1096,13 @@ def cmd_super(args) -> int:
             if pool:
                 if args.model:
                     raise ValueError("默认 Super 池的模型由 canonical 目录决定；覆盖模型须显式指定 --channel")
-                session = prepare_target_session(cfg, pool[0], args.cwd, args.gateway_url)
+                from .claude_bridge import bridge_enabled, bridges
+
+                if bridge_enabled(cfg) and any(bridges(cfg, cfg.execution_targets[item]) for item in pool):
+                    # 交互主会话连接同一池，不再在启动时 exec 首位而丢失后继。
+                    session = prepare_session("gateway", args.cwd, "agentos-superior", args.gateway_url)
+                else:
+                    session = prepare_target_session(cfg, pool[0], args.cwd, args.gateway_url)
             else:
                 # 仅有 HTTP alias 的兼容配置仍可使用，但不会覆盖已配置的原生首选。
                 session = prepare_session("gateway", args.cwd, args.model, args.gateway_url)
@@ -1112,7 +1118,8 @@ def cmd_super(args) -> int:
                 print(json.dumps(status, ensure_ascii=False), file=sys.stderr)
             if args.status or code:
                 return code
-        print(f"Super 渠道：{session.channel}；仅本进程绑定，不更改全局配置，不自动切换渠道。",
+        switching = "池内切换由运行中网关策略决定。" if session.channel == "gateway" else "不自动切换渠道。"
+        print(f"Super 渠道：{session.channel}；仅本进程绑定，不更改全局配置；{switching}",
               file=sys.stderr)
         replace_with_native(session, login=args.login, print_mode=args.print_mode,
                             prompt=args.prompt, resume=args.resume)

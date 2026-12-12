@@ -5,9 +5,7 @@ import json
 import math
 import os
 import shutil
-import signal
-import subprocess
-import time
+import subprocess as subprocess  # 保留旧测试/调用者的标准库补丁入口。
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -130,77 +128,29 @@ class NativeAgentExecutor(SubExecutor):
 
     def _execute_cli(self, task: SubTask, target: ExecutionTarget, argv: list[str],
                      env: dict, channel: str) -> SubResult:
-        started = time.monotonic()
+        from types import SimpleNamespace
+        from .native_plugin import module
+
         try:
-            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, cwd=task.cwd, env=env,
-                                    start_new_session=True)
-        except OSError:
-            return _failure(target, "cli_unavailable", "无法启动官方 CLI")
-        try:
-            stdout, stderr = proc.communicate(task.prompt.encode(), timeout=task.timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
-            # 包含已经退出的组长留下的后代；仅操作本调用拥有的进程组。
-            _signal_group(proc.pid, signal.SIGTERM)
-            try:
-                _, stderr = proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                _signal_group(proc.pid, signal.SIGKILL)
-                _, stderr = proc.communicate()
-            finally:
-                _signal_group(proc.pid, signal.SIGKILL)
-            cancelled = isinstance(exc, KeyboardInterrupt)
-            return _failure(target, "cancelled" if cancelled else "timeout",
-                            "任务已停止；不会自动重放", 130 if cancelled else 124,
-                            stderr.decode(errors="replace"), native_exit_code=proc.returncode)
-        diagnostic = stderr.decode(errors="replace")
-        descendants_at_exit = _group_exists(proc.pid)
-        if descendants_at_exit:
-            # EOF 只证明输出已关闭；正常退出也必须回收本次自有组，不算任务成功。
-            _signal_group(proc.pid, signal.SIGTERM)
-            deadline = time.monotonic() + 0.3
-            while _group_exists(proc.pid) and time.monotonic() < deadline:
-                time.sleep(0.01)
-            if _group_exists(proc.pid):
-                _signal_group(proc.pid, signal.SIGKILL)
-        return self._parse_cli_result(target, stdout, diagnostic, proc, descendants_at_exit, channel, started)
+            backend = module("process")
+        except ValueError as exc:
+            return _failure(target, "native_plugin_unavailable", str(exc), 2)
+
+        def parse(stdout, diagnostic, returncode, descendants, channel, started):
+            result = self._parse_cli_result(target, stdout, diagnostic,
+                SimpleNamespace(returncode=returncode), descendants, channel, started)
+            return result.payload, result.exit_code, result.diagnostic
+
+        payload, code, diagnostic = backend.run_cli(task.prompt, task.cwd, task.timeout,
+                                                   argv, env, channel, result_parser=parse)
+        return SubResult(target, payload, code, diagnostic)
 
     def _parse_cli_result(self, target, stdout, diagnostic, proc, descendants_at_exit, channel, started):
-        try:
-            payload = json.loads(stdout)
-            if not isinstance(payload, dict):
-                raise ValueError("结果不是 JSON 对象")
-        except (ValueError, UnicodeDecodeError):
-            return _failure(
-                target, "process_group_remained" if descendants_at_exit else "invalid_result",
-                "CLI 退出后仍有本次同组后代；已尝试回收，不计成功" if descendants_at_exit
-                else "官方 CLI 未返回有效 JSON 终态", 1, diagnostic,
-                native_exit_code=proc.returncode, descendants_at_exit=descendants_at_exit,
-            )
-        response = payload.get("result")
-        valid = (not descendants_at_exit and proc.returncode == 0 and payload.get("is_error") is False
-                 and payload.get("subtype") == "success" and isinstance(response, str)
-                 and bool(response.strip()) and not payload.get("permission_denials"))
-        result = {
-            "status": "success" if valid else "error", "channel": channel,
-            "native_cli": "claude", "execution_method": "headless_cli", "native_exit_code": proc.returncode,
-            "exit_code": proc.returncode, "subtype": payload.get("subtype"),
-            "is_error": payload.get("is_error"), "response": response if isinstance(response, str) else None,
-            "session_id": payload.get("session_id"), "permission_denials": payload.get("permission_denials"),
-            "usage": payload.get("usage"), "served_model": None, "selected_account": None,
-            "duration_seconds": round(time.monotonic() - started, 4),
-            "descendants_at_exit": descendants_at_exit,
-        }
-        if not valid:
-            error_code = ("permission_denied" if payload.get("permission_denials")
-                          else "process_group_remained" if descendants_at_exit
-                          else "native_agent_failed")
-            result["error"] = {
-                "code": error_code,
-                "message": "CLI 退出后仍有本次同组后代；已尝试回收，不计成功" if descendants_at_exit
-                else "官方 CLI 退出状态、权限或终态未满足成功契约",
-            }
-        return SubResult(target, result, 0 if valid else 1, diagnostic)
+        from .native_plugin import module
+
+        payload, code, diagnostic = module("process").parse_cli_result(
+            stdout, diagnostic, proc.returncode, descendants_at_exit, channel, started)
+        return SubResult(target, payload, code, diagnostic)
 
 
 class OfficialAgentExecutor(NativeAgentExecutor):
@@ -224,24 +174,6 @@ class OfficialAgentExecutor(NativeAgentExecutor):
             arguments += ["--model", session.model]
         argv = session.command(*arguments)
         return self._execute_cli(task, target, argv, session.environment, target.channel)
-
-
-def _group_exists(pid: int) -> bool:
-    """只探测本次 start_new_session 创建的组；无法确认时不声称已清理。"""
-    try:
-        os.killpg(pid, 0)
-    except ProcessLookupError:
-        return False
-    except (PermissionError, OSError):
-        return True
-    return True
-
-
-def _signal_group(pid: int, sig: int) -> None:
-    try:
-        os.killpg(pid, sig)
-    except ProcessLookupError:
-        pass
 
 
 def validate_task(prompt: str, cwd: str, timeout: float,

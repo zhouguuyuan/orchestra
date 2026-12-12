@@ -277,6 +277,7 @@ class NativeMessages:
         self.sessions = {}
         self._bg_tasks = set()
         self.codec = AnthropicCodec()
+        self.cooldowns = {}  # 仅记录原生 CLI 明确返回的额度/限流拒绝，不把未知当耗尽。
 
     async def aclose(self):
         sessions, self.sessions = self.sessions, {}
@@ -319,8 +320,10 @@ class NativeMessages:
             session.timer = None
         session.pending.clear()
         try:
-            result = await self.gateway.handle(protocol, {**body, "model": session.target.alias}, headers, query,
-                request_id=request_id, request_context=request_context)
+            http_pool = getattr(session, "http_pool", False)
+            kwargs = {"_http_pool": True} if http_pool else {}
+            result = await self.gateway.handle(protocol, {**body, "model": body["model"] if http_pool else session.target.alias}, headers, query,
+                request_id=request_id, request_context=request_context, **kwargs)
         except BaseException:
             session.lock.release()
             await self.remove(key, session)
@@ -387,10 +390,17 @@ class NativeMessages:
         result.stream = NativeResponseStream(stream(), abort)
         return result
 
+    def note_bridge_limit(self, target_id, first, request_id):
+        reset = first.get("resets_at")
+        delay = max(1, min(reset - time.time(), 86400)) if type(reset) in (int, float) else 60
+        self.cooldowns[target_id] = time.time() + delay
+        logging.getLogger(__name__).warning("native_bridge_limit request_id=%s target=%s cooldown=%.1f; no current-round content/tool emitted, continuing pool",
+            request_id, target_id, delay)
+
     async def handle(self, protocol, body, headers, query, request_id, request_context):
         from .engine import EngineResult, GatewayError
         if protocol != "anthropic":
-            raise GatewayError(400, "unsupported_protocol", "完整原生Sub池当前使用Anthropic Messages入口")
+            raise GatewayError(400, "unsupported_protocol", "完整原生模型池当前使用Anthropic Messages入口")
         try:
             self.codec.read(body)  # 在启动任何外部动作前验证协议形状。
             tools = body.get("tools", [])
@@ -429,14 +439,54 @@ class NativeMessages:
             matches = [(candidate_key, candidate) for candidate_key, candidate in self.sessions.items()
                        if candidate_key[:2] == scope and candidate.pending == set(ids)]
             if len(matches) != 1:
-                raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
-            key, session = matches[0]
+                from .claude_bridge import bridges, importable_history
+
+                imported = (not matches and importable_history(body, results)
+                            and any(bridges(self.gateway.cfg, self.gateway.cfg.execution_targets[item])
+                                    for item in self.gateway.cfg.model_pools.get(body["model"], ()))
+                            and not any(candidate_key[:2] == scope for candidate_key in self.sessions))
+                if not imported:
+                    raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
+                # 当前 CC 可从原 HTTP 模型无重启接入：导入已完成的完整工具历史，
+                # 不冒充本桥待处理调用，也不重新执行原工具。
+            else:
+                key, session = matches[0]
         if session is not None and session.target.provider is not None:
             return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
         if session is None:
             order = self.gateway.cfg.model_pools[body["model"]]
             for target_id in order:
                 target = self.gateway.cfg.execution_targets[target_id]
+                from .claude_bridge import ClaudeBridgeSession, bridges
+
+                if bridges(self.gateway.cfg, target):
+                    if self.cooldowns.get(target_id, 0) > time.time():
+                        continue
+                    try:
+                        session = ClaudeBridgeSession(target)
+                    except ValueError as exc:
+                        raise GatewayError(503, "native_plugin_unavailable", str(exc)) from exc
+                    self.sessions[key] = session
+                    await session.lock.acquire()
+                    try:
+                        async with asyncio.timeout(session.spec.timeout):
+                            first = await session.start(body)
+                    except BaseException:
+                        session.lock.release()
+                        await self.remove(key, session)
+                        raise
+                    if first.get("type") == "ready":
+                        logging.getLogger(__name__).info("native_bridge_selected request_id=%s target=%s requested_model=%s served_model=%s",
+                            request_id, target.id, target.model, session.served_model)
+                        break
+                    session.lock.release()
+                    await self.remove(key, session)
+                    if first.get("safe_fallback") is True:
+                        self.note_bridge_limit(target_id, first, request_id)
+                        session = None
+                        continue
+                    error = first.get("error", {})
+                    raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "原生模型桥失败；不会重放"))
                 if target.native_session_only:
                     # 仅原生会话的可选渠道不冒充 ACP/HTTP，也不借用 SeatMux 认证。
                     continue
@@ -448,6 +498,12 @@ class NativeMessages:
                     if not eligible:
                         continue
                     session = NativeSession(self.gateway.cfg.external_sub, target)
+                    # 原生首选之后连续的 HTTP 后继复用已有有序池、额度和付费门禁。
+                    from .claude_bridge import bridge_enabled
+
+                    session.http_pool = bridge_enabled(self.gateway.cfg) and all(
+                        self.gateway.cfg.execution_targets[item].provider is not None
+                        for item in order[order.index(target_id):])
                     self.sessions[key] = session
                     return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
                 from .backend_plugins import seatmux_enabled
@@ -523,6 +579,9 @@ class NativeMessages:
                 session.timer.cancel()
                 session.timer = None
             try:
+                session.tool_seen = False
+                if hasattr(session, "continuation"):
+                    session.continuation(body)
                 for result in results:
                     content = result.get("content", "")
                     if isinstance(content, str):
@@ -530,10 +589,30 @@ class NativeMessages:
                     await session.send({"type": "tool_result", "id": result["tool_use_id"],
                         "content": content, "is_error": result.get("is_error", False)})
                 session.pending.clear()
-            except BaseException:
+                first = await session.prefetch() if hasattr(session, "prefetch") else None
+            except BaseException as exc:
                 session.lock.release()
                 await self.remove(key, session)
+                if isinstance(exc, (OSError, ValueError, TypeError, TimeoutError)):
+                    raise GatewayError(502, "native_continuation_failed", "原生会话无法接收工具结果；未重放工具或切换目标") from exc
                 raise
+            if first and first.get("type") == "error":
+                target_id = session.target.id
+                session.lock.release()
+                await self.remove(key, session)
+                if first.get("safe_fallback") is True:
+                    self.note_bridge_limit(target_id, first, request_id)
+                    order = self.gateway.cfg.model_pools[body["model"]]
+                    remaining = order[order.index(target_id) + 1:]
+                    if remaining and all(self.gateway.cfg.execution_targets[item].provider is not None for item in remaining):
+                        # 当前请求尚未输出。把已执行工具及结果作为完整历史交给 HTTP 后继，
+                        # 不重新启动原生任务，也不再次执行那些工具。
+                        session = NativeSession(self.gateway.cfg.external_sub, self.gateway.cfg.execution_targets[remaining[0]])
+                        session.http_pool = True
+                        self.sessions[key] = session
+                        return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
+                error = first.get("error", {})
+                raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "原生续接失败；不会重放"))
 
         handed_off = False
 
@@ -597,20 +676,15 @@ class NativeMessages:
                         yield Event("stop", stop="tool_use")
                         return
                     elif kind == "done":
-                        if hasattr(session, "wait_runner"):
-                            await session.wait_runner(5)
-                            completed = session.completed(event)
-                        else:  # 尚未提供收尾接口的会话（ClaudeBridgeSession）按原真实进程验收
-                            await asyncio.wait_for(session.process.wait(), 5)
-                            completed = session.process.returncode == 0 and native_task_completed(event)
-                        if not completed:
-                            raise ValueError("SeatMux终态未满足ACP成功契约")
+                        await session.wait_runner(5)
+                        if not session.completed(event):
+                            raise ValueError("原生后端终态未满足成功契约")
                         if session.choice.get("type") in {"any", "tool"} and not session.tool_seen:
                             raise ValueError("模型未满足本轮必须调用工具的要求")
                         usage = _usage(event.get("usage"))
                         if usage is not None:
                             yield Event("usage", usage=usage)
-                        yield Event("stop", stop="end_turn")
+                        yield Event("stop", stop=event.get("stop_reason") or "end_turn")
                         return
                     elif kind == "error":
                         error = event.get("error") or {}
@@ -621,7 +695,8 @@ class NativeMessages:
                     session.lock.release()
                     await self.remove(key, session)
 
-        kwargs = {"provider_id": "seatmux", "model": session.target.model,
+        kwargs = {"provider_id": "claude-official" if session.target.channel == "claude-official" else "seatmux",
+                  "model": getattr(session, "served_model", None) or session.target.model,
                   "decision_reason": "canonical-native:" + session.target.id, "account": session.account}
         if body.get("stream"):
             event_stream = events()

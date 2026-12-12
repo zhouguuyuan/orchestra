@@ -20,7 +20,7 @@ orchestra url
 ## 原生 Super 与 Sub
 
 ```bash
-# 默认选择 canonical Super 池第一位；--status 不调用模型
+# 未启用原生桥时选择池首位；启用后连接完整主会话池。--status 不调用模型
 orchestra super --cwd /path/to/project --status
 orchestra super --cwd /path/to/project
 
@@ -38,7 +38,7 @@ TASK
 ```
 
 - `execution_targets` 定义 agent、gateway、model、account 与 provider；`model_pools.agentos-superior` / `agentos-subordinate` 定义有序成员。
-- 默认 Super 选择池首位，不会因已启动任务失败而自动跨账号重放。显式 `--target` 与 `--channel` 仍可确定选择；原生渠道不需要 HTTP 服务。
+- 默认 Super 未启用原生桥时选择池首位。显式启用 `settings.native_claude_bridge: true` 后，交互主会话连接完整池，官方 CLI 的流式回复与工具往返通过同一前端呈现；明确限流且尚未交出内容/工具时才顺流到后继。详见[当前主会话模型池](docs/main-session-pool.md)。显式 `--target` 与 `--channel` 仍可确定选择；独立原生渠道不需要 HTTP 服务。
 - Claude 官方入口默认请求 `claude-opus-5-5`；模型 ID 是请求，不等于服务器已返回的模型证明。
 - CLI-only 官方目标不投影成 HTTP alias。HTTP 请求只能使用原有 API/CPA 目标；不能通过重排 HTTP alias 冒称消费了 Pro。
 - 原生权限、hooks、沙箱与嵌套保护保留。登录成功、计划成功和状态 HTTP 200 均不等于真实任务成功。

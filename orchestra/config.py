@@ -92,8 +92,11 @@ class GatewayConfig:
         if not isinstance(raw, dict):
             raise ConfigError(f"{p}: 顶层必须是 mapping")
 
+        settings = raw.get("settings") or {}
+        if "native_claude_bridge" in settings and type(settings["native_claude_bridge"]) is not bool:
+            raise ConfigError("settings.native_claude_bridge 必须是布尔值")
         cfg = cls(
-            settings=raw.get("settings") or {},
+            settings=settings,
             source_path=str(p),
             control=_parse_control(raw.get("control")),
             middleware=_parse_middleware(raw.get("middleware")),
@@ -237,9 +240,12 @@ class GatewayConfig:
         """含原生目标的完整池交给异构执行入口，不能只路由HTTP投影。"""
         if not isinstance(alias, str):
             return False
+        from .claude_bridge import bridges
+
         return any(
             self.execution_targets[target_id].provider is None
-            and not self.execution_targets[target_id].native_session_only
+            and (not self.execution_targets[target_id].native_session_only
+                 or bridges(self, self.execution_targets[target_id]))
             for target_id in self.model_pools.get(alias, ())
         )
 

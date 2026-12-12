@@ -163,7 +163,7 @@ def test_list_channels_needs_no_native_client_or_config(monkeypatch, capsys):
 
 def test_default_super_consumes_native_first_pool_without_http_projection(tmp_path, monkeypatch, installed, capsys):
     calls = []
-    cfg = SimpleNamespace(model_pools={"agentos-superior": ["claude-pro", "gpt"]})
+    cfg = SimpleNamespace(settings={}, model_pools={"agentos-superior": ["claude-pro", "gpt"]})
     monkeypatch.setattr(cli, "_load", lambda _: cfg)
     def prepare(config, target, cwd, url):
         calls.append(target)
@@ -177,6 +177,19 @@ def test_default_super_consumes_native_first_pool_without_http_projection(tmp_pa
     assert result == {"channel": "claude-official", "requested_model": "claude-opus-5-5"}
     assert cli.main(["super", "--cwd", str(tmp_path), "--model", "other", "--status"]) == 2
     assert calls == ["claude-pro"]
+
+
+def test_enabled_bridge_default_super_connects_complete_pool(tmp_path, monkeypatch, installed, capsys):
+    cfg = SimpleNamespace(settings={"native_claude_bridge": True},
+        model_pools={"agentos-superior": ["claude-pro", "gpt"]},
+        execution_targets={"claude-pro": SimpleNamespace(channel="claude-official"),
+                           "gpt": SimpleNamespace(channel="gateway")})
+    monkeypatch.setattr(cli, "_load", lambda _: cfg)
+    monkeypatch.setattr(super_cli, "prepare_target_session", lambda *args: pytest.fail("不能只 exec 池首位"))
+    assert cli.main(["super", "--cwd", str(tmp_path), "--gateway-url", "http://127.0.0.1:9", "--status"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["channel"] == "gateway" and result["requested_model"] == "agentos-superior"
+    assert result["generation_verified"] is False
 
 
 def test_native_handoff_preserves_terminal_and_prompt_as_one_argument(tmp_path, monkeypatch, installed):

@@ -749,6 +749,7 @@ class Gateway:
         *,
         request_id: str | None = None,
         request_context: dict[str, str] | None = None,
+        _http_pool: bool = False,
     ) -> EngineResult:
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         # request_id 是**内部** kw-only 参数：HTTP 入口生成后传进来，绝不读取
@@ -763,13 +764,13 @@ class Gateway:
                 validate_responses_request(body)
             except (TypeError, ValueError) as exc:
                 raise GatewayError(400, "invalid_request", str(exc)) from exc
-        if isinstance(alias, str) and alias in self.cfg.model_pools and all(
+        if isinstance(alias, str) and alias in self.cfg.model_pools and not self.cfg.uses_native_backend(alias) and all(
             self.cfg.execution_targets[item].native_session_only
             for item in self.cfg.model_pools[alias]
         ):
             raise GatewayError(409, "native_session_required",
                                "该池只有官方原生会话目标；请在渠道页面认证并使用 super --target ID 启动")
-        if self.cfg.uses_native_backend(alias):
+        if not _http_pool and self.cfg.uses_native_backend(alias):
             return await self.native_messages.handle(
                 protocol, body, headers, query, request_id, request_context,
             )

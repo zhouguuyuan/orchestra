@@ -40,6 +40,10 @@ orchestra super --channel codex-official --cwd /path/to/project
 
 认证成功只证明认证状态，不证明随后请求的网络落点、实际模型、额度或任务完成。
 
+## 同一 CC 主会话的模型池
+
+经显式批准启用 `settings.native_claude_bridge: true` 后，官方 Claude CLI 可以作为当前 Messages 主会话的内部模型后端：SSE 增量显示、MCP 工具交回原前端、明确限流且本模型回合尚未输出时继续池内后继。不是提取订阅 token，也不是另开需要用户操作的终端。默认关闭以保留既有边界；接入、回退与验收范围见[当前主会话模型池](main-session-pool.md)。
+
 ## 统一目标与协作派工
 
 `execution_targets` 保持五字段契约：`agent/gateway/model/account/provider`。新增 Codex 目标见 `config/providers.codex.example.yaml`。CLI 类型名是 `codex`，原生账号引用 `configured/codex`，`provider: null`。

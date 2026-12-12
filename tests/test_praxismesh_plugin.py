@@ -13,6 +13,8 @@ from praxismesh.sdk import Platform
 
 from orchestra.praxismesh_plugin import PERMISSIONS, PLUGIN_ID, register
 
+pytestmark = pytest.mark.usefixtures("registered_service")
+
 
 @pytest.fixture
 def installed(tmp_path):

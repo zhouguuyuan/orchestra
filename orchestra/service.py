@@ -18,6 +18,31 @@ def default_home():
     return Path(os.environ.get("ORCHESTRA_HOME") or Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "orchestra").expanduser().absolute()
 
 
+def gateway_url(explicit=None):
+    """只从所选实例登记派生默认端点；绝不猜测旧网关或继承客户端端点。"""
+    if explicit is not None:
+        return explicit
+    state = _state(default_home())
+    if state is None:
+        raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on，或显式传入 --gateway-url")
+    return f"http://127.0.0.1:{state['port']}"
+
+
+def configuration_path(explicit=None):
+    if explicit is not None:
+        return explicit
+    state = _state(default_home())
+    if state is None:
+        raise ValueError("尚未登记 Orchestra 配置；先运行 orchestra on，或显式传入 --config")
+    return state["config"]
+
+
+def ledger_path():
+    home = default_home()
+    state = _state(home)
+    return str(state.get("ledger", home / "ledger.sqlite3") if state else home / "ledger.sqlite3")
+
+
 def _regular(path):
     if any(p.is_symlink() for p in (path, *path.parents)):
         raise ValueError("服务状态路径不能包含链接")
@@ -74,14 +99,15 @@ def status(home):
             "configured": False, "provider_status": "not_verified"}
 
 
-def on(home, *, config=None, port=0):
+def on(home, *, config=None, port=0, ledger=None):
     _regular(home)
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     state = _state(home)
-    if state is not None and status(home)["status"] == "ready":
-        return status(home) | {"changed": False}
     configuration = (Path(config).expanduser().absolute() if config else
                      Path(state["config"]) if state else home / "providers.yaml")
+    ledger = (Path(ledger).expanduser().absolute() if ledger else
+              Path(state.get("ledger", home / "ledger.sqlite3")) if state else home / "ledger.sqlite3")
+    _regular(ledger)
     _regular(configuration)
     if not configuration.exists():
         if config:
@@ -101,22 +127,26 @@ def on(home, *, config=None, port=0):
         text = ("[Unit]\nDescription=Orchestra isolated local service\n[Service]\nType=simple\n"
                 f"WorkingDirectory={str(home).replace('%', '%%')}\n"
                 f"ExecStart={_quote(sys.executable)} -I -m orchestra.service_runner --setup-mode --config {_quote(configuration)} "
-                f"--ledger {_quote(home / 'ledger.sqlite3')} --host 127.0.0.1 --port {selected_port}\n"
+                f"--ledger {_quote(ledger)} --host 127.0.0.1 --port {selected_port}\n"
                 "KillMode=control-group\nTimeoutStopSec=10\nUMask=0077\n[Install]\nWantedBy=default.target\n")
         with unit.open("x") as stream:
             stream.write(text)
         state = {"schema": "orchestra.service/1", "home": str(home), "unit": name,
-                 "unit_path": str(unit), "port": selected_port, "config": str(configuration), "unit_content": text}
+                 "unit_path": str(unit), "port": selected_port, "config": str(configuration),
+                 "ledger": str(ledger), "unit_content": text}
         path = home / "service.json"
         with path.open("x") as stream:
             json.dump(state, stream)
         path.chmod(0o600)
-    elif state["config"] != str(configuration):
-        raise ValueError("已有服务使用不同配置；先明确停止并保留原登记，不隐式切换配置")
+    elif (state["config"] != str(configuration)
+          or state.get("ledger", str(home / "ledger.sqlite3")) != str(ledger)):
+        raise ValueError("已有服务使用不同配置或账本；保留原登记，不隐式切换")
     unit = Path(state["unit_path"])
     _regular(unit)
     if not unit.is_file() or unit.read_text() != state["unit_content"]:
         raise ValueError("服务 unit 已漂移；不会覆盖或启动未知服务")
+    if status(home)["status"] == "ready":
+        return status(home) | {"changed": False}
     for arguments in (("daemon-reload",), ("enable", "--now", state["unit"])):
         result = _systemctl(*arguments)
         if result.returncode:
@@ -147,11 +177,28 @@ def off(home):
     return observed | {"changed": True}
 
 
+def restart(home):
+    state = _state(home)
+    if state is None:
+        raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on")
+    result = _systemctl("restart", state["unit"])
+    if result.returncode:
+        raise RuntimeError("服务重启失败；检查 systemctl --user status " + state["unit"])
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        observed = status(home)
+        if observed["status"] == "ready":
+            return observed
+        time.sleep(0.15)
+    raise RuntimeError("服务重启后未就绪；检查 journalctl --user -u " + state["unit"])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Orchestra 常驻服务；不改客户端设置，不接管既有网关")
-    parser.add_argument("action", choices=("on", "off", "status"))
+    parser.add_argument("action", choices=("on", "off", "status", "url", "restart"))
     parser.add_argument("--home", type=Path, default=default_home())
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--ledger", type=Path, help="显式复用既有账本；不复制或重置额度数据")
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args(argv)
     home = args.home.expanduser().absolute()
@@ -163,7 +210,20 @@ def main(argv=None):
         with lock.open("a+") as stream:
             os.chmod(lock, 0o600)
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = on(home, config=args.config, port=args.port) if args.action == "on" else (off(home) if args.action == "off" else status(home))
+            if args.action == "url":
+                state = _state(home)
+                if state is None:
+                    raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on")
+                print(f"http://127.0.0.1:{state['port']}")
+                return 0
+            if args.action == "on":
+                result = on(home, config=args.config, port=args.port, ledger=args.ledger)
+            elif args.action == "off":
+                result = off(home)
+            elif args.action == "restart":
+                result = restart(home)
+            else:
+                result = status(home)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

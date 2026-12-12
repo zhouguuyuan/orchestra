@@ -17,8 +17,11 @@ def _runtime_class():
         name = "orchestra"
         executable = "orchestra"
 
-        def __init__(self, home, *, config, gateway_url="http://127.0.0.1:8000", executable=None):
+        def __init__(self, home, *, config, gateway_url=None, executable=None):
+            from .service import gateway_url as resolve_gateway_url
+
             super().__init__(home, executable=executable)
+            gateway_url = resolve_gateway_url(gateway_url)
             self.config = Path(config).expanduser().resolve(strict=True)
             if not self.config.is_file():
                 raise ValueError("必须显式提供外部网关配置文件；不复制或创建生产配置")

@@ -65,7 +65,7 @@ def test_official_target_rejects_http_or_invented_account_binding(tmp_path, chan
         GatewayConfig.load(path)
 
 
-def test_explicit_canonical_target_controls_connection_and_model(tmp_path, monkeypatch):
+def test_explicit_canonical_target_controls_connection_and_model(tmp_path, monkeypatch, registered_service):
     cfg = GatewayConfig.load(config_file(tmp_path))
     monkeypatch.setattr(super_session.shutil, "which", lambda _: "/synthetic/claude")
     official = super_session.prepare_target_session(cfg, "official", str(tmp_path))

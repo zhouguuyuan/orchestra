@@ -14,6 +14,8 @@ from orchestra import sub_executor as sub
 from orchestra.external_sub import ExternalSub
 from orchestra.targets import ExecutionTarget
 
+pytestmark = pytest.mark.usefixtures("registered_service")
+
 
 @pytest.fixture
 def target():

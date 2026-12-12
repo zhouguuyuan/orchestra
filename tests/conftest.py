@@ -18,6 +18,26 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture
+def registered_service(tmp_path, monkeypatch):
+    """默认端点测试只消费本次登记，不读取宿主服务或旧网关。"""
+    import json
+
+    home = tmp_path / "orchestra-instance"
+    config = tmp_path / "xdg-config"
+    monkeypatch.setenv("ORCHESTRA_HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    home.mkdir()
+    unit = config / "systemd/user/orchestra-test.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/synthetic/orchestra\n")
+    state = {"schema": "orchestra.service/1", "home": str(home), "port": 18931,
+             "config": str(home / "providers.yaml"), "unit": unit.name,
+             "unit_path": str(unit), "unit_content": unit.read_text()}
+    (home / "service.json").write_text(json.dumps(state))
+    return state
+
+
 def free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))

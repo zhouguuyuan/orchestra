@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# 一键：起网关 + 把 Claude Code 指过去（以及反向还原与新旧网关切换）。
+# 源码便捷入口：日常命令转交已安装的 Orchestra，实例由 ORCHESTRA_HOME 选择。
+# 下方未转交的命令仅供历史生产配置/账本的显式维护，不是本机默认入口。
 #
-#   ./gw.sh             一键：起服务 → 等通 → 把 Claude Code 切到网关
-#   ./gw.sh on          同上（显式写出来）
-#   ./gw.sh off         只把 Claude Code 还原（⛔ 不动服务）
+#   ./gw.sh             orchestra on（不修改客户端 settings）
+#   ./gw.sh on          启动自有 Orchestra 实例
+#   ./gw.sh off         停止自有实例（不操作旧网关，不修改客户端 settings）
 #   ./gw.sh sub --cwd 项目目录   stdin任务 → 按完整 Sub 池选择执行器；--model 目标ID仅固定单目标，--status只读
 #   ./gw.sh super [--channel gateway|claude-official]   显式启动 Super；不改全局设置，不启动服务
 #   ./gw.sh status      服务 / CC 现在指着哪 / 账本有没有待迁的旧键
-#   ./gw.sh switch new  切换至 PraxisMesh 配套网关（PRAXISMESH_GATEWAY_HOME 或 XDG 默认目录）
-#   ./gw.sh switch old  一键安全回退至 Toolbox 老网关 (toolbox)
-#   ./gw.sh switch [status] 查看生效网关拓扑与模型角色隔离状态
+#   ./gw.sh url         输出所选实例的实际地址，不猜测 8000
+#   ./gw.sh switch      已退役；不会隐式恢复旧网关
 #   ./gw.sh restart     重启网关
 #   ./gw.sh ds          应急直连 DeepSeek 官方 Anthropic API（全角色）
 #   ./gw.sh gemini      已退役：旧 Gemini 3.8 Flash HTTP profile 不再生成；Hydrogen 用 sub
@@ -40,17 +40,39 @@ set -uo pipefail   # ⚠️ 刻意**不用** `-e`：任何一步失败都要走�
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_PY="$REPO/.venv/bin/python"
+# 日常入口只管理独立 Orchestra 实例；历史生产运维逻辑仅供下方显式维护命令使用。
+case "${1:-on}" in
+  on|off|status|restart|url)
+    action="${1:-on}"
+    [ "$#" -eq 0 ] || shift
+    if [ -n "${GW_PYTHON:-}" ]; then
+      PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}" exec "$GW_PYTHON" -m orchestra.command "$action" "$@"
+    fi
+    exec orchestra "$action" "$@"
+    ;;
+  switch|switch-new|switch-old|new|old)
+    printf '%s\n' '新旧网关隐式切换已退役；使用 ORCHESTRA_HOME 选择实例，或显式指定 --gateway-url。' >&2
+    exit 2
+    ;;
+  sub|targets|policy|backends)
+    if [ -n "${GW_PYTHON:-}" ]; then
+      PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}" exec "$GW_PYTHON" -m orchestra.command "$@"
+    fi
+    exec orchestra "$@"
+    ;;
+esac
 # Super 是会话级入口；必须早于 live 配置、jq、systemctl 和共享 settings 处理。
 # 官方渠道不要求本机网关/CPA 服务或 providers.live.yaml 存在。
 if [ "${1:-}" = super ]; then
   shift
-  SUPER_PY="${GW_PYTHON:-$VENV_PY}"
-  if [ ! -x "$SUPER_PY" ]; then
-    printf '%s\n' '缺少网关 Python 环境；请安装 orchestra，或设置 GW_PYTHON 为已安装依赖的解释器。' >&2
-    exit 2
+  if [ -n "${GW_CONFIG:-}" ]; then
+    set -- --config "$GW_CONFIG" "$@"
   fi
-  export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"
-  exec "$SUPER_PY" -m orchestra.cli super --config "${GW_CONFIG:-$REPO/config/providers.live.yaml}" "$@"
+  if [ -n "${GW_PYTHON:-}" ]; then
+    export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"
+    exec "$GW_PYTHON" -m orchestra.cli super "$@"
+  fi
+  exec orchestra super "$@"
 fi
 # GW_CONFIG 仅用于测试时注入假生产配置（fake systemctl/config）；默认仍是 live。
 CONFIG="${GW_CONFIG:-$REPO/config/providers.live.yaml}"

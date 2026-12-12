@@ -58,7 +58,7 @@ def _prestart_unavailable(result: dict) -> bool:
 
 
 def run_pool(cfg, prompt: str, cwd: str, timeout: float,
-             gateway_url: str = "http://127.0.0.1:8000", *, order=None, policy=None) -> tuple[dict, int, str]:
+             gateway_url: str | None = None, *, order=None, policy=None) -> tuple[dict, int, str]:
     """按完整 canonical 顺序选择一次真实任务；显式目标仍由 run_target 持有。"""
     canonical = cfg.model_pools.get(POOL, ())
     order = canonical if order is None else tuple(order)

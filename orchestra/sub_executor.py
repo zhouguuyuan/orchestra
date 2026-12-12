@@ -94,7 +94,10 @@ class SeatMuxExecutor(SubExecutor):
 
 
 class NativeAgentExecutor(SubExecutor):
-    def __init__(self, gateway_url: str = "http://127.0.0.1:8000"):
+    def __init__(self, gateway_url: str | None = None):
+        from .service import gateway_url as resolve_gateway_url
+
+        gateway_url = resolve_gateway_url(gateway_url)
         # 本入口只接本机网关，不将宿主凭据发送给任意 URL。
         parsed = urlsplit(gateway_url)
         if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
@@ -202,6 +205,10 @@ class NativeAgentExecutor(SubExecutor):
 
 class OfficialAgentExecutor(NativeAgentExecutor):
     """独立官方无头会话；复用同一终态和进程清理契约，不复刻模型工具循环。"""
+    def __init__(self):
+        # 仅复用 CLI 执行和解析；原生任务不解析或依赖 HTTP 网关。
+        pass
+
     def execute(self, task: SubTask, target: ExecutionTarget) -> SubResult:
         from .super_session import prepare_session, session_status
 
@@ -251,7 +258,7 @@ def validate_task(prompt: str, cwd: str, timeout: float,
 
 
 def run_target(target: ExecutionTarget, external: ExternalSub | None, prompt: str, cwd: str,
-               timeout: float, gateway_url: str = "http://127.0.0.1:8000") -> tuple[dict, int, str]:
+               timeout: float, gateway_url: str | None = None) -> tuple[dict, int, str]:
     """统一选择结果进入同一契约；不自动回退到其他目标。"""
     def done(result: SubResult) -> tuple[dict, int, str]:
         return result.to_dict(), result.exit_code, result.diagnostic

@@ -10,7 +10,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-DEFAULT_GATEWAY = "http://127.0.0.1:8000"
 OFFICIAL_ENDPOINT = "https://api.anthropic.com"
 CHANNELS = {
     "gateway": {
@@ -78,7 +77,7 @@ class SuperSession:
 
 
 def prepare_session(channel: str, cwd: str, model: str | None = None,
-                    gateway_url: str = DEFAULT_GATEWAY) -> SuperSession:
+                    gateway_url: str | None = None) -> SuperSession:
     if channel not in CHANNELS:
         raise ValueError("未知 Super 渠道")
     if channel == "gemini-native":
@@ -116,6 +115,9 @@ def prepare_session(channel: str, cwd: str, model: str | None = None,
         settings["fallbackModel"] = []
         settings["modelOverrides"] = {selected_model: selected_model}
     else:
+        from .service import gateway_url as resolve_gateway_url
+
+        gateway_url = resolve_gateway_url(gateway_url)
         parsed = urlsplit(gateway_url)
         if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
                 or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -146,7 +148,7 @@ def target_catalog(cfg) -> list[dict]:
 
 
 def prepare_target_session(cfg, target_id: str, cwd: str,
-                           gateway_url: str = DEFAULT_GATEWAY) -> SuperSession:
+                           gateway_url: str | None = None) -> SuperSession:
     target = cfg.execution_targets.get(target_id)
     if target is None:
         raise ValueError("未知执行目标；先使用 --list-targets 查询目录")

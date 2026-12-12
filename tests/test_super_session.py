@@ -65,14 +65,14 @@ def test_official_overrides_route_without_mutating_host_or_permissions(tmp_path,
     assert dict(os.environ) == before
 
 
-def test_gateway_remains_default_and_preserves_role_routing(tmp_path, monkeypatch, installed):
+def test_gateway_remains_default_and_preserves_role_routing(tmp_path, monkeypatch, installed, registered_service):
     monkeypatch.setenv("NO_PROXY", "example.invalid,localhost")
     args = cli.build_parser().parse_args(["super", "--cwd", str(tmp_path)])
     assert args.channel == "gateway"
     session = super_cli.prepare_session(args.channel, args.cwd)
     assert session.model == "agentos-superior"
     env = session.environment
-    assert env["ANTHROPIC_BASE_URL"] == super_cli.DEFAULT_GATEWAY
+    assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:18931"
     assert env["ANTHROPIC_AUTH_TOKEN"] == "local-gateway"
     assert env["CLAUDE_CODE_SUBAGENT_MODEL"] == "agentos-subordinate"
     assert env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] == "1"
@@ -233,9 +233,9 @@ else:
            "GW_PYTHON": sys.executable, "GW_CONFIG": str(tmp_path / "missing-live.yaml"),
            "CLAUDECODE": "PRESERVED_NATIVE_GUARD"}
     for channel, endpoint in (("claude-official", super_cli.OFFICIAL_ENDPOINT),
-                              ("gateway", super_cli.DEFAULT_GATEWAY)):
+                              ("gateway", "http://127.0.0.1:18931")):
         process = subprocess.run(["bash", str(root / "gw.sh"), "super", "--channel", channel,
-                                  "--cwd", str(tmp_path), "--print", "--prompt", "test"],
+                                  "--cwd", str(tmp_path), "--gateway-url", endpoint, "--print", "--prompt", "test"],
                                  env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20, check=False)
         assert process.returncode == 7, process.stderr
         payload = json.loads(process.stdout)

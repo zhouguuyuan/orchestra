@@ -2,7 +2,7 @@
 
     python -m orchestra.cli check     --config config/providers.yaml
     python -m orchestra.cli probe     --config config/providers.yaml   # 额度初步检测
-    python -m orchestra.cli serve     --config config/providers.yaml --port 8000
+    orchestra on --config /path/to/providers.yaml  # 地址见 orchestra url
     python -m orchestra.cli dashboard --config config/providers.yaml
     python -m orchestra.cli import-accounts --md GITHUB_ACCOUNTS.md   # 台账 → 账号池
     python -m orchestra.cli migrate-ledger --config config/providers.live.yaml
@@ -46,8 +46,12 @@ from .router.breaker import Breaker
 
 def _load(args) -> GatewayConfig:
     try:
-        return GatewayConfig.load(args.config)
-    except (ConfigError, FileNotFoundError) as exc:
+        from .service import configuration_path, ledger_path
+
+        if hasattr(args, "ledger") and args.ledger is None:
+            args.ledger = ledger_path()
+        return GatewayConfig.load(configuration_path(args.config))
+    except (ValueError, FileNotFoundError) as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
         raise SystemExit(2)
 
@@ -1112,8 +1116,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     def common(p, *, need_cfg=True):
         if need_cfg:
-            p.add_argument("--config", default="config/providers.yaml")
-        p.add_argument("--ledger", default=str(Path.cwd() / ".orchestra" / "ledger.db"))
+            p.add_argument("--config", help="显式配置；省略时使用所选 Orchestra 实例配置")
+        p.add_argument("--ledger", help="显式账本；省略时使用所选实例的账本")
 
     p = sub.add_parser('task', help='无需网关配置的原生单次任务；沿用客户端权限，不自动重放')
     p.add_argument('--channel', choices=['claude-native', 'claude-official', 'gemini-native'], required=True,
@@ -1141,12 +1145,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("super", help="启动 Super：默认保留网关渠道，可选官方 Claude Code 原生认证")
     p.add_argument("--channel", choices=["gateway", "claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gemini-native"], default="gateway")
-    p.add_argument("--config", default="config/providers.live.yaml", help="仅 --target/--list-targets 加载的目标目录")
+    p.add_argument("--config", help="仅 --target/--list-targets 加载；默认使用所选实例配置")
     p.add_argument("--target", help="从 canonical execution_targets 显式选择 Super 目标")
     p.add_argument("--policy", help="可选执行限制 YAML；不修改客户端权限")
     p.add_argument("--cwd", default=str(Path.cwd()), help="本次原生会话的项目目录")
     p.add_argument("--model", help="网关 alias 或官方 Claude 模型；随所选渠道解释")
-    p.add_argument("--gateway-url", default="http://127.0.0.1:8000", help="gateway 渠道的本机端点")
+    p.add_argument("--gateway-url", help="显式本机端点；省略时从所选 Orchestra 实例登记解析")
     actions = p.add_mutually_exclusive_group()
     actions.add_argument("--status", action="store_true", help="查询配置/原生认证状态，不调用模型")
     actions.add_argument("--login", action="store_true", help="交给官方客户端完成登录，不读取令牌")
@@ -1170,8 +1174,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host-channel", choices=["claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gemini-native", "gateway", "other"], help="宿主当前连接方式")
     p.add_argument("--policy", help="可选执行限制 YAML；在准入和派工之前检查")
     p.add_argument("--dispatch-plan", action="store_true", help="返回宿主原生/无头/SeatMux 派工方式声明，不执行任务")
-    p.add_argument("--gateway-url", default="http://127.0.0.1:8000",
-                   help="本机 HTTP 网关地址；隔离候选验证时指定独立端口")
+    p.add_argument("--gateway-url",
+                   help="默认使用所选 Orchestra 实例；隔离验证可显式指定本机端点")
     p.add_argument("--status", action="store_true", help="只读入口状态，不提交任务")
     p.add_argument("--allow-tool", action="append", default=[], metavar="NAME",
                    help="仅本次 SeatMux/agy 任务的工具授权，可重复；'*' 允许全部原生工具，显式传入会替换配置策略")
@@ -1192,7 +1196,7 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.add_argument('--policy', help='控制台计划使用的执行策略 YAML；不替代独立 CLI 的 --policy')
     p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--port", type=int, default=0, help="监听端口；默认由系统分配，不占用旧网关端口")
     # systemd socket 激活：监听 socket 由 systemd 持有（`orchestra.socket`），
     # 进程只继承 fd。这样重启进程时端口**不关闭**，新连接在队列里等到新进程起来，
     # 客户端不会看到「connection refused → 502 空 body」。

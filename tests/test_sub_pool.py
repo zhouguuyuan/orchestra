@@ -10,7 +10,7 @@ from orchestra.targets import ExecutionTarget
 
 
 @pytest.fixture
-def cfg():
+def cfg(registered_service):
     targets = {
         "wk-hy4": ExecutionTarget("wk-hy4", "claude_code", "workbuddy", "hy4-preview-f",
                                   "configured", "wk", "wk", ("messages",), "agentos-target-wk-hy4"),

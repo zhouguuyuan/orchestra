@@ -26,7 +26,7 @@ class CodexSession:
 
 
 def prepare_codex_session(channel: str, cwd: str, model: str | None = None,
-                          gateway_url: str = "http://127.0.0.1:8000") -> CodexSession:
+                          gateway_url: str | None = None) -> CodexSession:
     if channel not in {"codex-official", "codex-native", "codex-gateway"}:
         raise ValueError("未知 Codex 渠道")
     workspace = Path(cwd).expanduser().resolve()
@@ -40,6 +40,9 @@ def prepare_codex_session(channel: str, cwd: str, model: str | None = None,
     environment = dict(os.environ)
     overrides = ()
     if channel == "codex-gateway":
+        from .service import gateway_url as resolve_gateway_url
+
+        gateway_url = resolve_gateway_url(gateway_url)
         parsed = urlsplit(gateway_url)
         if (parsed.scheme not in {"http", "https"}
                 or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}

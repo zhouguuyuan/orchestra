@@ -35,7 +35,9 @@ orchestra off
 
 `on/off/status` 管理 Orchestra 自己创建的用户级 systemd 服务；默认数据根为 `ORCHESTRA_HOME` 或 XDG 的 `orchestra/`，服务只监听本机，不接管旧网关。`on` 不改客户端 settings、不导入认证；空白配置启动后软件可就绪但 Provider 仍未配置。使用 `--home` 可显式选择独立实例，`on --config PATH` 选择自己的配置。没有可用用户级 systemd 时明确失败，不退化成无人管理的后台进程。旧账本看板仍可使用 `orchestra status --config PATH`。
 
-源码开发可使用隔离 venv 安装 `.[dev]`；`gw.sh` 只保留为源码维护便捷入口，不再是日常使用前提。
+`orchestra url` 输出所选实例的实际地址，前端位于该地址的 `/channels`。Super/Sub 的默认网关端点、默认配置与账本均消费同一实例登记，不再隐式使用旧的 `8000`。没有登记时明确失败；官方订阅与沿用原生配置的渠道不依赖该登记。显式复用既有配置和账本可用 `orchestra on --config PATH --ledger PATH`，不复制凭据、不重置额度。参见[本机统一入口与迁移](docs/local-entry.md)。
+
+源码开发可使用隔离 venv 安装 `.[dev]`；`gw.sh` 的日常命令转交已安装的 Orchestra，不再启动旧网关或改全局客户端设置；历史生产维护命令不作为日常入口。
 
 产品名 **Orchestra**；Python 发行包为 **`orchestra-harness`**，导入包和主 CLI 为 **`orchestra`**。原 `llm_gateway` 源码不再由 PraxisMesh 捆绑；新发行不自动修改旧服务、生产配置、账本或客户端设置。历史协议和生产模型池 alias 不是包名，不因改名重写。
 

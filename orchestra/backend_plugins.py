@@ -27,11 +27,21 @@ def backend_catalog(cfg) -> list[dict]:
     spec = cfg.external_sub if cfg is not None else None
     executable = spec.executable if spec is not None else shutil.which("seatmux")
     installed = bool(executable and Path(executable).is_file() and os.access(executable, os.X_OK))
-    return [{"id": "seatmux", "label": "SeatMux", "optional": True,
+    row = {"id": "seatmux", "label": "SeatMux", "optional": True,
              "configured": spec is not None, "discovered": installed,
              "enabled": seatmux_enabled(cfg), "available": installed and spec is not None and seatmux_enabled(cfg),
              "capabilities": ["native_task"], "transport": "acp", "execution_method": "seatmux_acp",
              "authentication_owner": "seatmux", "accounts_owner": "seatmux", "quota_owner": "seatmux",
              "generation_verified": False, "manages_external_service": False,
              "note": "启停仅控制 Orchestra 新派工；不启停 SeatMux 服务，不改账号或在途任务。"
-                     "登记需显式配置 external_sub 的独立安装路径，不导入凭据或 vendor 源码。"}]
+                     "登记需显式配置 external_sub 的独立安装路径，不导入凭据或 vendor 源码。"}
+    if spec is not None and getattr(spec, "transport", "subprocess") == "plugin":
+        from .seatmux_plugin import describe
+
+        # 只读入口点元数据，不导入第三方代码；契约在首个模型会话加载时校验。
+        plugin = describe()
+        row.update(discovered=plugin["discovered"], available=plugin["discovered"] and seatmux_enabled(cfg),
+                   transport="plugin", execution_method="seatmux_plugin", plugin=plugin,
+                   executable_discovered=installed,
+                   capabilities=["native_task", "model_session"] if plugin["discovered"] else ["native_task"])
+    return [row]

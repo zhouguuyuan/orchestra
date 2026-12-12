@@ -56,6 +56,7 @@ class NativeSession:
         self.spec = spec
         self.target = target
         self.process = None
+        self.plugin_session = None  # transport=plugin 时的同进程 SeatMux 会话；不伪造 process
         self.account = None
         self.pending = set()
         self.tools = None
@@ -72,11 +73,17 @@ class NativeSession:
 
     async def start(self, body):
         self.tools = body.get("tools", [])
-        self.process = await asyncio.create_subprocess_exec(
-            self.spec.executable, "--home", self.spec.home, "model-session",
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=8 * 1024 * 1024)
-        self.stderr_task = asyncio.create_task(self._stderr())
+        plugin = getattr(self.spec, "transport", "subprocess") == "plugin"
+        if plugin:
+            from .seatmux_plugin import load
+
+            self.plugin_session = load().open_model_session(home=self.spec.home)
+        else:
+            self.process = await asyncio.create_subprocess_exec(
+                self.spec.executable, "--home", self.spec.home, "model-session",
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=8 * 1024 * 1024)
+            self.stderr_task = asyncio.create_task(self._stderr())
         # 只传本请求的上下文，不读取宿主 transcript；真正工具执行留在客户端。
         prompt = ("你是通过 SeatMux ACP 连接的模型。以下 JSON 是调用方的 system 和有序对话历史；"
                   "遵循其中的任务和指令。需要工具时仅使用本会话的 MCP 工具，工具结果由调用方执行后提供。"
@@ -91,9 +98,17 @@ class NativeSession:
             offered = []
         elif self.choice.get("type") == "tool":
             offered = [tool for tool in offered if tool["name"] == self.choice["name"]]
-        await self.send({"type": "start", "model": self.target.model, "timeout": self.spec.timeout,
-                         "prompt": prompt, "tools": offered})
+        command = {"type": "start", "model": self.target.model, "timeout": self.spec.timeout,
+                   "prompt": prompt, "tools": offered}
+        if plugin:
+            from .seatmux_plugin import PROTOCOL_VERSION
+
+            command = {"type": "start", "protocol_version": PROTOCOL_VERSION, **command}
+        await self.send(command)
         first = await self.event()
+        if plugin and first.get("type") == "ready" and first.get("protocol_version") != PROTOCOL_VERSION:
+            return {"type": "error", "native_started": None, "error": {"code": "seatmux_plugin_incompatible",
+                    "message": f"SeatMux 插件 ready.protocol_version={first.get('protocol_version')!r}，需要 {PROTOCOL_VERSION}"}}
         if first.get("type") != "ready":
             return first
         self.ready = True
@@ -107,13 +122,38 @@ class NativeSession:
             del tail[:-65536]
         self.diagnostic = tail.decode(errors="replace")
 
+    def runner_started(self):
+        return self.process is not None or self.plugin_session is not None
+
+    def exit_code(self):
+        # 插件没有 SeatMux 包装进程，退出码保持未知，不伪造0。
+        return self.process.returncode if self.process is not None else None
+
+    async def wait_runner(self, timeout):
+        if self.plugin_session is not None:
+            await asyncio.wait_for(self.plugin_session.wait(), timeout)
+        else:
+            await asyncio.wait_for(self.process.wait(), timeout)
+
+    def completed(self, event):
+        """done 事件之外还须 runner 真实成功收尾；调用前先 wait_runner。"""
+        if self.plugin_session is not None:
+            runner_ok = self.plugin_session.completion_success is True
+        else:
+            runner_ok = self.process.returncode == 0
+        return runner_ok and native_task_completed(event)
+
     async def send(self, command):
+        if self.plugin_session is not None:
+            await self.plugin_session.send(command)
+            return
         self.process.stdin.write(json.dumps(command, ensure_ascii=False).encode() + b"\n")
         await self.process.stdin.drain()
 
     async def event(self, deadline=None):
         if self.read_task is None:
-            self.read_task = asyncio.create_task(self.process.stdout.readline())
+            source = self.plugin_session.receive() if self.plugin_session is not None else self.process.stdout.readline()
+            self.read_task = asyncio.create_task(source)
         wait_for = min(15, self.spec.timeout)
         if deadline is not None:
             wait_for = max(0.0, min(wait_for, deadline - time.monotonic()))
@@ -122,6 +162,13 @@ class NativeSession:
             return {"type": "alive"}
         line = self.read_task.result()
         self.read_task = None
+        if self.plugin_session is not None:
+            if line is None:
+                return {"type": "error", "error": {"code": "native_session_ended",
+                        "message": "SeatMux插件会话已终止且无终态事件"}}
+            if not isinstance(line, dict):
+                raise TypeError("SeatMux事件须为JSON对象")
+            return line
         if not line:
             # stdout关闭不证明进程已退出，不能在这里无限等待并吞掉总截止时间。
             remaining = min(1, self.spec.timeout)
@@ -163,6 +210,9 @@ class NativeSession:
         if self.timer:
             self.timer.cancel()
             self.timer = None
+        if self.plugin_session is not None:
+            # SDK close 幂等并等待 runner/租约/AGY 进程组清理。
+            await self.plugin_session.close()
         if self.process:
             if self.process.stdin:
                 self.process.stdin.close()
@@ -421,9 +471,9 @@ class NativeMessages:
                     if first.get("type") != "ready":
                         error = first.get("error") or {"code": "timeout", "message": "SeatMux模型会话启动超时"}
                         from .sub_pool import _prestart_unavailable
-                        if session.process is not None and first.get("native_started") is False:
-                            await asyncio.wait_for(session.process.wait(), 5)
-                        proven = {**first, "seatmux_exit_code": session.process.returncode if session.process else None}
+                        if session.runner_started() and first.get("native_started") is False:
+                            await session.wait_runner(5)
+                        proven = {**first, "seatmux_exit_code": session.exit_code()}
                         unavailable = (not session.ready and first.get("native_started") is False
                                        and _prestart_unavailable(proven))
                         session.lock.release()
@@ -438,8 +488,13 @@ class NativeMessages:
                     if session.lock.locked():
                         session.lock.release()
                     await self.remove(key, session)
+                    from .seatmux_plugin import PluginUnavailable
+
+                    if isinstance(exc, PluginUnavailable):
+                        # 显式插件配置缺失/不兼容：不静默改用 subprocess 或其它目标。
+                        raise GatewayError(503, exc.code, str(exc)) from exc
                     # 子进程尚未创建的入口故障可顺流；真正的权限拒绝不能换目标绕过。
-                    if isinstance(exc, OSError) and not isinstance(exc, PermissionError) and session.process is None:
+                    if isinstance(exc, OSError) and not isinstance(exc, PermissionError) and not session.runner_started():
                         logging.getLogger(__name__).warning("Sub target %s unavailable before start: %s", target_id, exc)
                         session = None
                         continue
@@ -542,8 +597,13 @@ class NativeMessages:
                         yield Event("stop", stop="tool_use")
                         return
                     elif kind == "done":
-                        await asyncio.wait_for(session.process.wait(), 5)
-                        if session.process.returncode != 0 or not native_task_completed(event):
+                        if hasattr(session, "wait_runner"):
+                            await session.wait_runner(5)
+                            completed = session.completed(event)
+                        else:  # 尚未提供收尾接口的会话（ClaudeBridgeSession）按原真实进程验收
+                            await asyncio.wait_for(session.process.wait(), 5)
+                            completed = session.process.returncode == 0 and native_task_completed(event)
+                        if not completed:
                             raise ValueError("SeatMux终态未满足ACP成功契约")
                         if session.choice.get("type") in {"any", "tool"} and not session.tool_seen:
                             raise ValueError("模型未满足本轮必须调用工具的要求")

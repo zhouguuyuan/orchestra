@@ -21,6 +21,11 @@ class ExternalSub:
     home: str
     timeout: float = 300
     allowed_tools: tuple[str, ...] = ()
+    # subprocess=每会话 SeatMux CLI；plugin=同进程 SDK 模型会话（仅交互模型会话，任务执行路径不变）。
+    transport: str = "subprocess"
+
+
+TRANSPORTS = ("subprocess", "plugin")
 
 
 def validate_allowed_tools(names) -> tuple[str, ...]:
@@ -36,8 +41,8 @@ def parse_external_sub(raw) -> ExternalSub | None:
         return None
     required = {"executable", "home", "model", "timeout"}
     if (not isinstance(raw, dict) or not required <= raw.keys()
-            or raw.keys() - required - {"allowed_tools"}):
-        raise ValueError("external_sub 须包含 executable/home/model/timeout，仅允许可选 allowed_tools")
+            or raw.keys() - required - {"allowed_tools", "transport"}):
+        raise ValueError("external_sub 须包含 executable/home/model/timeout，仅允许可选 allowed_tools/transport")
     for key in ("executable", "home"):
         if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
             raise ValueError(f"external_sub.{key} 须为绝对路径")
@@ -50,7 +55,10 @@ def parse_external_sub(raw) -> ExternalSub | None:
         allowed_tools = validate_allowed_tools(raw.get("allowed_tools", []))
     except ValueError as exc:
         raise ValueError(f"external_sub.allowed_tools: {exc}") from exc
-    return ExternalSub(raw["executable"], raw["home"], float(timeout), allowed_tools)
+    transport = raw.get("transport", "subprocess")
+    if transport not in TRANSPORTS:
+        raise ValueError("external_sub.transport 须为 subprocess 或 plugin；不自动切换通道")
+    return ExternalSub(raw["executable"], raw["home"], float(timeout), allowed_tools, transport)
 
 
 def _number(value) -> bool:

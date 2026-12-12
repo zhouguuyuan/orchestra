@@ -1174,7 +1174,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="本机 HTTP 网关地址；隔离候选验证时指定独立端口")
     p.add_argument("--status", action="store_true", help="只读入口状态，不提交任务")
     p.add_argument("--allow-tool", action="append", default=[], metavar="NAME",
-                   help="仅本次 SeatMux/agy 任务显式授权的精确工具名，可重复；不接受通配符，不修改默认权限")
+                   help="仅本次 SeatMux/agy 任务的工具授权，可重复；'*' 允许全部原生工具，显式传入会替换配置策略")
     p.set_defaults(func=cmd_sub)
 
     p = sub.add_parser("check", help="校验配置（不需要 key）")

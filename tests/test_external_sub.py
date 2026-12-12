@@ -89,7 +89,7 @@ def test_explicit_tool_permissions_reach_seatmux_without_changing_default(fake):
     assert code == 0 and "--allow-tool" not in json.loads((cwd / "argv.json").read_text())
 
 
-@pytest.mark.parametrize("tools", [("",), ("*",), ("run_*",), ("tool?",), ("--all",),
+@pytest.mark.parametrize("tools", [("",), ("tool[12]",), ("run_*",), ("tool?",), ("--all",),
     ("run_shell_command --all",), (None,), (True,), "run_shell_command"])
 def test_invalid_tool_grants_fail_before_spawning(fake, monkeypatch, tools):
     spec, cwd, _ = fake
@@ -202,6 +202,44 @@ def test_strict_config_and_loader(fake, tmp_path):
     config.write_text(yaml.safe_dump(data))
     with pytest.raises(ConfigError, match="external_sub.model"):
         GatewayConfig.load(config)
+
+
+@pytest.mark.parametrize("grant", ["run_command", "*"])
+def test_configured_permissions_reach_native_argv_without_cli_grants(fake, grant):
+    spec, cwd, _ = fake
+    raw = {"executable": spec.executable, "home": spec.home, "model": MODEL,
+           "timeout": 1, "allowed_tools": [grant]}
+    configured = parse_external_sub(raw)
+    assert configured.allowed_tools == (grant,)
+    result, code, _ = run_external_sub(configured, "新建源码搜索任务", str(cwd))
+    assert code == 0 and result["status"] == "success"
+    assert json.loads((cwd / "argv.json").read_text())[-2:] == ["--allow-tool", grant]
+    assert raw["allowed_tools"] == [grant]
+
+
+@pytest.mark.parametrize("names", [None, "run_command", ["run_*"], [""],
+    ["--all"], ["run_command --all"], [True]])
+def test_invalid_persistent_permissions_fail_config_load(fake, tmp_path, names):
+    spec, _, _ = fake
+    data = {"external_sub": {"executable": spec.executable, "home": spec.home,
+            "model": MODEL, "timeout": 30, "allowed_tools": names}}
+    path = tmp_path / "invalid-grants.yaml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ConfigError, match="external_sub.allowed_tools"):
+        GatewayConfig.load(path)
+
+
+@pytest.mark.parametrize("names", [[], ["run_command"], ["*"]])
+def test_persistent_permissions_roundtrip_loader(fake, tmp_path, names):
+    spec, _, _ = fake
+    data = {"external_sub": {"executable": spec.executable, "home": spec.home,
+            "model": MODEL, "timeout": 30, "allowed_tools": names},
+            "providers": {"fake": {"adapter": "anthropic", "base_url": "http://127.0.0.1:9",
+                "api_key_env": "SYNTHETIC_KEY", "cache_domain": "fake", "models": {"fake": {}}}},
+            "model_aliases": {"smart": ["fake/fake"]}}
+    path = tmp_path / "persistent-grants.yaml"
+    path.write_text(yaml.safe_dump(data))
+    assert GatewayConfig.load(path).external_sub.allowed_tools == tuple(names)
 
 
 def test_readonly_status_uses_seatmux_history_and_never_creates_state(fake):

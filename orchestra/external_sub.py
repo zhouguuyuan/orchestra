@@ -25,16 +25,19 @@ class ExternalSub:
 
 def validate_allowed_tools(names) -> tuple[str, ...]:
     if (not isinstance(names, (list, tuple)) or any(not isinstance(name, str) or not name
-            or name.startswith("-") or any(char.isspace() or char in "*?[]" for char in name) for name in names)):
-        raise ValueError("工具授权须为精确的非空工具名称列表，不接受空白、选项或通配符")
+            or name.startswith("-") or (name != "*" and any(char.isspace() or char in "*?[]" for char in name))
+            for name in names)):
+        raise ValueError("工具授权须为精确名称或 '*'（本任务全部原生工具），不接受空白、选项或模糊模式")
     return tuple(names)
 
 
 def parse_external_sub(raw) -> ExternalSub | None:
     if raw is None:
         return None
-    if not isinstance(raw, dict) or set(raw) != {"executable", "home", "model", "timeout"}:
-        raise ValueError("external_sub 须包含且仅包含 executable/home/model/timeout")
+    required = {"executable", "home", "model", "timeout"}
+    if (not isinstance(raw, dict) or not required <= raw.keys()
+            or raw.keys() - required - {"allowed_tools"}):
+        raise ValueError("external_sub 须包含 executable/home/model/timeout，仅允许可选 allowed_tools")
     for key in ("executable", "home"):
         if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
             raise ValueError(f"external_sub.{key} 须为绝对路径")
@@ -43,7 +46,11 @@ def parse_external_sub(raw) -> ExternalSub | None:
     timeout = raw["timeout"]
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 1 <= timeout <= 3600:
         raise ValueError("external_sub.timeout 须为1–3600秒")
-    return ExternalSub(raw["executable"], raw["home"], float(timeout))
+    try:
+        allowed_tools = validate_allowed_tools(raw.get("allowed_tools", []))
+    except ValueError as exc:
+        raise ValueError(f"external_sub.allowed_tools: {exc}") from exc
+    return ExternalSub(raw["executable"], raw["home"], float(timeout), allowed_tools)
 
 
 def _number(value) -> bool:

@@ -58,14 +58,14 @@ orchestra targets --config /path/to/providers.yaml
 }
 ```
 
-示例中的 `channels` 省略了实际内容：运行时列出六种现有 Super 渠道，每项有 `id/transport/authentication/description/cli_available/authentication_verified/generation_verified`。0.1.4 追加 `native_task_supported`：仅 Claude 原生与官方渠道支持免配置的 `task`；缺失时按不支持处理，不改变现有 canonical 目标的任务能力。CLI 与 HTTP 使用同一个 producer；HTTP 的 `source=running` 指当前服务持有的不可热加载配置，CLI 显式加载文件时 `source=configuration`，不冒称文件已发布到服务。CLI 未提供配置时 `source=unconfigured`、`targets=[]`、`default_pool=null`，仍返回本机渠道发现。
+示例中的 `channels` 省略了实际内容：0.1.5 运行时列出七种 Super 渠道（含 `gemini-native`），每项有 `id/transport/authentication/description/cli_available/authentication_verified/generation_verified`。0.1.4 追加 `native_task_supported`，0.1.5 扩展为 Claude 原生、Claude 官方和 Gemini 原生支持免配置的 `task`；缺失时按不支持处理，不改变现有 canonical 目标的任务能力。CLI 与 HTTP 使用同一个 producer；HTTP 的 `source=running` 指当前服务持有的不可热加载配置，CLI 显式加载文件时 `source=configuration`，不冒称文件已发布到服务。CLI 未提供配置时 `source=unconfigured`、`targets=[]`、`default_pool=null`，仍返回本机渠道发现。
 
 - `id` 是 canonical 执行目标 ID，**不是**模型名；`model` 只是请求配置。接口不输出账号引用、认证信息、URL、可执行文件/配置路径或供应商私有扩展。
 - `task_supported` 表示 Orchestra 已接通该类型的任务执行器。HTTP Claude 目标即使能力为 `messages`，仍可通过原生 Claude CLI 工具循环执行；不能只看 `native_task` 判断。
 - `available` 只检查本地可执行文件及 SeatMux 后端配置/启停。它**不检查**账号文件、登录、配额、网络、上游启停、原生权限、执行策略、模型资格或产物，也不启动/初始化 ACP/官方 CLI。不等于健康、准入或任务成功。
 - `super_supported` 仅表示支持 Super 会话交接。其本机客户端发现结果在 `channels[].cli_available`，不复用专门针对 Sub 的 `available`。
 - Codex 的 `task_supported=false`、`available=false`、`reason_code=executor_unavailable`，仍可 `super_supported=true`；既有 Sub 权限阻塞保持不变。
-- SeatMux 缺配置、停用或未发现可执行文件分别为 `backend_unconfigured`、`backend_plugin_disabled`、`cli_unavailable`；缺 Claude CLI 为 `cli_unavailable`。原因不是额度耗尽。
+- SeatMux 缺配置、停用或未发现可执行文件分别为 `backend_unconfigured`、`backend_plugin_disabled`、`cli_unavailable`；缺对应 Claude/Gemini CLI 为 `cli_unavailable`。原因不是额度耗尽。
 - `default_pool=null` 表示未配置 canonical Sub 池；有池时保留完整顺序与成员，不因为发现不可用而删改它。其 `available` 表示至少一个成员满足本地前提，`selection=null` 表示调用 CLI 时不传 `--model`，不能传池名冒充目标 ID。
 - 所有验证标记均为 false；实际服务模型和账号为 null。未知不能从模型名、配置或客户端安装推断。
 

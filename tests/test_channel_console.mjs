@@ -82,7 +82,7 @@ async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
     const codex = { id: 'codex-super', model: 'test-codex', channel: 'codex-official', task_supported: false, super_supported: true, available: false, reason: 'Codex Sub 结果解析仍阻塞' };
     const disabled = { id: 'seatmux-paused', model: 'test-agy', channel: 'seatmux', task_supported: true, super_supported: false, available: false, reason: 'SeatMux 后端已停用' };
     const targets = options.emptyCatalog ? [] : [...state.running.execution_targets.map(target => ({ ...target, task_supported: true, available: true, super_supported: true })), codex, disabled];
-    const channels = ['claude-native', 'codex-native', 'claude-official', 'codex-official', 'gateway', 'codex-gateway'].map(id => ({ id, cli_available: true, native_task_supported: !options.legacyTaskCatalog && ['claude-native', 'claude-official'].includes(id) }));
+    const channels = ['claude-native', 'codex-native', 'gemini-native', 'claude-official', 'codex-official', 'gateway', 'codex-gateway'].map(id => ({ id, cli_available: !(id === 'gemini-native' && options.geminiMissing), native_task_supported: !options.legacyTaskCatalog && ['claude-native', 'claude-official', 'gemini-native'].includes(id) }));
     await route.fulfill({ status: options.catalogError ? 404 : 200, contentType: 'application/json', body: JSON.stringify(options.catalogError ? { detail: '请升级 Orchestra 服务' } : { schema: 'orchestra.execution-targets.v1', source: 'running', targets, channels, default_pool: options.emptyCatalog ? null : { id: 'agentos-subordinate', selection: null, targets: ['cpa-luna'], available: true } }) });
   });
   await page.goto(base + '/channels');
@@ -259,6 +259,38 @@ test('Codex 网关候选复用上游模型和账号引用，不触发官方登�
     assert.deepEqual(state.running.model_pools['agentos-superior'], ['cpa-luna']);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
+});
+
+test('Gemini 原生登记复用候选，Super与task命令不代理认证', async () => {
+  const { page, state, calls, errors } = await open({ width: 390, height: 844 });
+  try {
+    await page.getByRole('button', { name: /^沿用原生配置/ }).click();
+    await page.getByLabel('原生客户端', { exact: true }).selectOption('gemini-native');
+    await page.getByLabel('原生目标 ID', { exact: true }).fill('gemini-personal');
+    await page.getByLabel('原生目标请求模型', { exact: true }).fill('native-gemini-model');
+    await page.getByRole('button', { name: '保存原生目标候选' }).click();
+    await page.locator('#feedback').getByText(/原生目标候选已保存/).waitFor();
+    assert.deepEqual(state.candidate.execution_targets.find(target => target.id === 'gemini-personal').account, { mode: 'configured', ref: 'gemini-cli' });
+    assert.equal(state.candidate.execution_targets.find(target => target.id === 'gemini-personal').agent, 'gemini_cli');
+    assert.equal(await page.getByLabel('添加到 Sub').locator('option[value="gemini-personal"]').count(), 1);
+    assert.equal(state.running.execution_targets.some(target => target.id === 'gemini-personal'), false);
+    await page.getByLabel('启动目标', { exact: true }).selectOption('channel:gemini-native');
+    await page.getByLabel('项目目录', { exact: true }).fill('/workspace/gemini project');
+    assert.deepEqual(parseCommand(await page.locator('#launch-command').inputValue()), ['orchestra', 'super', '--cwd=/workspace/gemini project', '--channel=gemini-native']);
+    await page.getByLabel('会话用途', { exact: true }).selectOption('sub');
+    assert.deepEqual(parseCommand(await page.locator('#launch-command').inputValue()), ['orchestra', 'task', '--cwd=/workspace/gemini project', '--channel=gemini-native']);
+    assert.equal(calls.some(call => call.path.includes('-auth')), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await mkdir(artifacts, { recursive: true });
+    await page.locator('#native-detail').screenshot({ path: join(artifacts, 'gemini-native-mobile.png') });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+  const missing = await open(undefined, { geminiMissing: true });
+  try {
+    assert.equal(await missing.page.locator('#launch-target option[value="channel:gemini-native"]').isDisabled(), true);
+    await missing.page.getByRole('button', { name: /^沿用原生配置/ }).click();
+    await missing.page.locator('#native-client-status').getByText(/Gemini CLI.*未发现本地客户端/).waitFor();
+  } finally { await missing.page.close(); }
 });
 
 function parseCommand(command) {

@@ -1,6 +1,6 @@
 # 独立原生任务
 
-Orchestra 0.1.4 的 `task` 入口不需要 Gateway YAML、HTTP 服务、模型池、SeatMux 或 PraxisMesh。它把一次任务交给已有 Claude Code 客户端，复用现有 JSON 终态校验、超时和自有进程组清理，不实现新的工具循环。
+`task` 入口不需要 Gateway YAML、HTTP 服务、模型池、SeatMux 或 PraxisMesh。它把一次任务交给已有 Claude Code 或 Gemini CLI，复用现有超时和自有进程组清理，不实现新的工具循环。0.1.5 新增 `--channel gemini-native`，其原生认证、JSON 终态、用量和历史边界见 [Gemini CLI](gemini-native.md)。
 
 ## 从项目终端开始
 
@@ -42,7 +42,7 @@ Codex Sub 结果适配仍按用户决定保留权限阻塞，`task` 不接受 Co
 
 ## 控制台与结果
 
-在 `/channels#launcher` 选择“Sub 单次任务”，再选择“免网关配置 / Claude Code”入口，可填写本次模型、生成 `orchestra task` 命令，无需配置路径。控制台仍不执行 shell、认证或任务。目录 `channels[].native_task_supported` 是新增的布尔能力声明，只有 Claude 原生和官方两项为 true；旧服务缺失该字段时不宣传此入口。现有目标字段和 `orchestra.execution-targets.v1` 契约保持兼容，平台仍可固定使用 0.1.3。
+在 `/channels#launcher` 选择“Sub 单次任务”，再选择“免网关配置”下的 Claude Code 或 Gemini CLI，可填写本次模型、生成 `orchestra task` 命令，无需配置路径。控制台仍不执行 shell、认证或任务。目录 `channels[].native_task_supported` 为布尔能力声明：Claude 原生、Claude 官方和 Gemini 原生三项为 true；旧服务缺失该字段时不宣传此入口。现有目标字段和 `orchestra.execution-targets.v1` 契约保持兼容，但平台仍须明确适配新增渠道，不能只凭 schema 版本推断兼容。
 
 CLI 的 stdout 是 JSON 收据，原生诊断输出保留在 stderr；可由调用者自行重定向保存。结果包含 `source=explicit_native_request`、`target_id=null`、`pool=null`，明确这不是新建或发布的 canonical 目标。
 

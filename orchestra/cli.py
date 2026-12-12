@@ -1108,8 +1108,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--ledger", default=str(Path.cwd() / ".orchestra" / "ledger.db"))
 
     p = sub.add_parser('task', help='无需网关配置的原生单次任务；沿用客户端权限，不自动重放')
-    p.add_argument('--channel', choices=['claude-native', 'claude-official'], required=True,
-                   help='明确选择现有原生连接或官方连接；Codex Sub 仍未开放')
+    p.add_argument('--channel', choices=['claude-native', 'claude-official', 'gemini-native'], required=True,
+                   help='明确选择已有 Claude/Gemini 原生连接或 Claude 官方连接；Codex Sub 仍未开放')
     p.add_argument('--cwd', required=True, help='具体项目目录；不能使用 HOME 或根目录')
     p.add_argument('--model', help='本次模型；原生模式省略时保留客户端默认，官方模式沿用官方入口默认')
     p.add_argument('--timeout', type=float, default=600.0, help='任务时限秒数；默认600，上限3600')
@@ -1132,7 +1132,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_backend_catalog)
 
     p = sub.add_parser("super", help="启动 Super：默认保留网关渠道，可选官方 Claude Code 原生认证")
-    p.add_argument("--channel", choices=["gateway", "claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway"], default="gateway")
+    p.add_argument("--channel", choices=["gateway", "claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gemini-native"], default="gateway")
     p.add_argument("--config", default="config/providers.live.yaml", help="仅 --target/--list-targets 加载的目标目录")
     p.add_argument("--target", help="从 canonical execution_targets 显式选择 Super 目标")
     p.add_argument("--policy", help="可选执行限制 YAML；不修改客户端权限")
@@ -1158,8 +1158,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cwd", default=str(Path.cwd()), help="具体项目目录，不能是整个HOME")
     p.add_argument("--model", default=None, help="固定 execution_targets 目标 id；省略时按完整 Sub 池做启动前选择")
     p.add_argument("--timeout", type=float, default=600.0, help="任务超时秒数（默认 600）")
-    p.add_argument("--harness", choices=["claude-code", "codex", "other"], help="显式声明当前宿主，不从模型名猜测")
-    p.add_argument("--host-channel", choices=["claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gateway", "other"], help="宿主当前连接方式")
+    p.add_argument("--harness", choices=["claude-code", "codex", "gemini", "other"], help="显式声明当前宿主，不从模型名猜测")
+    p.add_argument("--host-channel", choices=["claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gemini-native", "gateway", "other"], help="宿主当前连接方式")
     p.add_argument("--policy", help="可选执行限制 YAML；在准入和派工之前检查")
     p.add_argument("--dispatch-plan", action="store_true", help="返回宿主原生/无头/SeatMux 派工方式声明，不执行任务")
     p.add_argument("--gateway-url", default="http://127.0.0.1:8000",

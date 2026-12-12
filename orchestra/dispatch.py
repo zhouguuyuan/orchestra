@@ -5,7 +5,7 @@ from .execution_policy import ExecutionPolicy
 
 
 def _same_connection(target, harness, host_channel):
-    expected = {"claude_code": "claude-code", "codex": "codex"}.get(target.agent)
+    expected = {"claude_code": "claude-code", "codex": "codex", "gemini_cli": "gemini"}.get(target.agent)
     return target.native_session_only and harness == expected and host_channel == target.channel
 
 
@@ -15,6 +15,8 @@ def dispatch_plan(target, *, harness: str | None = None, host_channel: str | Non
     same = _same_connection(target, harness, host_channel)
     if target.agent == "agy" and target.gateway == "seatmux":
         methods = ["seatmux_acp"]
+    elif target.agent == "gemini_cli":
+        methods = ["headless_cli"]
     elif target.agent == "claude_code":
         methods = ["headless_cli"]
         if same and policy.prefer_same_harness:

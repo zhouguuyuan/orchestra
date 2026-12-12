@@ -20,6 +20,12 @@ python -m praxismesh plugin deploy-index orchestra \\
 
 部署后普通 `praxismesh run TASK --runtime orchestra` 和平台 API 可发现并消费已部署 Runtime，不需要手工注册 Python 回调。插件停用、切换版本或卸载后，后续执行将拒绝；已运行任务仍由其原生 Run 生命周期取消。卸载保留私有环境、配置和日志，防止删除用户认证或成果；不自动清理用户数据。
 
+## 可选免网关原生任务模式
+
+0.1.5 部署描述增加 `[runtime.native]`：同一个 `orchestra` Runtime 可由已适配的平台显式选择 native 模式，使用 `task --channel {channel} --cwd {cwd} --timeout {timeout}`，通过无配置 `targets` 发现客户端；不读取 Gateway config/url，也不要求启动服务。原有 managed `sub` 接线保留。
+
+该元数据只开放 `claude-native/claude-official`，平台消费者的源码适配、固定索引升级和用户实例部署仍须分别验收；元数据存在不等于旧平台已实现。Gemini 独立入口虽然可用，但不在此次平台白名单中，不宣称端到端支持。两种模式的模型参数语义不同：managed 选择 canonical target ID，native 可选传原生模型 ID，不能混用。具体原生契约与边界见 [Gemini CLI 与接线矩阵](gemini-native.md)。
+
 ## 独立环境中的显式 SDK 适配
 
 若由可信宿主自行安装 Orchestra 和 PraxisMesh，可使用 `orchestra.praxismesh_plugin.register()`，或者显式入口 `orchestra-praxismesh`。宿主须先在同一个 data-home 登记并启用对应版本的市场插件。该方式不自动发现或 import 市场下载代码。

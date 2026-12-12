@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-CHANNELS = frozenset({"gateway", "seatmux", "claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway"})
+CHANNELS = frozenset({"gateway", "seatmux", "claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gemini-native"})
 METHODS = frozenset({"headless_cli", "seatmux_acp", "native_agent", "native_teammate", "interactive_cli"})
 
 

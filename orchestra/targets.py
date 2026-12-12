@@ -13,12 +13,13 @@ from typing import Any
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _TEXT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}\Z")
-_AGENTS = frozenset({"claude_code", "codex", "agy"})
+_AGENTS = frozenset({"claude_code", "codex", "agy", "gemini_cli"})
 NATIVE_CHANNELS = {
     "claude-official": ("claude_code", "claude-code"),
     "codex-official": ("codex", "codex"),
     "claude-native": ("claude_code", "claude-code"),
     "codex-native": ("codex", "codex"),
+    "gemini-native": ("gemini_cli", "gemini-cli"),
 }
 _ACCOUNT_MODES = frozenset({"configured", "auto"})
 _TARGET_FIELDS = frozenset({"agent", "gateway", "model", "account", "provider"})
@@ -27,6 +28,7 @@ _CAPABILITIES = {
     "claude_code": ("messages",),
     "agy": ("native_task",),
     "codex": ("native_session",),
+    "gemini_cli": ("native_session", "native_task"),
 }
 
 
@@ -124,7 +126,7 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
             )
         agent = spec.get("agent")
         if agent not in _AGENTS:
-            raise TargetError(f"execution_targets.{target_id}.agent 必须是 claude_code、codex 或 agy")
+            raise TargetError(f"execution_targets.{target_id}.agent 必须是 claude_code、codex、gemini_cli 或 agy")
         gateway = _text(spec.get("gateway"), f"{target_id}.gateway")
         model = _text(spec.get("model"), f"{target_id}.model")
         account_mode, account_ref = _parse_account(spec.get("account"), target_id)
@@ -142,7 +144,7 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
                 model.startswith("claude-") or model in {"opus", "sonnet", "haiku", "fable", "opusplan"}
             ):
                 raise TargetError(f"execution_targets.{target_id}: 官方渠道须使用 Claude 模型或原生别名")
-            capabilities = ("native_session", "native_task") if agent == "claude_code" else ("native_session",)
+            capabilities = ("native_session", "native_task") if agent in {"claude_code", "gemini_cli"} else ("native_session",)
             alias = None
         elif agent == "agy":
             if gateway != "seatmux" or (account_mode, account_ref) != ("auto", "antigravity"):
@@ -164,6 +166,8 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
                     f"execution_targets.{target_id}.model 必须是 {HYDROGEN_MODEL}"
                 )
             alias = None
+        elif agent == "gemini_cli":
+            raise TargetError(f"execution_targets.{target_id}: Gemini CLI 当前仅支持 gemini-native 原生连接")
         else:
             if not isinstance(provider, str) or provider not in providers:
                 raise TargetError(
@@ -181,6 +185,7 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
             if outbound_for(spec_provider, protocol) is None:
                 raise TargetError(
                     f"execution_targets.{target_id}: provider 不支持 {protocol} 原生协议"
+                    + ("（Anthropic Messages）" if protocol == PROTOCOL_ANTHROPIC else "（Responses）")
                 )
             if agent == "codex":
                 capabilities = ("responses", "native_session")

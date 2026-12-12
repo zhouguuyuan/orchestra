@@ -1,11 +1,17 @@
 schema_version = 1
 distribution = "orchestra-harness"
-version = "0.1.4"
+version = "0.1.5"
 
 [runtime]
 name = "orchestra"
 module = "orchestra.cli"
 arguments = ["sub", "--config", "{config}", "--cwd", "{cwd}", "--timeout", "{timeout}", "--gateway-url", "{gateway_url}"]
+
+[runtime.native]
+module = "orchestra.cli"
+arguments = ["task", "--channel", "{channel}", "--cwd", "{cwd}", "--timeout", "{timeout}"]
+discovery_arguments = ["targets"]
+channels = ["claude-native", "claude-official"]
 
 [service]
 module = "orchestra.service"

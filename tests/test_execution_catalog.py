@@ -107,9 +107,9 @@ def test_cli_without_configuration_needs_no_gateway_or_credentials(tmp_path, mon
     result = json.loads(capsys.readouterr().out)
     assert result['source'] == 'unconfigured' and result['targets'] == [] and result['default_pool'] is None
     assert {row['id'] for row in result['channels']} == {
-        'gateway', 'codex-gateway', 'claude-native', 'codex-native', 'claude-official', 'codex-official'}
+        'gateway', 'codex-gateway', 'claude-native', 'codex-native', 'claude-official', 'codex-official', 'gemini-native'}
     assert all(not row['cli_available'] for row in result['channels'])
-    assert {row['id'] for row in result['channels'] if row['native_task_supported']} == {'claude-native', 'claude-official'}
+    assert {row['id'] for row in result['channels'] if row['native_task_supported']} == {'claude-native', 'claude-official', 'gemini-native'}
     assert list(tmp_path.iterdir()) == []
 
 

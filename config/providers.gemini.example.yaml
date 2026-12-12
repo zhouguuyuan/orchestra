@@ -1,0 +1,15 @@
+# Gemini CLI 独立安装并管理自己的认证；此文件不存凭据、不创建 HTTP provider。
+# 请将 your-entitled-native-model 替换为该客户端实际可用的模型 ID 后再执行任务。
+settings:
+  env_file: ''
+providers: {}
+execution_targets:
+  gemini-local:
+    agent: gemini_cli
+    gateway: gemini-native
+    model: your-entitled-native-model
+    account: {mode: configured, ref: gemini-cli}
+    provider: null
+model_pools:
+  agentos-superior: [gemini-local]
+  agentos-subordinate: [gemini-local]

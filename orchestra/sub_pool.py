@@ -1,6 +1,8 @@
 """完整任务池的启动前选择；不将异构 agent 压成 HTTP 模型，不重放已启动任务。"""
 from __future__ import annotations
 
+import shutil
+
 import httpx
 
 from .sub_executor import NativeAgentExecutor, run_target, validate_task
@@ -87,6 +89,9 @@ def run_pool(cfg, prompt: str, cwd: str, timeout: float,
             except ValueError as exc:
                 selection["skipped"].append({"target_id": target_id, "reason": "policy_denied", "message": str(exc)})
                 continue
+        if target.agent == "gemini_cli" and shutil.which("gemini") is None:
+            selection["skipped"].append({"target_id": target_id, "reason": "cli_unavailable"})
+            continue
         if target.provider is not None:
             try:
                 eligible, reason = _http_eligible(cfg, target, gateway_url)

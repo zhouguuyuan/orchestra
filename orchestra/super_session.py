@@ -24,6 +24,8 @@ CHANNELS = {
                       "description": "Codex 经本机 Responses 网关使用已配置的 API 渠道，不转发订阅令牌"},
     "codex-native": {"transport": "native_cli", "authentication": "native_configured",
                     "description": "沿用 Codex 本机配置，不要求网关，不证明连接为官方"},
+    "gemini-native": {"transport": "native_cli", "authentication": "native_configured",
+                      "description": "沿用 Gemini CLI 本机连接与认证，不要求网关，不代理订阅凭据"},
     "claude-native": {"transport": "native_cli", "authentication": "native_configured",
                      "description": "沿用 Claude Code 本机配置，不要求网关，不切换连接"},
     "claude-official": {
@@ -71,7 +73,7 @@ class SuperSession:
     def command(self, *arguments: str) -> list[str]:
         # 不使用 --bare/--setting-sources：用户与项目的权限、hooks 和沙箱继续生效，
         # 托管策略的优先级仍由官方客户端执行。
-        return ([self.executable, *arguments] if self.channel == "claude-native" else
+        return ([self.executable, *arguments] if self.channel in {"claude-native", "gemini-native"} else
                 [self.executable, "--settings", json.dumps(self.settings), *arguments])
 
 
@@ -79,6 +81,10 @@ def prepare_session(channel: str, cwd: str, model: str | None = None,
                     gateway_url: str = DEFAULT_GATEWAY) -> SuperSession:
     if channel not in CHANNELS:
         raise ValueError("未知 Super 渠道")
+    if channel == "gemini-native":
+        from .gemini_session import prepare_gemini_session
+
+        return prepare_gemini_session(cwd, model)
     if channel.startswith("codex-"):
         from .codex_session import prepare_codex_session
 
@@ -135,7 +141,7 @@ def prepare_session(channel: str, cwd: str, model: str | None = None,
 
 def target_catalog(cfg) -> list[dict]:
     """从 canonical 目录派生可选渠道；不另存账号、模型或认证状态。"""
-    return [{**target.to_dict(), "super_selectable": target.agent in {"claude_code", "codex"}}
+    return [{**target.to_dict(), "super_selectable": target.agent in {"claude_code", "codex", "gemini_cli"}}
             for target in cfg.execution_targets.values()]
 
 
@@ -156,7 +162,7 @@ def prepare_target_session(cfg, target_id: str, cwd: str,
 
 
 def session_status(session: SuperSession) -> tuple[dict, int]:
-    if session.channel in {"claude-native", "codex-native", "codex-gateway"}:
+    if session.channel in {"claude-native", "codex-native", "codex-gateway", "gemini-native"}:
         return {"channel": session.channel, **CHANNELS[session.channel], "status": "configured",
                 "requested_model": session.model or None, "target_id": session.target_id,
                 "generation_verified": False, "authentication_verified": False}, 0
@@ -228,6 +234,13 @@ def session_status(session: SuperSession) -> tuple[dict, int]:
 def replace_with_native(session: SuperSession, *, login: bool = False,
                         print_mode: bool = False, prompt: str | None = None,
                         resume: str | None = None) -> None:
+    if session.channel == "gemini-native":
+        from .gemini_session import gemini_arguments
+
+        arguments = gemini_arguments(session, login=login, print_mode=print_mode, prompt=prompt, resume=resume)
+        os.chdir(session.cwd)
+        os.execvpe(session.executable, session.command(*arguments), session.environment)
+        return
     if session.channel.startswith("codex-"):
         from .codex_session import codex_arguments
 

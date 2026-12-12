@@ -304,7 +304,7 @@ def _extract_execution_targets(raw: dict) -> list[dict] | None:
             account_mode=account["mode"],
             account_ref=account.get("ref"),
             provider=provider,
-            capabilities=((("native_session", "native_task") if agent == "claude_code" else ("native_session",))
+            capabilities=((("native_session", "native_task") if agent in {"claude_code", "gemini_cli"} else ("native_session",))
                           if gateway in NATIVE_CHANNELS else
                           ("responses", "native_session") if agent == "codex" else
                           ("messages",) if agent == "claude_code" else ("native_task",)),

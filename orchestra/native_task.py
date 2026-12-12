@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from .execution_policy import ExecutionPolicy
 from .sub_executor import run_target, validate_task
 from .super_session import prepare_session
-from .targets import ExecutionTarget
+from .targets import NATIVE_CHANNELS, ExecutionTarget
 
-CHANNELS = ("claude-native", "claude-official")
+CHANNELS = ("claude-native", "claude-official", "gemini-native")
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class NativeTask:
 def prepare_native_task(channel: str, cwd: str, model: str | None = None, timeout: float = 600,
                         policy: ExecutionPolicy | None = None) -> NativeTask:
     if channel not in CHANNELS:
-        raise ValueError("独立原生任务只支持 claude-native/claude-official；Codex Sub 仍阻塞，未替换渠道")
+        raise ValueError("独立原生任务只支持 Claude/Gemini 已接通的原生渠道；Codex Sub 仍阻塞，未替换渠道")
     if model is not None and not model:
         raise ValueError("--model 不能是空字符串；省略参数才能沿用原生默认")
     policy = policy or ExecutionPolicy()
@@ -47,7 +47,8 @@ def prepare_native_task(channel: str, cwd: str, model: str | None = None, timeou
         raise ValueError(invalid[1])
     session = prepare_session(channel, cwd, model)
     # 仅用于复用执行器的单次、非持久化身份；不会加入目录或任何模型池。
-    target = ExecutionTarget("native-request", "claude_code", channel, session.model,
-                             "configured", "claude-code", None, ("native_session", "native_task"), None)
+    agent, reference = NATIVE_CHANNELS[channel]
+    target = ExecutionTarget("native-request", agent, channel, session.model,
+                             "configured", reference, None, ("native_session", "native_task"), None)
     selection = "explicit" if model is not None else "native_default" if not session.model else "channel_default"
     return NativeTask(target, session.cwd, timeout, selection)

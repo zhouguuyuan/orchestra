@@ -160,6 +160,9 @@ class NativeAgentExecutor(SubExecutor):
                 time.sleep(0.01)
             if _group_exists(proc.pid):
                 _signal_group(proc.pid, signal.SIGKILL)
+        return self._parse_cli_result(target, stdout, diagnostic, proc, descendants_at_exit, channel, started)
+
+    def _parse_cli_result(self, target, stdout, diagnostic, proc, descendants_at_exit, channel, started):
         try:
             payload = json.loads(stdout)
             if not isinstance(payload, dict):
@@ -264,6 +267,13 @@ def run_target(target: ExecutionTarget, external: ExternalSub | None, prompt: st
                 or target.account != {"mode": "auto", "ref": "antigravity"}):
             return done(_failure(target, "invalid_target", "agy 目标与 SeatMux 账号池不一致", 2))
         executor = SeatMuxExecutor(external)
+    elif target.agent == "gemini_cli":
+        if (target.channel != "gemini-native" or target.provider is not None
+                or target.account != {"mode": "configured", "ref": "gemini-cli"}):
+            return done(_failure(target, "invalid_target", "Gemini CLI 目标须使用原生连接与原生认证引用", 2))
+        from .gemini_executor import GeminiAgentExecutor
+
+        executor = GeminiAgentExecutor()
     elif target.native_session_only:
         if "native_task" not in target.capabilities:
             return done(_failure(target, "executor_unavailable", "该目标仅支持原生会话；Codex Sub 结果解析仍阻塞，未启动任务", 2))

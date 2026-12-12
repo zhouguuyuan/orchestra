@@ -20,6 +20,7 @@ config/*
 !config/providers.mock.yaml
 !config/providers.native.example.yaml
 !config/providers.codex.example.yaml
+!config/providers.gemini.example.yaml
 !config/providers.responses.example.yaml
 !config/execution-policy.example.yaml
 staging/results/

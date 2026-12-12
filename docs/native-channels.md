@@ -7,15 +7,18 @@ Orchestra 是独立的执行、协作与资源调度层。HTTP Gateway、SeatMux
 ```bash
 orchestra super --channel claude-native --cwd /path/to/project
 orchestra super --channel codex-native --cwd /path/to/project
+orchestra super --channel gemini-native --cwd /path/to/project
 ```
 
-这两个入口只交接本机原生客户端，保留其当前连接、认证、权限和项目配置。不指定模型时保留原生默认。原生配置可能连接官方或第三方渠道，`--status` 只报告配置，不假称验证了官方认证或实际模型。
+这三个入口只交接本机原生客户端，保留其当前连接、认证、权限和项目配置。不指定模型时保留原生默认。原生配置可能连接官方或第三方渠道，`--status` 只报告配置，不假称验证了官方认证或实际模型。
 
 原有默认仍是 `gateway`，CPA/API 与已有路由不变。Codex 原生协议使用 Responses；新增的 `codex-gateway` 用本机 `/v1/responses` 连接已配置的 API 上游，不能将 Codex 官方订阅目标伪装成 HTTP provider。`codex-native` 可以沿用用户自行配置的原生连接，但不证明那个连接由 Orchestra 代理。
 
 控制台 `/channels#launcher` 可选择原生入口或运行中目标，并为指定项目生成终端命令。`orchestra targets` 不需要配置文件；`targets --config PATH` 与只读 `/v1/execution-targets` 使用同一目录 producer。发现客户端不等于认证/额度/工具权限已验证，详见[执行目录与启动入口](execution-catalog.md)。
 
 单次原生任务也不需要网关 YAML：`orchestra task --channel claude-native --cwd /path/to/project` 从 stdin 读取任务，不指定模型时保留原生默认；`--plan` 只检查入口。官方任务显式使用 `claude-official`，Codex Sub 仍未开放。详见[独立原生任务](native-tasks.md)。
+
+Gemini CLI 还支持 `task --channel gemini-native` 和 canonical Sub，控制台可登记纯原生候选。它沿用自身认证与权限，没有新增浏览器认证代理；真实 Gemini 客户端/模型仍未验证。详见 [Gemini CLI 与支持矩阵](gemini-native.md)。
 
 ## 官方 Claude Code 与 Codex
 

@@ -37,11 +37,13 @@ def verify(candidate: Path, gateway_url: str, output: Path, ids: list[str], *, p
     pool = cfg.model_pools.get("agentos-subordinate", ())
     if not ids or any(item not in pool for item in ids) or len(set(ids)) != len(ids):
         raise ValueError("必须选择统一 Sub 池中不重复的目标")
+    scratch = ROOT / "tmp"
+    scratch.mkdir(mode=0o700, exist_ok=True)
     results = []
     for target_id in ids:
         target = cfg.execution_targets[target_id]
         # 临时工作区仅放验证输入，不复制凭据或其他会话内容。
-        with tempfile.TemporaryDirectory(prefix="unified-task-", dir=ROOT / "tmp") as folder:
+        with tempfile.TemporaryDirectory(prefix="unified-task-", dir=scratch) as folder:
             workspace = Path(folder)
             marker = secrets.token_hex(12)
             numbers = [13, 29, 71]

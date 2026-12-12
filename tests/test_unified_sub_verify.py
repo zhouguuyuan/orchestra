@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from orchestra.targets import ExecutionTarget
 
 spec = importlib.util.spec_from_file_location("unified_sub_verify", Path(__file__).parents[1] / "staging/unified_sub_verify.py")
@@ -83,6 +82,38 @@ def test_pool_scope_requires_actual_default_entrypoint_evidence(fixture):
     path.write_text(json.dumps(evidence))
     with pytest.raises(ValueError, match="默认完整池"):
         verify.check(Path("synthetic-candidate"), path, require_pool=True)
+
+
+def test_verify_creates_private_scratch_on_fresh_checkout(fixture, monkeypatch, tmp_path):
+    cfg, path, evidence = fixture
+    root = tmp_path / "fresh-checkout"
+    root.mkdir()
+    monkeypatch.setattr(verify, "ROOT", root)
+    monkeypatch.setenv("CLAUDECODE", "preserved-native-context")
+    calls = []
+
+    def run(command, **kwargs):
+        workspace = Path(command[command.index("--cwd") + 1])
+        assert workspace.parent == root / "tmp"
+        assert workspace.stat().st_mode & 0o777 == 0o700
+        fixture_path = workspace / "input.json"
+        assert fixture_path.stat().st_mode & 0o777 == 0o600
+        data = json.loads(fixture_path.read_text())
+        assert data["marker"] not in kwargs["input"]
+        assert kwargs["env"]["CLAUDECODE"] == "preserved-native-context"
+        target_id = command[command.index("--model") + 1]
+        row = next(row for row in evidence["cases"] if row["target"]["id"] == target_id)
+        result = {**row["result"], "response": json.dumps({"marker": data["marker"], "total": sum(data["numbers"])})}
+        calls.append(target_id)
+        return SimpleNamespace(stdout=json.dumps(result), stderr="", returncode=0)
+
+    monkeypatch.setattr(verify.subprocess, "run", run)
+    for _ in range(2):
+        result = verify.verify(Path("synthetic-candidate"), "http://test", path, list(cfg.execution_targets))
+        assert result["result"] == "PASS"
+        assert not list((root / "tmp").iterdir())
+    assert (root / "tmp").stat().st_mode & 0o777 == 0o700
+    assert calls == list(cfg.execution_targets) * 2
 
 
 def test_response_parser_does_not_accept_only_a_marker():

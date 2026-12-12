@@ -24,4 +24,4 @@ python -m pytest -o addopts='' -q tests/test_native_concurrency.py tests/test_na
 
 ## 发布与回退
 
-源码修复不等于旧安装已上线。旧 `llm_gateway` 安装仅消费本次 `native_messages.py` 差异，不自动升级整个 Orchestra 包、模型池或权限配置；必须完成该安装既有 staging 验收、隔离实测与晋升。回退只恢复本次发布前备份的同一文件，并经原发布流程使其生效；已有后续修改时先整合，不覆盖他人工作。
+源码修复不等于旧安装已上线。旧 `llm_gateway` 安装选择性消费 `native_messages.py` 差异，不自动升级整个 Orchestra 包、模型池或权限配置；必须完成该安装既有 staging 验收、隔离实测与晋升。若旧安装还缺少已有的 served_model 透传、任务超时进程组回收或退役环境路径兼容修复，先补齐对应精确差异并重新通过门禁，不把既有失败改写成通过。回退只恢复本次发布前备份的对应文件，并经原发布流程使其生效；已有后续修改时先整合，不覆盖他人工作。

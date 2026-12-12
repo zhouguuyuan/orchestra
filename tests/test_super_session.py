@@ -224,8 +224,9 @@ def test_status_login_do_not_silently_ignore_execution_options(monkeypatch, opti
 
 
 def test_missing_client_and_bad_directory_are_actionable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ORCHESTRA_HOME", str(tmp_path / "unregistered"))
     monkeypatch.setattr(super_cli.shutil, "which", lambda _: None)
-    assert cli.main(["super", "--cwd", str(tmp_path)]) == 2
+    assert cli.main(["super", "--channel", "claude-official", "--cwd", str(tmp_path)]) == 2
     assert "未找到官方 Claude Code" in capsys.readouterr().err
     with pytest.raises(ValueError, match="项目目录"):
         super_cli.prepare_session("gateway", str(tmp_path / "missing"))

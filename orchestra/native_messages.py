@@ -258,6 +258,37 @@ def _tool_results(body):
     return results
 
 
+def _readonly_snapshot(body, results, tools, choice):
+    """侧问的工具结果只是历史快照，不是交给主执行的续接命令。"""
+    if tools and choice.get("type") != "none":
+        return False
+    messages = body["messages"]
+    last = messages[-1]
+    if last.get("role") != "user":
+        return False
+    content = last.get("content")
+    # 必须有新的独立问题。只有 tool_result 的请求仍须匹配原活动进程，
+    # 不能借只读模式导入丢失的原生调用、重启原任务。
+    if isinstance(content, str):
+        question = bool(content.strip())
+    elif isinstance(content, list):
+        question = (not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+                    and any(isinstance(b, dict) and b.get("type") == "text"
+                            and isinstance(b.get("text"), str) and b["text"].strip() for b in content))
+    else:
+        question = False
+    if not question:
+        return False
+    assistant = next((m for m in reversed(messages) if m.get("role") == "assistant"), {})
+    content = assistant.get("content")
+    if not isinstance(content, list):
+        return False
+    calls = [b.get("id") for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+    return (bool(calls) and all(isinstance(call, str) and call for call in calls)
+            and len(set(calls)) == len(calls) == len(results)
+            and set(calls) == {result["tool_use_id"] for result in results})
+
+
 def _usage(raw):
     if not isinstance(raw, dict):
         return None
@@ -485,6 +516,11 @@ class NativeMessages:
             if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
                     or len(set(ids)) != len(ids)):
                 raise GatewayError(400, "invalid_tool_result", "工具ID须为唯一的非空字符串")
+            if _readonly_snapshot(body, results, tools, choice):
+                # /btw 等只读侧问复制了主历史，但拥有新的问题与独立生命周期。
+                # 不查找、唤醒、清空或删除主会话；完整历史仍原样交给侧问模型。
+                results = []
+        if results:
             matches = [(candidate_key, candidate) for candidate_key, candidate in self.sessions.items()
                        if candidate_key[:2] == scope and candidate.pending == set(ids)]
             if len(matches) != 1:

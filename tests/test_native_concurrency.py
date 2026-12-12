@@ -2,6 +2,7 @@
 import asyncio
 import copy
 import json
+from dataclasses import replace
 
 import pytest
 from orchestra.engine import GatewayError
@@ -189,4 +190,285 @@ def test_tool_stop_hands_off_before_stream_is_exhausted(native_app):
             pytest.fail("没有收到工具终态")
         finally:
             await gw.aclose()
+    asyncio.run(check())
+
+
+def test_cancelled_request_completes_session_cleanup(native_app):
+    replace_native_worker(native_app, '''#!/usr/bin/env python3
+import json,sys,time
+def emit(value):print(json.dumps(value),flush=True)
+json.loads(sys.stdin.readline())
+emit({"type":"ready","account":"test-account","auth_method":"oauth-personal"})
+time.sleep(30)
+''')
+
+    async def check():
+        gw = native_app.state.gateway
+        try:
+            task = asyncio.create_task(gw.handle("anthropic", request()))
+            for _ in range(100):
+                if gw.native_messages.sessions and next(iter(gw.native_messages.sessions.values())).ready:
+                    break
+                await asyncio.sleep(0.01)
+            session = next(iter(gw.native_messages.sessions.values()))
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not gw.native_messages.sessions
+            assert session.process.returncode is not None
+            assert session.read_task is None
+            assert session.stderr_task is None
+        finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
+def test_idle_timer_firing_during_continuation_does_not_kill_active_session(native_app):
+    install_worker(native_app)
+
+    async def check():
+        gw = native_app.state.gateway
+        try:
+            first = await gw.handle("anthropic", request())
+            session = next(iter(gw.native_messages.sessions.values()))
+            timer = session.timer
+            assert timer is not None
+            await session.lock.acquire()
+            try:
+                # 模拟计时器在续接已拿到锁的同一事件循环轮次触发。
+                timer._callback(*timer._args)
+                await asyncio.sleep(0)
+                assert gw.native_messages.sessions
+                assert session.process.returncode is None
+            finally:
+                session.lock.release()
+            last = await gw.handle("anthropic", continuation(request(), first.body, "after-timer-race"))
+            assert last.body["stop_reason"] == "end_turn"
+            assert last.body["content"] == [{"type": "text", "text": "after-timer-race"}]
+            assert not gw.native_messages.sessions
+        finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
+def test_startup_alive_timeout_returns_503_without_waiting_on_live_process(native_app):
+    import time
+
+    replace_native_worker(native_app, '''#!/usr/bin/env python3
+import json,sys,time
+def emit(value):print(json.dumps(value),flush=True)
+json.loads(sys.stdin.readline())
+emit({"type":"alive"})
+time.sleep(30)
+''')
+
+    async def check():
+        gw = native_app.state.gateway
+        gw.cfg.external_sub = replace(gw.cfg.external_sub, timeout=0.05)
+        try:
+            started = time.monotonic()
+            with pytest.raises(GatewayError) as error:
+                await gw.handle("anthropic", request())
+            elapsed = time.monotonic() - started
+            assert error.value.status == 503
+            assert error.value.code == "timeout"
+            assert elapsed < 1.5
+            assert not gw.native_messages.sessions
+        finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
+def test_idle_expiry_claims_session_before_scheduling_cleanup(native_app):
+    install_worker(native_app)
+
+    async def check():
+        gw = native_app.state.gateway
+        try:
+            first = await gw.handle("anthropic", request())
+            session = next(iter(gw.native_messages.sessions.values()))
+            timer = session.timer
+            # 回调先执行、清理任务尚未调度时，不能再接受这条已过期续接。
+            timer._callback(*timer._args)
+            assert not gw.native_messages.sessions
+            with pytest.raises(GatewayError) as error:
+                await gw.handle("anthropic", continuation(request(), first.body, "expired"))
+            assert error.value.code == "invalid_tool_result"
+            await gw.native_messages.aclose()
+            assert session.process.returncode is not None
+            assert not gw.native_messages._bg_tasks
+        finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
+def test_cancelled_cleanup_task_does_not_spin_forever(monkeypatch):
+    from orchestra.native_messages import NativeSession
+
+    async def check():
+        session = NativeSession(None, None)
+        session._close_task = asyncio.create_task(asyncio.sleep(0))
+        session._close_task.cancel()
+        await asyncio.gather(session._close_task, return_exceptions=True)
+        original = asyncio.shield
+        calls = 0
+
+        def shield(task):
+            nonlocal calls
+            calls += 1
+            assert calls == 1, "已取消的底层清理不能被无限重新shield"
+            return original(task)
+
+        monkeypatch.setattr(asyncio, "shield", shield)
+        with pytest.raises(asyncio.CancelledError):
+            await session.close()
+        assert calls == 1
+    asyncio.run(check())
+
+
+def test_http_successor_flushes_trailing_sse_frame_without_double_newline(native_app, monkeypatch):
+    from orchestra.engine import EngineResult
+
+    gw = native_app.state.gateway
+    gw.cfg.external_sub = None
+    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    original = gw.handle
+
+    async def handle(protocol, body, *args, **kwargs):
+        if body["model"] == "agentos-subordinate":
+            return await original(protocol, body, *args, **kwargs)
+        content = body["messages"][-1]["content"]
+        if isinstance(content, list) and content[0].get("type") == "tool_result":
+            return EngineResult(
+                status=200,
+                body={"content": [{"type": "text", "text": content[0]["content"]}], "stop_reason": "end_turn"},
+                provider_id="cpa", model=body["model"],
+            )
+
+        async def upstream():
+            yield b'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"http_flush_1","name":"Read","input":{}}}\n\n'
+            yield b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}'
+
+        return EngineResult(status=200, stream=upstream(), provider_id="cpa", model=body["model"])
+
+    monkeypatch.setattr(gw, "handle", handle)
+
+    async def check():
+        try:
+            first = await gw.handle("anthropic", request(True))
+            async for _ in first.stream:
+                pass
+            assert len(gw.native_messages.sessions) == 1
+            last = await gw.handle(
+                "anthropic",
+                continuation(request(), {"content": [{"type": "tool_use", "id": "http_flush_1", "name": "Read", "input": {}}]}, "flushed"),
+            )
+            assert last.body["stop_reason"] == "end_turn"
+            assert last.body["content"] == [{"type": "text", "text": "flushed"}]
+            assert not gw.native_messages.sessions
+        finally:
+            await gw.aclose()
+
+    asyncio.run(check())
+
+
+def test_http_successor_unconsumed_stream_aclose_closes_upstream(native_app, monkeypatch):
+    from orchestra.engine import EngineResult
+
+    gw = native_app.state.gateway
+    gw.cfg.external_sub = None
+    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    original = gw.handle
+    upstream_closed = False
+
+    class UpstreamStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            nonlocal upstream_closed
+            upstream_closed = True
+
+    async def handle(protocol, body, *args, **kwargs):
+        if body["model"] == "agentos-subordinate":
+            return await original(protocol, body, *args, **kwargs)
+        return EngineResult(status=200, stream=UpstreamStream(), provider_id="cpa", model=body["model"])
+
+    monkeypatch.setattr(gw, "handle", handle)
+
+    async def check():
+        try:
+            first = await gw.handle("anthropic", request(True))
+            await first.stream.aclose()
+            assert upstream_closed
+            assert not gw.native_messages.sessions
+        finally:
+            await gw.aclose()
+
+    asyncio.run(check())
+
+
+def test_native_session_event_bounds_deadline_and_hung_stderr(native_app):
+    import time
+
+    from orchestra.native_messages import NativeSession
+
+    async def check():
+        gw = native_app.state.gateway
+        target = gw.cfg.execution_targets[gw.cfg.model_pools["agentos-subordinate"][0]]
+        session = NativeSession(replace(gw.cfg.external_sub, timeout=30.0), target)
+
+        class DummyStdout:
+            async def readline(self):
+                await asyncio.sleep(5)
+                return b""
+
+        class DummyProcess:
+            def __init__(self):
+                self.stdout = DummyStdout()
+                self.returncode = 1
+
+            async def wait(self):
+                return 1
+
+        session.process = DummyProcess()
+        started = time.monotonic()
+        ev = await session.event(deadline=started + 0.05)
+        assert ev == {"type": "alive"}
+        assert time.monotonic() - started < 0.5
+        if session.read_task:
+            session.read_task.cancel()
+            await asyncio.gather(session.read_task, return_exceptions=True)
+            session.read_task = None
+
+        class EofStdout:
+            async def readline(self):
+                return b""
+
+        session.process.stdout = EofStdout()
+        session.stderr_task = asyncio.create_task(asyncio.sleep(30))
+        started_eof = time.monotonic()
+        ev = await session.event()
+        assert ev["type"] == "error"
+        assert ev["error"]["code"] == "native_process_exited"
+        assert time.monotonic() - started_eof < 2.0
+        assert session.stderr_task is None
+
+        class LiveProcess(DummyProcess):
+            def __init__(self):
+                self.stdout = EofStdout()
+                self.returncode = None
+
+            async def wait(self):
+                await asyncio.sleep(30)
+
+        session.process = LiveProcess()
+        eof_started = time.monotonic()
+        ev = await asyncio.wait_for(session.event(deadline=eof_started + .05), .4)
+        assert ev["error"]["code"] == "native_output_closed"
+        assert session.process.returncode is None
+
     asyncio.run(check())

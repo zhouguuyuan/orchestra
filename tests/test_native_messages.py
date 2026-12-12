@@ -483,10 +483,10 @@ def test_started_native_failure_is_not_replayed_on_http(native_app, monkeypatch)
     from orchestra.native_messages import NativeSession
     original = NativeSession.event
 
-    async def event(session):
+    async def event(session, deadline=None):
         if session.ready:
             return {"type": "error", "error": {"code": "execution_failed", "message": "真实执行失败"}}
-        return await original(session)
+        return await original(session, deadline)
 
     monkeypatch.setattr(NativeSession, "event", event)
     monkeypatch.setattr(native_app.state.gateway.router, "select", lambda *a: pytest.fail("不得跨目标重放"))

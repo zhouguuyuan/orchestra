@@ -5,7 +5,6 @@ Agent 只认识 http://127.0.0.1:8000/v1 —— 后面有几个渠道、几个 k
 """
 from __future__ import annotations
 
-import anyio
 import asyncio
 import contextlib
 import logging
@@ -17,6 +16,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
@@ -42,6 +42,36 @@ class _ClosingStreamingResponse(StreamingResponse):
                 close = getattr(self.body_iterator, "aclose", None)
                 if close is not None:
                     await close()
+
+
+async def _handle_until_disconnect(request: Request, operation):
+    """响应开始前也监听断线，只取消并等待本次执行的异步收尾。"""
+    execution = asyncio.create_task(operation)
+
+    async def disconnected():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    observer = asyncio.create_task(disconnected())
+    returned = False
+    try:
+        done, _ = await asyncio.wait((execution, observer), return_when=asyncio.FIRST_COMPLETED)
+        if observer in done:
+            raise GatewayError(499, "client_disconnected", "调用方已断开；本次执行已取消，不会重放")
+        result = await execution
+        returned = True
+        return result
+    finally:
+        for task in (execution, observer):
+            if not task.done():
+                task.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(execution, observer, return_exceptions=True)
+            # 断线可能与原生流创建同时发生，未交给响应对象的流仍由本次请求回收。
+            if not returned and not execution.cancelled() and execution.exception() is None:
+                result = execution.result()
+                if result.stream is not None:
+                    await result.stream.aclose()
 
 
 def ascii_header(value: str | None) -> str:
@@ -490,11 +520,11 @@ def create_app(
             # query 必须一路带到出站 URL：Claude Code 发的是
             # `POST /v1/messages?beta=true`，丢掉它不报错，只是上游的 beta 能力
             # 悄悄不生效（形如「某个功能没了」而不是「出错」）。
-            result = await gw.handle(
+            result = await _handle_until_disconnect(request, gw.handle(
                 protocol, body, headers, request.url.query,
                 request_id=request_id,
                 request_context=context,
-            )
+            ))
         except GatewayError as exc:
             err_headers = (
                 {"retry-after": str(int(exc.retry_after_s))}

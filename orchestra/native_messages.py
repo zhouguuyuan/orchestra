@@ -63,6 +63,7 @@ class NativeSession:
         self.timer = None
         self.stderr_task = None
         self.read_task = None
+        self._close_task = None
         self.diagnostic = ""
         self.ready = False
         self.tool_seen = False
@@ -110,28 +111,58 @@ class NativeSession:
         self.process.stdin.write(json.dumps(command, ensure_ascii=False).encode() + b"\n")
         await self.process.stdin.drain()
 
-    async def event(self):
+    async def event(self, deadline=None):
         if self.read_task is None:
             self.read_task = asyncio.create_task(self.process.stdout.readline())
-        done, _ = await asyncio.wait([self.read_task], timeout=min(15, self.spec.timeout))
+        wait_for = min(15, self.spec.timeout)
+        if deadline is not None:
+            wait_for = max(0.0, min(wait_for, deadline - time.monotonic()))
+        done, _ = await asyncio.wait([self.read_task], timeout=wait_for)
         if not done:
             return {"type": "alive"}
         line = self.read_task.result()
         self.read_task = None
         if not line:
-            await self.process.wait()
+            # stdout关闭不证明进程已退出，不能在这里无限等待并吞掉总截止时间。
+            remaining = min(1, self.spec.timeout)
+            if deadline is not None:
+                remaining = max(0, min(remaining, deadline - time.monotonic()))
+            if self.process.returncode is None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.process.wait(), remaining)
             if self.stderr_task:
-                await self.stderr_task
-            return {"type": "error", "error": {"code": "native_process_exited",
-                    "message": f"SeatMux模型会话退出，exit={self.process.returncode}；{self.diagnostic[-2000:]}"}}
+                done, _ = await asyncio.wait((self.stderr_task,), timeout=1)
+                if not done:
+                    self.stderr_task.cancel()
+                await asyncio.gather(self.stderr_task, return_exceptions=True)
+                self.stderr_task = None
+            code = "native_process_exited" if self.process.returncode is not None else "native_output_closed"
+            return {"type": "error", "error": {"code": code,
+                    "message": f"SeatMux模型会话输出已关闭，exit={self.process.returncode}；{self.diagnostic[-2000:]}"}}
         result = json.loads(line)
         if not isinstance(result, dict):
             raise TypeError("SeatMux事件须为JSON对象")
         return result
 
     async def close(self):
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._close_impl())
+        cancelled = False
+        while True:
+            try:
+                await asyncio.shield(self._close_task)
+                break
+            except asyncio.CancelledError:
+                if self._close_task.done():
+                    raise
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+
+    async def _close_impl(self):
         if self.timer:
             self.timer.cancel()
+            self.timer = None
         if self.process:
             if self.process.stdin:
                 self.process.stdin.close()
@@ -148,8 +179,13 @@ class NativeSession:
         if self.read_task:
             self.read_task.cancel()
             await asyncio.gather(self.read_task, return_exceptions=True)
+            self.read_task = None
         if self.stderr_task:
-            await self.stderr_task
+            done, _ = await asyncio.wait((self.stderr_task,), timeout=1)
+            if not done:
+                self.stderr_task.cancel()
+            await asyncio.gather(self.stderr_task, return_exceptions=True)
+            self.stderr_task = None
 
 
 def _tool_results(body):
@@ -189,16 +225,36 @@ class NativeMessages:
     def __init__(self, gateway):
         self.gateway = gateway
         self.sessions = {}
+        self._bg_tasks = set()
         self.codec = AnthropicCodec()
 
     async def aclose(self):
         sessions, self.sessions = self.sessions, {}
-        await asyncio.gather(*(session.close() for session in sessions.values()))
+        bg, self._bg_tasks = list(self._bg_tasks), set()
+        await asyncio.gather(*(session.close() for session in sessions.values()), *bg)
 
     async def remove(self, key, session):
         if self.sessions.get(key) is session:
             self.sessions.pop(key)
         await session.close()
+
+    def _schedule_idle_remove(self, key, session, delay):
+        if session.timer:
+            session.timer.cancel()
+
+        def fire():
+            if (session.timer is not handle or session.lock.locked()
+                    or self.sessions.get(key) is not session):
+                return
+            # 过期判定与摘除映射必须同一轮完成，不能先排队异步 remove 再让续接抢入。
+            self.sessions.pop(key)
+            session.timer = None
+            task = asyncio.create_task(session.close())
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
+        handle = asyncio.get_running_loop().call_later(delay, fire)
+        session.timer = handle
 
     async def http_target(self, key, session, protocol, body, headers, query, request_id, request_context):
         """HTTP后继也固定到工具轮结束，不能下一轮重新切回SeatMux。"""
@@ -210,6 +266,7 @@ class NativeMessages:
         await session.lock.acquire()
         if session.timer:
             session.timer.cancel()
+            session.timer = None
         session.pending.clear()
         try:
             result = await self.gateway.handle(protocol, {**body, "model": session.target.alias}, headers, query,
@@ -229,8 +286,7 @@ class NativeMessages:
             session.lock.release()
             if parked:
                 delay = session.spec.timeout if session.spec else 300
-                session.timer = asyncio.get_running_loop().call_later(delay,
-                    lambda: asyncio.create_task(self.remove(key, session)))
+                self._schedule_idle_remove(key, session, delay)
             else:
                 await self.remove(key, session)
 
@@ -244,27 +300,41 @@ class NativeMessages:
         async def stream():
             parked = False
             splitter = SSESplitter()
+
+            async def inspect(data):
+                nonlocal parked
+                try:
+                    event = json.loads(data)
+                except ValueError:
+                    return
+                if not parked and event.get("type") == "content_block_start":
+                    block = event.get("content_block", {})
+                    if block.get("type") == "tool_use":
+                        session.pending.add(block["id"])
+                if not parked and event.get("type") == "message_delta":
+                    parked = event.get("delta", {}).get("stop_reason") == "tool_use"
+                    if parked:
+                        await finish(True)
+
             try:
                 async for chunk in upstream:
                     for data in splitter.feed(chunk):
-                        try:
-                            event = json.loads(data)
-                            if event.get("type") == "content_block_start":
-                                block = event.get("content_block", {})
-                                if block.get("type") == "tool_use":
-                                    session.pending.add(block["id"])
-                            if event.get("type") == "message_delta":
-                                parked = event.get("delta", {}).get("stop_reason") == "tool_use"
-                                if parked:
-                                    await finish(True)
-                        except ValueError:
-                            pass
+                        await inspect(data)
                     yield chunk
+                for data in splitter.flush():
+                    await inspect(data)
             finally:
                 await upstream.aclose()
                 await finish(parked)
 
-        result.stream = NativeResponseStream(stream(), lambda: finish(False))
+        async def abort():
+            if not finished:
+                try:
+                    await upstream.aclose()
+                finally:
+                    await finish(False)
+
+        result.stream = NativeResponseStream(stream(), abort)
         return result
 
     async def handle(self, protocol, body, headers, query, request_id, request_context):
@@ -344,14 +414,14 @@ class NativeMessages:
                     deadline = time.monotonic() + session.spec.timeout
                     first = await session.start(body)
                     while first.get("type") == "alive" and time.monotonic() < deadline:
-                        first = await session.event()
+                        first = await session.event(deadline)
                     if first.get("type") == "ready":
                         session.ready = True
                         session.account = first.get("account")
                     if first.get("type") != "ready":
                         error = first.get("error") or {"code": "timeout", "message": "SeatMux模型会话启动超时"}
                         from .sub_pool import _prestart_unavailable
-                        if session.process is not None:
+                        if session.process is not None and first.get("native_started") is False:
                             await asyncio.wait_for(session.process.wait(), 5)
                         proven = {**first, "seatmux_exit_code": session.process.returncode if session.process else None}
                         unavailable = (not session.ready and first.get("native_started") is False
@@ -396,6 +466,7 @@ class NativeMessages:
             await session.lock.acquire()
             if session.timer:
                 session.timer.cancel()
+                session.timer = None
             try:
                 for result in results:
                     content = result.get("content", "")
@@ -418,7 +489,7 @@ class NativeMessages:
             yield Event("start", id="msg_" + uuid.uuid4().hex, model=session.target.model)
             try:
                 while time.monotonic() < deadline:
-                    event = await session.event()
+                    event = await session.event(deadline)
                     kind = event.get("type")
                     if kind == "alive":
                         yield Event("alive")
@@ -466,8 +537,7 @@ class NativeMessages:
                         yield Event("tool_args", text=json.dumps(event["input"], ensure_ascii=False))
                         # 在发出终态前交还所有权，客户端收到工具轮后可立即续接。
                         session.lock.release()
-                        session.timer = asyncio.get_running_loop().call_later(session.spec.timeout,
-                            lambda: asyncio.create_task(self.remove(key, session)))
+                        self._schedule_idle_remove(key, session, session.spec.timeout)
                         parked = handed_off = True
                         yield Event("stop", stop="tool_use")
                         return

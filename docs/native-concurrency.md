@@ -12,12 +12,14 @@
 
 这表示**不人为限制独立执行数量**，不是承诺无限物理资源或厂商额度。现有超时、取消、账号策略、真实资源限制及原生工具权限继续有效。
 
+响应开始前的 HTTP 断线也会取消并等待本次执行回收，不影响其他请求；内部以 `499 client_disconnected` 记录，不自动重派。闲置会话过期时同步摘除映射，不能在异步清理已排队后再接受续接；正在续接的会话不被旧计时器终止。关闭操作共享同一清理任务，保留取消信号并等待进程及读取任务收尾。
+
 ## 离线回归
 
 使用安装开发依赖的解释器，在仓库根运行：
 
 ```bash
-python -m pytest -o addopts='' -q tests/test_native_concurrency.py tests/test_native_messages.py tests/test_native_gateway_cleanup.py
+python -m pytest -o addopts='' -q tests/test_native_concurrency.py tests/test_native_messages.py tests/test_request_disconnect.py
 ```
 
 回归使用合成 SeatMux 进程，不访问厂商：覆盖三个同身份进程同时存活、乱序工具返回、错误身份拒绝、JSON/SSE、HTTP 后继与流式终态立即续接。流式交接前释放本轮锁；关闭旧流不得释放或删除已经开始的下一轮。

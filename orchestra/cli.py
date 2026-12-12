@@ -1006,6 +1006,14 @@ def cmd_backend_catalog(args) -> int:
     return 0
 
 
+def cmd_targets(args) -> int:
+    from .execution_catalog import execution_catalog
+
+    cfg = _load(args) if args.config else None
+    print(json.dumps(execution_catalog(cfg), ensure_ascii=False))
+    return 0
+
+
 def cmd_policy(args) -> int:
     from .execution_policy import load_policy
 
@@ -1073,6 +1081,10 @@ def build_parser() -> argparse.ArgumentParser:
         if need_cfg:
             p.add_argument("--config", default="config/providers.yaml")
         p.add_argument("--ledger", default=str(Path.cwd() / ".orchestra" / "ledger.db"))
+
+    p = sub.add_parser('targets', help='只读执行目录：本地接线不等于认证、额度或任务已验证')
+    p.add_argument('--config', help='可选 canonical 配置；省略时只发现本机原生入口，不猜测生产配置')
+    p.set_defaults(func=cmd_targets)
 
     p = sub.add_parser('policy', help='检查执行限制：不授予权限、不执行模型任务')
     p.add_argument('--file', help='可选执行策略 YAML；省略时查看内置限制与范围')

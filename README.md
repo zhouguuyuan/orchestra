@@ -9,6 +9,7 @@ Orchestra 是独立的 MIT 开源项目，不是 PraxisMesh 的内置组件，�
 | 资源路由 | `serve`：统一协议、模型池、会话粘滞与额度；不静默降级模型 |
 | 协作执行 | `sub`：显式派工到已配置目标，返回真实权限、退出、用量与错误证据 |
 | 原生 Harness | `super` 与渠道控制台：原生会话、认证与进程生命周期；不绕过客户端权限 |
+| 执行目录 | `targets` 与 `/v1/execution-targets`：运行中目标、任务支持与本地前提；控制台生成精确启动命令，不代执行 |
 | PraxisMesh 可选集成 | 本仓提供 `praxismesh-plugin.toml`、适配模块与 `orchestra-praxismesh`；安装平台不是独立网关运行的前提 |
 
 原生直连、Codex 官方认证、Responses API 网关、托管执行策略与 SeatMux 可选插件的用法见[原生连接与后端](docs/native-channels.md)。SeatMux 仍独立部署并持有认证/账号/配额；Orchestra 的插件适配只接入统一目录、派工和真实收据，无 SeatMux 时其他后端仍可使用。当前 Codex 提供原生 Super 会话，**Codex Sub 结果适配因原生权限拒绝保留阻塞**，不假装已完成。

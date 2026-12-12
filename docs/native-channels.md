@@ -13,6 +13,8 @@ orchestra super --channel codex-native --cwd /path/to/project
 
 原有默认仍是 `gateway`，CPA/API 与已有路由不变。Codex 原生协议使用 Responses；新增的 `codex-gateway` 用本机 `/v1/responses` 连接已配置的 API 上游，不能将 Codex 官方订阅目标伪装成 HTTP provider。`codex-native` 可以沿用用户自行配置的原生连接，但不证明那个连接由 Orchestra 代理。
 
+控制台 `/channels#launcher` 可选择原生入口或运行中目标，并为指定项目生成终端命令。`orchestra targets` 不需要配置文件；`targets --config PATH` 与只读 `/v1/execution-targets` 使用同一目录 producer。发现客户端不等于认证/额度/工具权限已验证，详见[执行目录与启动入口](execution-catalog.md)。
+
 ## 官方 Claude Code 与 Codex
 
 ```bash

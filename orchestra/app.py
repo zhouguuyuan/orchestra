@@ -649,6 +649,12 @@ def create_app(
         """
         return {"groups": gw.cpa_accounts_snapshot()}
 
+    @app.get("/v1/execution-targets")
+    async def execution_targets():
+        from .execution_catalog import execution_catalog
+
+        return JSONResponse(execution_catalog(cfg, source="running"), headers={"Cache-Control": "no-store"})
+
     @app.get("/admin/backends")
     async def admin_backend_catalog():
         from .backend_plugins import backend_catalog

@@ -53,7 +53,7 @@ def test_gateway_binding_is_local_only_and_has_no_embedded_credentials(tmp_path,
     with pytest.raises(ValueError): codex_session.prepare_codex_session('codex-gateway', str(tmp_path), gateway_url=url)
 
 
-def test_codex_http_target_uses_responses_and_never_enters_sub(tmp_path, monkeypatch):
+def test_codex_http_target_uses_responses_and_never_enters_sub(tmp_path, monkeypatch, registered_service):
     monkeypatch.setattr(codex_session.shutil, 'which', lambda _: '/synthetic/codex')
     path, raw = source(tmp_path)
     cfg = GatewayConfig.load(path)

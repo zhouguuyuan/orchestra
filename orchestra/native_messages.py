@@ -210,6 +210,7 @@ class NativeMessages:
         await session.lock.acquire()
         if session.timer:
             session.timer.cancel()
+        session.pending.clear()
         try:
             result = await self.gateway.handle(protocol, {**body, "model": session.target.alias}, headers, query,
                 request_id=request_id, request_context=request_context)
@@ -218,9 +219,14 @@ class NativeMessages:
             await self.remove(key, session)
             raise
 
+        finished = False
+
         async def finish(parked):
-            if session.lock.locked():
-                session.lock.release()
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            session.lock.release()
             if parked:
                 delay = session.spec.timeout if session.spec else 300
                 session.timer = asyncio.get_running_loop().call_later(delay,
@@ -229,6 +235,8 @@ class NativeMessages:
                 await self.remove(key, session)
 
         if result.stream is None:
+            session.pending = {block["id"] for block in (result.body or {}).get("content", [])
+                               if block.get("type") == "tool_use"}
             await finish((result.body or {}).get("stop_reason") == "tool_use")
             return result
         upstream = result.stream
@@ -241,8 +249,14 @@ class NativeMessages:
                     for data in splitter.feed(chunk):
                         try:
                             event = json.loads(data)
+                            if event.get("type") == "content_block_start":
+                                block = event.get("content_block", {})
+                                if block.get("type") == "tool_use":
+                                    session.pending.add(block["id"])
                             if event.get("type") == "message_delta":
                                 parked = event.get("delta", {}).get("stop_reason") == "tool_use"
+                                if parked:
+                                    await finish(True)
                         except ValueError:
                             pass
                     yield chunk
@@ -281,14 +295,24 @@ class NativeMessages:
                 raise ValueError("原生模型请求超过8MiB")
             results = _tool_results(body)
             identity_body = {**body, "tools": list(_catalog(tools).values())}
-            key = (body["model"], derive(identity_body, protocol, headers))
+            scope = (body["model"], derive(identity_body, protocol, headers))
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise GatewayError(400, "invalid_request", str(exc)) from exc
-        session = self.sessions.get(key)
+        # 路由粘滞身份不是执行互斥键：同一客户端/历史前缀可以同时发起多个独立任务。
+        key = (*scope, uuid.uuid4().hex)
+        session = None
+        if results:
+            ids = [result.get("tool_use_id") for result in results]
+            if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
+                    or len(set(ids)) != len(ids)):
+                raise GatewayError(400, "invalid_tool_result", "工具ID须为唯一的非空字符串")
+            matches = [(candidate_key, candidate) for candidate_key, candidate in self.sessions.items()
+                       if candidate_key[:2] == scope and candidate.pending == set(ids)]
+            if len(matches) != 1:
+                raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
+            key, session = matches[0]
         if session is not None and session.target.provider is not None:
             return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
-        if session is None and results:
-            raise GatewayError(400, "invalid_tool_result", "工具结果没有对应的活动SeatMux会话；不会重放任务")
         if session is None:
             order = self.gateway.cfg.model_pools[body["model"]]
             for target_id in order:
@@ -385,7 +409,10 @@ class NativeMessages:
                 await self.remove(key, session)
                 raise
 
+        handed_off = False
+
         async def events():
+            nonlocal handed_off
             parked = False
             deadline = time.monotonic() + session.spec.timeout
             yield Event("start", id="msg_" + uuid.uuid4().hex, model=session.target.model)
@@ -437,7 +464,11 @@ class NativeMessages:
                         session.pending.add(event["id"])
                         yield Event("tool_start", id=event["id"], name=event["name"])
                         yield Event("tool_args", text=json.dumps(event["input"], ensure_ascii=False))
-                        parked = True
+                        # 在发出终态前交还所有权，客户端收到工具轮后可立即续接。
+                        session.lock.release()
+                        session.timer = asyncio.get_running_loop().call_later(session.spec.timeout,
+                            lambda: asyncio.create_task(self.remove(key, session)))
+                        parked = handed_off = True
                         yield Event("stop", stop="tool_use")
                         return
                     elif kind == "done":
@@ -456,11 +487,8 @@ class NativeMessages:
                         raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "SeatMux执行失败"))
                 raise GatewayError(504, "native_timeout", "SeatMux响应超时；不会跨目标重放")
             finally:
-                session.lock.release()
-                if parked:
-                    session.timer = asyncio.get_running_loop().call_later(session.spec.timeout,
-                        lambda: asyncio.create_task(self.remove(key, session)))
-                else:
+                if not parked:
+                    session.lock.release()
                     await self.remove(key, session)
 
         kwargs = {"provider_id": "seatmux", "model": session.target.model,
@@ -469,9 +497,10 @@ class NativeMessages:
             event_stream = events()
 
             async def abort():
-                if session.lock.locked():
-                    session.lock.release()
-                await self.remove(key, session)
+                if not handed_off:
+                    if session.lock.locked():
+                        session.lock.release()
+                    await self.remove(key, session)
 
             async def stream():
                 renderer = self.codec.stream_renderer(body["model"])

@@ -21,8 +21,8 @@ jobs:
         run: python -m pytest tests/test_official_auth.py tests/test_official_channels.py tests/test_super_session.py -q
       - name: Check Codex protocol, managed policies and optional SeatMux backend
         run: python -m pytest tests/test_codex_native.py tests/test_execution_policy.py tests/test_backend_plugins.py -q
-      - name: Check public execution catalog without launching clients
-        run: python -m pytest tests/test_execution_catalog.py -q
+      - name: Check execution catalog and standalone native tasks without accounts
+        run: python -m pytest tests/test_execution_catalog.py tests/test_native_task.py -q
       - name: Check native Responses routing and Codex gateway sessions
         run: python -m pytest tests/test_responses_gateway.py tests/test_codex_gateway.py -q
       - name: Check deployment evidence and owned restart boundaries

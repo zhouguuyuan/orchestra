@@ -15,6 +15,8 @@ orchestra super --channel codex-native --cwd /path/to/project
 
 控制台 `/channels#launcher` 可选择原生入口或运行中目标，并为指定项目生成终端命令。`orchestra targets` 不需要配置文件；`targets --config PATH` 与只读 `/v1/execution-targets` 使用同一目录 producer。发现客户端不等于认证/额度/工具权限已验证，详见[执行目录与启动入口](execution-catalog.md)。
 
+单次原生任务也不需要网关 YAML：`orchestra task --channel claude-native --cwd /path/to/project` 从 stdin 读取任务，不指定模型时保留原生默认；`--plan` 只检查入口。官方任务显式使用 `claude-official`，Codex Sub 仍未开放。详见[独立原生任务](native-tasks.md)。
+
 ## 官方 Claude Code 与 Codex
 
 ```bash

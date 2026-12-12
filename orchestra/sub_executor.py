@@ -209,8 +209,10 @@ class OfficialAgentExecutor(NativeAgentExecutor):
         _status, code = session_status(session)
         if code:
             return _failure(target, "official_login_required", "未确认官方原生认证；未启动任务", 2)
-        argv = session.command("--print", "--model", target.model, "--output-format", "json",
-                               "--no-session-persistence")
+        arguments = ["--print", "--output-format", "json", "--no-session-persistence"]
+        if session.model:
+            arguments += ["--model", session.model]
+        argv = session.command(*arguments)
         return self._execute_cli(task, target, argv, session.environment, target.channel)
 
 

@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 from .backend_plugins import seatmux_enabled
+from .native_task import CHANNELS as NATIVE_TASK_CHANNELS
 from .super_session import CHANNELS
 
 SCHEMA = "orchestra.execution-targets.v1"
@@ -54,6 +55,7 @@ def execution_catalog(cfg=None, *, source: str = "configuration") -> dict:
     for name, description in CHANNELS.items():
         cli = "codex" if name.startswith("codex-") else "claude"
         channels.append({"id": name, **description, "cli_available": clients[cli],
+                         "native_task_supported": name in NATIVE_TASK_CHANNELS,
                          "authentication_verified": False, "generation_verified": False})
     return {"schema": SCHEMA, "source": source if cfg is not None else "unconfigured",
             "executed": False, "targets": targets, "default_pool": default_pool,

@@ -82,7 +82,7 @@ async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
     const codex = { id: 'codex-super', model: 'test-codex', channel: 'codex-official', task_supported: false, super_supported: true, available: false, reason: 'Codex Sub 结果解析仍阻塞' };
     const disabled = { id: 'seatmux-paused', model: 'test-agy', channel: 'seatmux', task_supported: true, super_supported: false, available: false, reason: 'SeatMux 后端已停用' };
     const targets = options.emptyCatalog ? [] : [...state.running.execution_targets.map(target => ({ ...target, task_supported: true, available: true, super_supported: true })), codex, disabled];
-    const channels = ['claude-native', 'codex-native', 'claude-official', 'codex-official', 'gateway', 'codex-gateway'].map(id => ({ id, cli_available: true }));
+    const channels = ['claude-native', 'codex-native', 'claude-official', 'codex-official', 'gateway', 'codex-gateway'].map(id => ({ id, cli_available: true, native_task_supported: !options.legacyTaskCatalog && ['claude-native', 'claude-official'].includes(id) }));
     await route.fulfill({ status: options.catalogError ? 404 : 200, contentType: 'application/json', body: JSON.stringify(options.catalogError ? { detail: '请升级 Orchestra 服务' } : { schema: 'orchestra.execution-targets.v1', source: 'running', targets, channels, default_pool: options.emptyCatalog ? null : { id: 'agentos-subordinate', selection: null, targets: ['cpa-luna'], available: true } }) });
   });
   await page.goto(base + '/channels');
@@ -299,9 +299,25 @@ test('无配置仍能生成原生会话入口，旧服务目录失败不伪造�
     await view.page.getByLabel('项目目录', { exact: true }).fill('/workspace/project');
     assert.deepEqual(parseCommand(await view.page.locator('#launch-command').inputValue()), ['orchestra', 'super', '--cwd=/workspace/project', '--channel=claude-native']);
     await view.page.getByLabel('会话用途', { exact: true }).selectOption('sub');
+    assert.deepEqual(parseCommand(await view.page.locator('#launch-command').inputValue()), ['orchestra', 'task', '--cwd=/workspace/project', '--channel=claude-native']);
+    await view.page.getByLabel('本次请求模型（可选）', { exact: true }).fill('native-test');
+    assert.deepEqual(parseCommand(await view.page.locator('#launch-command').inputValue()), ['orchestra', 'task', '--cwd=/workspace/project', '--channel=claude-native', '--model=native-test']);
+    assert.equal(await view.page.locator('#launch-config').isVisible(), false);
+    await view.page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await view.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await mkdir(artifacts, { recursive: true });
+    await view.page.locator('#launcher').screenshot({ path: join(artifacts, 'native-task-mobile.png') });
+    assert.equal(await view.page.locator('#launch-target option[value="channel:codex-native"]').count(), 0);
+    await view.page.getByLabel('本次请求模型（可选）', { exact: true }).fill('');
+    await view.page.getByLabel('启动目标', { exact: true }).selectOption('channel:claude-official');
+    await view.page.locator('#launch-status').getByText(/官方入口默认请求 claude-opus-5-5/).waitFor();
+    assert.deepEqual(view.errors, []);
+  } finally { await view.page.close(); }
+  view = await open(undefined, { emptyCatalog: true, legacyTaskCatalog: true });
+  try {
+    await view.page.getByLabel('会话用途', { exact: true }).selectOption('sub');
     assert.equal(await view.page.locator('#copy-launch').isDisabled(), true);
     await view.page.locator('#launch-status').getByText(/当前没有可选入口/).waitFor();
-    assert.deepEqual(view.errors, []);
   } finally { await view.page.close(); }
   view = await open(undefined, { catalogError: true });
   try {

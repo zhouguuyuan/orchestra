@@ -1006,6 +1006,31 @@ def cmd_backend_catalog(args) -> int:
     return 0
 
 
+def cmd_task(args) -> int:
+    from .execution_policy import load_policy
+    from .native_task import prepare_native_task
+
+    try:
+        task = prepare_native_task(args.channel, args.cwd, args.model, args.timeout, load_policy(args.policy))
+        if args.plan:
+            print(json.dumps({**task.describe(), 'status': 'planned', 'executed': False}, ensure_ascii=False))
+            return 0
+        prompt = sys.stdin.read(2 * 1024 * 1024 + 1)
+    except (ValueError, OSError) as exc:
+        print(json.dumps({'status': 'error', 'source': 'explicit_native_request', 'executed': False,
+                          'error': {'code': 'native_task_preflight_failed', 'message': str(exc)}}, ensure_ascii=False))
+        return 2
+    except KeyboardInterrupt:
+        print(json.dumps({'status': 'error', 'executed': False,
+                          'error': {'code': 'cancelled', 'message': '读取任务已取消；未启动或重放'}}, ensure_ascii=False))
+        return 130
+    result, code, diagnostic = task.run(prompt)
+    if diagnostic:
+        print(diagnostic, file=sys.stderr, end='' if diagnostic.endswith('\n') else '\n')
+    print(json.dumps(result, ensure_ascii=False))
+    return code
+
+
 def cmd_targets(args) -> int:
     from .execution_catalog import execution_catalog
 
@@ -1074,13 +1099,23 @@ def cmd_super(args) -> int:
 # --------------------------------------------------------------------------- main
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="orchestra", description="多 API 聚合网关")
+    ap = argparse.ArgumentParser(prog="orchestra", description="原生 Harness 执行、协作派工与可选 API 网关")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p, *, need_cfg=True):
         if need_cfg:
             p.add_argument("--config", default="config/providers.yaml")
         p.add_argument("--ledger", default=str(Path.cwd() / ".orchestra" / "ledger.db"))
+
+    p = sub.add_parser('task', help='无需网关配置的原生单次任务；沿用客户端权限，不自动重放')
+    p.add_argument('--channel', choices=['claude-native', 'claude-official'], required=True,
+                   help='明确选择现有原生连接或官方连接；Codex Sub 仍未开放')
+    p.add_argument('--cwd', required=True, help='具体项目目录；不能使用 HOME 或根目录')
+    p.add_argument('--model', help='本次模型；原生模式省略时保留客户端默认，官方模式沿用官方入口默认')
+    p.add_argument('--timeout', type=float, default=600.0, help='任务时限秒数；默认600，上限3600')
+    p.add_argument('--policy', help='显式执行限制 YAML；只收窄，不授予工具权限')
+    p.add_argument('--plan', action='store_true', help='只检查入口与限制，不读取任务、查询认证或启动客户端')
+    p.set_defaults(func=cmd_task)
 
     p = sub.add_parser('targets', help='只读执行目录：本地接线不等于认证、额度或任务已验证')
     p.add_argument('--config', help='可选 canonical 配置；省略时只发现本机原生入口，不猜测生产配置')

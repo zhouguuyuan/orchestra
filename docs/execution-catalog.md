@@ -58,7 +58,7 @@ orchestra targets --config /path/to/providers.yaml
 }
 ```
 
-示例中的 `channels` 省略了实际内容：运行时列出六种现有 Super 渠道，每项有 `id/transport/authentication/description/cli_available/authentication_verified/generation_verified`。CLI 与 HTTP 使用同一个 producer；HTTP 的 `source=running` 指当前服务持有的不可热加载配置，CLI 显式加载文件时 `source=configuration`，不冒称文件已发布到服务。CLI 未提供配置时 `source=unconfigured`、`targets=[]`、`default_pool=null`，仍返回本机渠道发现。
+示例中的 `channels` 省略了实际内容：运行时列出六种现有 Super 渠道，每项有 `id/transport/authentication/description/cli_available/authentication_verified/generation_verified`。0.1.4 追加 `native_task_supported`：仅 Claude 原生与官方渠道支持免配置的 `task`；缺失时按不支持处理，不改变现有 canonical 目标的任务能力。CLI 与 HTTP 使用同一个 producer；HTTP 的 `source=running` 指当前服务持有的不可热加载配置，CLI 显式加载文件时 `source=configuration`，不冒称文件已发布到服务。CLI 未提供配置时 `source=unconfigured`、`targets=[]`、`default_pool=null`，仍返回本机渠道发现。
 
 - `id` 是 canonical 执行目标 ID，**不是**模型名；`model` 只是请求配置。接口不输出账号引用、认证信息、URL、可执行文件/配置路径或供应商私有扩展。
 - `task_supported` 表示 Orchestra 已接通该类型的任务执行器。HTTP Claude 目标即使能力为 `messages`，仍可通过原生 Claude CLI 工具循环执行；不能只看 `native_task` 判断。

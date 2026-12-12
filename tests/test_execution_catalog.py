@@ -109,6 +109,7 @@ def test_cli_without_configuration_needs_no_gateway_or_credentials(tmp_path, mon
     assert {row['id'] for row in result['channels']} == {
         'gateway', 'codex-gateway', 'claude-native', 'codex-native', 'claude-official', 'codex-official'}
     assert all(not row['cli_available'] for row in result['channels'])
+    assert {row['id'] for row in result['channels'] if row['native_task_supported']} == {'claude-native', 'claude-official'}
     assert list(tmp_path.iterdir()) == []
 
 

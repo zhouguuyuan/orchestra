@@ -166,7 +166,7 @@ cmd_accept() {
   run_batch sub_pool "$REPO/tests/test_sub_pool.py" "$REPO/tests/test_native_messages.py" "$REPO/tests/test_external_sub.py"
   run_batch native_channels "$REPO/tests/test_official_channels.py" "$REPO/tests/test_official_auth.py" "$REPO/tests/test_super_session.py"
   run_batch native_execution "$REPO/tests/test_codex_native.py" "$REPO/tests/test_execution_policy.py" "$REPO/tests/test_backend_plugins.py"
-  run_batch execution_catalog "$REPO/tests/test_execution_catalog.py"
+  run_batch execution_catalog "$REPO/tests/test_execution_catalog.py" "$REPO/tests/test_native_task.py"
   run_batch responses "$REPO/tests/test_responses_gateway.py" "$REPO/tests/test_codex_gateway.py"
   run_batch tool_regressions "$REPO/tests/test_sub_permissions.py" "$REPO/tests/test_codec_tool_search.py" "$REPO/tests/test_staging_tool_regressions.py"
   run_batch server_search "$REPO/tests/test_server_search_bridge.py" "$REPO/tests/test_server_search_capability.py"

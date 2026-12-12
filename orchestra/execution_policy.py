@@ -17,6 +17,30 @@ class ExecutionPolicy:
     allowed_methods: frozenset[str] = METHODS
     max_task_seconds: float = 3600
     prefer_same_harness: bool = True
+    max_concurrent_tasks: int | None = None
+    min_available_memory_mb: int | None = None
+    max_load_per_cpu: float | None = None
+
+    def __post_init__(self):
+        for name, upper in (("max_concurrent_tasks", 64), ("min_available_memory_mb", 1048576)):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or not 1 <= value <= upper):
+                raise ValueError(f"{name} 须为 1–{upper} 的整数，省略时不启用")
+        value = self.max_load_per_cpu
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value) or not 0 < value <= 100):
+            raise ValueError("max_load_per_cpu 须大于 0 且不超过 100，省略时不启用")
+
+    @property
+    def resources_enabled(self) -> bool:
+        return any(value is not None for value in (self.max_concurrent_tasks,
+                   self.min_available_memory_mb, self.max_load_per_cpu))
+
+    def resource_limits(self) -> dict:
+        return {"enabled": self.resources_enabled, "max_concurrent_tasks": self.max_concurrent_tasks,
+                "min_available_memory_mb": self.min_available_memory_mb, "max_load_per_cpu": self.max_load_per_cpu,
+                "scope": "opt_in_task_sub_owner_lifetime", "reservation": False,
+                "automatic_queue": False, "super_enforced": False}
 
     def check(self, channel: str, method: str, timeout: float | None = None) -> None:
         if channel not in self.allowed_channels:
@@ -31,7 +55,7 @@ class ExecutionPolicy:
         return {"allowed_channels": sorted(self.allowed_channels), "allowed_methods": sorted(self.allowed_methods),
                 "max_task_seconds": self.max_task_seconds, "prefer_same_harness": self.prefer_same_harness,
                 "scope": "orchestra_managed_entries", "timeout_scope": "sub_tasks", "grants_tools": False,
-                "host_bypass_enforced": False, "replay_after_start": False}
+                "host_bypass_enforced": False, "replay_after_start": False, "resources": self.resource_limits()}
 
 
 def load_policy(path: str | Path | None = None) -> ExecutionPolicy:
@@ -41,10 +65,13 @@ def load_policy(path: str | Path | None = None) -> ExecutionPolicy:
         raw = yaml.safe_load(Path(path).expanduser().read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ValueError("无法读取执行策略；请选择有效的 YAML 文件") from exc
-    fields = {"allowed_channels", "allowed_methods", "max_task_seconds", "prefer_same_harness"}
+    resources = {"max_concurrent_tasks", "min_available_memory_mb", "max_load_per_cpu"}
+    fields = {"allowed_channels", "allowed_methods", "max_task_seconds", "prefer_same_harness"} | resources
     if not isinstance(raw, dict) or set(raw) - fields:
-        raise ValueError("执行策略只接受 allowed_channels/allowed_methods/max_task_seconds/prefer_same_harness")
-    values = {}
+        raise ValueError("执行策略只接受 " + "/".join(sorted(fields)))
+    values = {name: raw[name] for name in resources if name in raw}
+    if any(value is None for value in values.values()):
+        raise ValueError("资源限制不能为 null；省略字段才能不启用")
     for key, supported in (("allowed_channels", CHANNELS), ("allowed_methods", METHODS)):
         if key in raw:
             items = raw[key]

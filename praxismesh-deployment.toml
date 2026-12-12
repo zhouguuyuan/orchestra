@@ -1,6 +1,6 @@
 schema_version = 1
 distribution = "orchestra-harness"
-version = "0.1.5"
+version = "0.1.6"
 
 [runtime]
 name = "orchestra"

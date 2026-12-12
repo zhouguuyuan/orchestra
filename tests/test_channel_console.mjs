@@ -50,7 +50,7 @@ async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
       assert.equal(new URL(request.url()).searchParams.get('host_channel'), 'claude-official');
       data = { executed: false, order: ['claude-personal'], targets: [{ target_id: 'claude-personal', recommended: 'native_agent', methods: ['native_agent', 'native_teammate', 'headless_cli'] }] };
     } else if (path === '/admin/execution-policy') {
-      data = { policy: { allowed_channels: ['claude-official', 'codex-official'], allowed_methods: ['headless_cli', 'interactive_cli'], max_task_seconds: 120, prefer_same_harness: true } };
+      data = { policy: { allowed_channels: ['claude-official', 'codex-official'], allowed_methods: ['headless_cli', 'interactive_cli'], max_task_seconds: 120, prefer_same_harness: true, resources: options.legacyPolicy ? undefined : { enabled: true, max_concurrent_tasks: 2, min_available_memory_mb: 2048, max_load_per_cpu: 1.5 } } };
     } else if (path === '/admin/backends') {
       data = { backends: [{ label: 'SeatMux', configured: true, enabled: true, discovered: true, note: '外部认证与账号仍由 SeatMux 管理。' }] };
     } else if (path === '/admin/model-config/backend-plugins') {
@@ -296,6 +296,37 @@ test('Gemini 原生登记复用候选，Super与task命令不代理认证', asyn
 function parseCommand(command) {
   return JSON.parse(execFileSync('python3', ['-I', '-c', 'import json,shlex,sys; print(json.dumps(shlex.split(sys.argv[1])))', command], { encoding: 'utf8' }));
 }
+
+test('可选资源策略透传精确路径，计划展示不冒充执行限制已生效', async () => {
+  const { page, calls, errors } = await open({ width: 390, height: 844 });
+  try {
+    await page.getByRole('button', { name: '查看服务计划策略' }).click();
+    await page.locator('#policy-result').getByText(/并发上限 2；最少可用内存 2048 MiB；每 CPU 负载上限 1.5/).waitFor();
+    await page.getByLabel('会话用途', { exact: true }).selectOption('sub');
+    await page.getByLabel('启动目标', { exact: true }).selectOption('channel:claude-native');
+    await page.getByLabel('项目目录', { exact: true }).fill('/workspace/project');
+    const policy = "/private/team's policy; $(touch NEVER).yaml";
+    await page.getByLabel('执行策略文件（可选）', { exact: true }).fill(policy);
+    let args = parseCommand(await page.locator('#launch-command').inputValue());
+    assert.deepEqual(args, ['orchestra', 'task', '--cwd=/workspace/project', '--policy=' + policy, '--channel=claude-native']);
+    await page.getByLabel('会话用途', { exact: true }).selectOption('super');
+    args = parseCommand(await page.locator('#launch-command').inputValue());
+    assert.equal(args[1], 'super'); assert.equal(args.includes('--policy=' + policy), true);
+    await page.getByLabel('执行策略文件（可选）', { exact: true }).fill('');
+    assert.equal(parseCommand(await page.locator('#launch-command').inputValue()).some(x => x.startsWith('--policy=')), false);
+    assert.equal(calls.some(call => call.method !== 'GET'), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await mkdir(artifacts, { recursive: true });
+    await page.locator('#launcher').screenshot({ path: join(artifacts, 'resource-policy-mobile.png') });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+  const old = await open(undefined, { legacyPolicy: true });
+  try {
+    await old.page.getByRole('button', { name: '查看服务计划策略' }).click();
+    await old.page.locator('#policy-result').getByText(/此服务未声明资源准入能力/).waitFor();
+    assert.deepEqual(old.errors, []);
+  } finally { await old.page.close(); }
+});
 
 test('启动入口使用运行目录，精确目标与含引号路径安全透传', async () => {
   const { page, state, calls, errors } = await open();

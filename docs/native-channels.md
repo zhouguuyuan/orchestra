@@ -84,7 +84,7 @@ orchestra super --channel claude-official --policy config/execution-policy.examp
 orchestra sub --config /path/to/providers.yaml --policy config/execution-policy.example.yaml --cwd /path/to/project
 ```
 
-策略只限定 `allowed_channels`、`allowed_methods`、`max_task_seconds`、`prefer_same_harness`；不接收工具授权、通配符、动态代码或 provider 凭据。CLI 在认证/准入/任务启动前执行限制。池中被策略排除的目标有明确 `policy_denied` 选择记录，不把排除说成额度耗尽。
+基础策略限定 `allowed_channels`、`allowed_methods`、`max_task_seconds`、`prefer_same_harness`；0.1.6 另提供可选本机并发/可用内存/负载准入，默认不启用，字段与范围见 [本机资源准入](resource-admission.md)。不接收工具授权、通配符、动态代码或 provider 凭据。CLI 在认证/准入/任务启动前执行限制。池中被策略排除的目标有明确 `policy_denied` 选择记录，不把排除说成额度耗尽。
 
 默认不改变既有渠道，Sub 最大时限沿用 3600 秒边界。显式策略文件可进一步收窄；它不会更改用户全局设置。时限只适用于 Orchestra 管理的 Sub 进程；交互 Super 直接 exec 原生客户端，不承诺强制关闭其会话。宿主旁路不受本策略全路径约束。
 

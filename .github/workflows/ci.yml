@@ -25,6 +25,8 @@ jobs:
         run: python -m pytest tests/test_execution_catalog.py tests/test_native_task.py -q
       - name: Check Gemini native contracts and optional native deployment metadata
         run: python -m pytest tests/test_gemini_native.py tests/test_native_deployment.py -q
+      - name: Check opt-in resource admission across processes without accounts
+        run: python -m pytest tests/test_resource_admission.py -q
       - name: Check native Responses routing and Codex gateway sessions
         run: python -m pytest tests/test_responses_gateway.py tests/test_codex_gateway.py -q
       - name: Check deployment evidence and owned restart boundaries

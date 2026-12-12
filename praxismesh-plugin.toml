@@ -1,7 +1,7 @@
 schema_version = 1
 id = "orchestra"
 name = "Orchestra — PraxisMesh integration"
-version = "0.1.5"
+version = "0.1.6"
 description = "独立 Orchestra 项目的可选 PraxisMesh 集成；提供原生 Harness 执行、派工与资源路由，不随平台捆绑。"
 requires_praxismesh = ">=2.0.0a1,<3"
 permissions = ["network", "process.execute", "workspace.read", "workspace.write"]

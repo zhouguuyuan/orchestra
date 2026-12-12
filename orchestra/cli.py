@@ -869,6 +869,7 @@ def cmd_sub(args) -> int:
     from dataclasses import replace
 
     from .external_sub import external_status, run_external_sub, validate_allowed_tools
+    from .resource_admission import run_admitted
     from .sub_executor import run_target
 
     cfg = _load(args)
@@ -935,7 +936,8 @@ def cmd_sub(args) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        result, code, diagnostic = run_external_sub(cfg.external_sub, sys.stdin.read(), args.cwd)
+        prompt = sys.stdin.read()
+        result, code, diagnostic = run_admitted(policy, lambda: run_external_sub(cfg.external_sub, prompt, args.cwd))
         if diagnostic:
             print(diagnostic, file=sys.stderr)
         print(json.dumps(result, ensure_ascii=False))
@@ -947,9 +949,10 @@ def cmd_sub(args) -> int:
             options["order"] = order
         if getattr(args, "policy", None):
             options["policy"] = policy
-        result, code, diagnostic = run_pool(
-            cfg, sys.stdin.read(), args.cwd, args.timeout, args.gateway_url, **options,
-        )
+        prompt = sys.stdin.read()
+        result, code, diagnostic = run_admitted(policy, lambda: run_pool(
+            cfg, prompt, args.cwd, args.timeout, args.gateway_url, **options,
+        ))
     else:
         target = cfg.execution_targets.get(args.model)
         if target is None:
@@ -969,9 +972,10 @@ def cmd_sub(args) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        result, code, diagnostic = run_target(
-            target, cfg.external_sub, sys.stdin.read(), args.cwd, args.timeout, args.gateway_url,
-        )
+        prompt = sys.stdin.read()
+        result, code, diagnostic = run_admitted(policy, lambda: run_target(
+            target, cfg.external_sub, prompt, args.cwd, args.timeout, args.gateway_url,
+        ))
     if diagnostic:
         print(diagnostic, file=sys.stderr, end="" if diagnostic.endswith("\n") else "\n")
     print(json.dumps(result, ensure_ascii=False))
@@ -1009,11 +1013,15 @@ def cmd_backend_catalog(args) -> int:
 def cmd_task(args) -> int:
     from .execution_policy import load_policy
     from .native_task import prepare_native_task
+    from .resource_admission import run_admitted
 
     try:
-        task = prepare_native_task(args.channel, args.cwd, args.model, args.timeout, load_policy(args.policy))
+        policy = load_policy(args.policy)
+        task = prepare_native_task(args.channel, args.cwd, args.model, args.timeout, policy)
         if args.plan:
-            print(json.dumps({**task.describe(), 'status': 'planned', 'executed': False}, ensure_ascii=False))
+            print(json.dumps({**task.describe(), 'status': 'planned', 'executed': False,
+                              'resource_policy': policy.resource_limits(), 'resource_admission': 'not_checked'},
+                             ensure_ascii=False))
             return 0
         prompt = sys.stdin.read(2 * 1024 * 1024 + 1)
     except (ValueError, OSError) as exc:
@@ -1024,7 +1032,7 @@ def cmd_task(args) -> int:
         print(json.dumps({'status': 'error', 'executed': False,
                           'error': {'code': 'cancelled', 'message': '读取任务已取消；未启动或重放'}}, ensure_ascii=False))
         return 130
-    result, code, diagnostic = task.run(prompt)
+    result, code, diagnostic = run_admitted(policy, lambda: task.run(prompt))
     if diagnostic:
         print(diagnostic, file=sys.stderr, end='' if diagnostic.endswith('\n') else '\n')
     print(json.dumps(result, ensure_ascii=False))

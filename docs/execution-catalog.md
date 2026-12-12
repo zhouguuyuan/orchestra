@@ -82,7 +82,7 @@ orchestra sub --config /path/to/providers.yaml \
   --cwd /path/to/project --gateway-url http://127.0.0.1:8013
 ```
 
-独立 CLI 策略须显式 `--policy PATH`，服务计划策略不自动成为其他 CLI 的策略。指定目标仍会做输入、策略、后端开关和原生执行器检查。目录不是授权票据，CLI 不能只凭目录中的 `available` 跳过检查。任务已开始、启动状态未知或权限被拒绝时不重放；账号、执行权限和实际终态由原生运行时负责。
+独立 CLI 策略须显式 `--policy PATH`，服务计划策略不自动成为其他 CLI 的策略。启动表单可填写可选策略文件，生成精确引用的 `--policy=PATH`；本机资源限制仅在 task/sub 实际执行时申请，见 [资源准入](resource-admission.md)。指定目标仍会做输入、策略、后端开关和原生执行器检查。目录不是授权票据，CLI 不能只凭目录中的 `available` 跳过检查。任务已开始、启动状态未知或权限被拒绝时不重放；账号、执行权限和实际终态由原生运行时负责。
 
 ## 研究、验收与回退
 

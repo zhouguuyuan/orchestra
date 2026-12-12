@@ -44,7 +44,8 @@ def refresh_code_receipts(staging):
 
 @pytest.fixture
 def staging(tmp_path):
-    source = Path(__file__).resolve().parents[1] / "staging" / "stage.sh"
+    # 仅保留旧发布协议的离线故障回归；不再是 Orchestra 的发布门禁。
+    source = Path(__file__).resolve().parents[1] / "docs/archive/legacy-stage.sh.txt"
     stage_dir = tmp_path / "staging"
     results = stage_dir / "results"
     results.mkdir(parents=True)

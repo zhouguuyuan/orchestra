@@ -28,13 +28,27 @@ before(async () => {
 after(async () => { await browser?.close(); await new Promise(resolve => server.close(resolve)); });
 async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
   const page = await browser.newPage({ viewport }); const state = fixture(), calls = [], errors = [];
-  let loggedIn = false;
+  let loggedIn = false, quotaAttempts = 0;
+  if (options.proFirst) state.running.model_pools = {
+    'agentos-superior': ['claude-personal', 'cpa-luna'],
+    'agentos-subordinate': ['claude-personal', 'cpa-luna'] };
+  if (options.dark) await page.emulateMedia({ colorScheme: 'dark' });
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/admin/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname, method = request.method();
     calls.push({ path, method, body: request.postDataJSON(), origin: request.headers().origin });
     let data, status = 200;
     if (path === '/admin/model-config' && method === 'GET') data = state;
+    else if (path === '/admin/quota') {
+      quotaAttempts++;
+      if (options.quotaErrorOnce && quotaAttempts === 1) { status = 503; data = { detail: '额度暂不可用，请重试' }; }
+      else data = { providers: {
+        cpa: { billing: 'plan', windows: [{ window: '5h', source: 'official_api', official_percent: 25, used: 25, remaining: 75, limit: 100, fetched_age_s: 10, stale: false, reset_in_s: 3600 }] },
+        unavailable: { billing: 'plan', headroom: 1, windows: [{ window: 'week', source: 'official_unavailable', used: 0, remaining: 100, limit: 100, headroom: 1, fetched_at: null, stale: true, reset_in_s: null }] },
+        estimate: { billing: 'plan', windows: [{ window: 'day', source: 'local_ledger', used: 3, remaining: 7, limit: 10, stale: true, fetched_age_s: 800, reset_in_s: null }] },
+        payg: { billing: 'payg', metered: true, headroom: 1, windows: [] }
+      }, official: { last_refresh_age_s: 10, refresh_s: 60, stale_after_s: 300 } };
+    }
     else if (path === '/admin/model-config/execution-targets') {
       const body = request.postDataJSON();
       assert.equal(body.revision, state.revision);
@@ -389,6 +403,41 @@ test('无配置仍能生成原生会话入口，旧服务目录失败不伪造�
     assert.equal(await view.page.getByLabel('启动目标', { exact: true }).isDisabled(), true);
     assert.deepEqual(view.errors, []);
   } finally { await view.page.close(); }
+});
+
+test('额度区显示运行中 Pro 优先，未知与过期读数不冒充满额', async () => {
+  const { page, calls, errors } = await open({ width: 390, height: 844 }, { proFirst: true, dark: true });
+  try {
+    await page.locator('#quota-tbody').getByText('暂无官方读数', { exact: true }).first().waitFor();
+    assert.match(await page.locator('#running-preferred').textContent(), /^Super：claude-personal \/ claude-opus-5-5/);
+    const rows = page.locator('#quota-tbody tr');
+    assert.match(await rows.first().textContent(), /claude-personal.*剩余额度暂不可读/);
+    const missing = rows.filter({ hasText: 'unavailable' });
+    assert.match(await missing.textContent(), /暂无官方读数.*已过期.*未知/);
+    assert.doesNotMatch(await missing.textContent(), /100|余量 100%|已用 0/);
+    assert.match(await rows.filter({ hasText: 'cpa' }).textContent(), /已用 25%.*余 75 \/ 100.*官方读数.*1小时后/);
+    assert.match(await rows.filter({ hasText: 'estimate' }).textContent(), /本地估算.*已过期/);
+    assert.doesNotMatch(await rows.filter({ hasText: 'payg' }).textContent(), /100%/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await mkdir(artifacts, { recursive: true });
+    await page.locator('#quota').screenshot({ path: join(artifacts, 'quota-dark-mobile.png') });
+    assert.equal(calls.some(call => call.method !== 'GET' || call.path.includes('-auth')), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('额度失败可独立重试，仅 GET 读取，不影响目录或触发上游刷新', async () => {
+  const { page, calls, errors } = await open(undefined, { quotaErrorOnce: true });
+  try {
+    await page.locator('#quota-error').waitFor({ state: 'visible' });
+    assert.equal(await page.getByText('已登记目标', { exact: true }).isVisible(), true);
+    await page.getByRole('button', { name: '重试', exact: true }).click();
+    await page.locator('#quota-tbody').getByText('官方读数', { exact: true }).waitFor();
+    assert.equal(await page.locator('#quota-error').isVisible(), false);
+    assert.equal(calls.filter(call => call.path === '/admin/quota').length, 2);
+    assert.equal(calls.some(call => call.method !== 'GET'), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });
 
 test('手机宽度无页面横向溢出，操作保持可达', async () => {

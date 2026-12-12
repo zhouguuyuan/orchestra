@@ -1073,7 +1073,7 @@ def cmd_super(args) -> int:
     )
 
     if args.list_channels:
-        print(json.dumps({"default_channel": "gateway", "channels": CHANNELS}, ensure_ascii=False))
+        print(json.dumps({"default_channel": None, "default_pool": "agentos-superior", "channels": CHANNELS}, ensure_ascii=False))
         return 0
     if (args.status or args.login) and (args.print_mode or args.prompt is not None or args.resume):
         print("--status/--login 不能与会话执行参数一起使用", file=sys.stderr)
@@ -1084,8 +1084,22 @@ def cmd_super(args) -> int:
             return 0
         if args.target and args.model:
             raise ValueError("--target 的模型由 canonical 目录决定，不能同时覆盖 --model")
-        session = (prepare_target_session(_load(args), args.target, args.cwd, args.gateway_url)
-                   if args.target else prepare_session(args.channel, args.cwd, args.model, args.gateway_url))
+        if args.target and args.channel:
+            raise ValueError("--target 与 --channel 只能选择一个")
+        if args.target:
+            session = prepare_target_session(_load(args), args.target, args.cwd, args.gateway_url)
+        elif args.channel:
+            session = prepare_session(args.channel, args.cwd, args.model, args.gateway_url)
+        else:
+            cfg = _load(args)
+            pool = cfg.model_pools.get("agentos-superior", ())
+            if pool:
+                if args.model:
+                    raise ValueError("默认 Super 池的模型由 canonical 目录决定；覆盖模型须显式指定 --channel")
+                session = prepare_target_session(cfg, pool[0], args.cwd, args.gateway_url)
+            else:
+                # 仅有 HTTP alias 的兼容配置仍可使用，但不会覆盖已配置的原生首选。
+                session = prepare_session("gateway", args.cwd, args.model, args.gateway_url)
         from .execution_policy import load_policy
 
         policy = load_policy(getattr(args, "policy", None))
@@ -1143,9 +1157,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--set-seatmux', choices=['enabled', 'disabled'], help='只保存启停候选，不发布或停止在途任务')
     p.set_defaults(func=cmd_backend_catalog)
 
-    p = sub.add_parser("super", help="启动 Super：默认保留网关渠道，可选官方 Claude Code 原生认证")
-    p.add_argument("--channel", choices=["gateway", "claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gemini-native"], default="gateway")
-    p.add_argument("--config", help="仅 --target/--list-targets 加载；默认使用所选实例配置")
+    p = sub.add_parser("super", help="启动 Super：默认选择运行配置的 Super 池首位，不自动跨渠道重放")
+    p.add_argument("--channel", choices=["gateway", "claude-official", "codex-official", "claude-native", "codex-native", "codex-gateway", "gemini-native"], help="显式渠道；省略时消费 canonical Super 池")
+    p.add_argument("--config", help="默认选择或 --target/--list-targets 使用；省略时读取所选实例配置")
     p.add_argument("--target", help="从 canonical execution_targets 显式选择 Super 目标")
     p.add_argument("--policy", help="可选执行限制 YAML；不修改客户端权限")
     p.add_argument("--cwd", default=str(Path.cwd()), help="本次原生会话的项目目录")
@@ -1279,7 +1293,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("switch", help="一键切换网关 (new|old|status)")
     p.add_argument("target", nargs="?", default="status", choices=["new", "old", "status", "rollback"])
-    p.set_defaults(func=lambda a: __import__("orchestra.switcher", fromlist=["main"]).main([a.target]))
+    p.set_defaults(func=lambda a: (print("新旧网关切换已退役；使用 orchestra on / url / super。", file=sys.stderr) or 2))
     return ap
 
 

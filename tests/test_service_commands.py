@@ -194,6 +194,99 @@ def test_shell_default_entry_delegates_to_installed_orchestra(tmp_path):
     assert retired.returncode == 2 and "已退役" in retired.stderr
 
 
+def test_configure_rebinds_stopped_instance_without_new_identity(environment, tmp_path):
+    home, calls = environment
+    service.on(home)
+    original = service._state(home)
+    configuration = home / "independent.yaml"
+    configuration.write_text("settings:\n  env_file: ''\nproviders: {}\nmodel_aliases: {}\n")
+    ledger = home / "independent.sqlite3"
+    ledger.write_bytes(b"preserved ledger")
+    with pytest.raises(ValueError, match="先运行 orchestra off"):
+        service.configure(home, config=configuration, ledger=ledger)
+    service.off(home)
+    calls.clear()
+    service.configure(home, config=configuration, ledger=ledger)
+    state = service._state(home)
+    assert state["unit"] == original["unit"] and state["port"] == original["port"]
+    assert state["config"] == str(configuration) and state["ledger"] == str(ledger)
+    assert calls.count(("daemon-reload",)) == 1
+    assert not any(call[0] in {"restart", "enable"} for call in calls)
+    assert ledger.read_bytes() == b"preserved ledger"
+
+
+def test_publish_validates_owned_candidate_and_preserves_rollback(environment, monkeypatch):
+    from orchestra import model_management
+    home, calls = environment
+    service.on(home)
+    candidate = home / "providers.candidate.yaml"
+    candidate.write_text("# new candidate\n")
+    validated = []
+    monkeypatch.setattr(model_management, "_validate_candidate_with_loader", lambda path: validated.append(path.read_text()))
+    monkeypatch.setattr(service, "restart", lambda _: {"status": "ready"})
+    original = (home / "providers.yaml").read_text()
+    result = service.publish(home)
+    assert validated == ["# new candidate\n"]
+    assert (home / "providers.yaml").read_text() == candidate.read_text()
+    assert Path(result["backup"]).read_text() == original
+    assert not list(home.glob("validate-*"))
+    assert service.publish(home)["changed"] is False
+
+
+def test_publish_bad_candidate_leaves_live_and_service_untouched(environment):
+    home, calls = environment
+    service.on(home)
+    live = home / "providers.yaml"
+    original = live.read_bytes()
+    (home / "providers.candidate.yaml").write_text("providers: [invalid]\n")
+    calls.clear()
+    with pytest.raises(ValueError):
+        service.publish(home)
+    assert live.read_bytes() == original and calls == []
+
+
+def test_configure_reload_failure_restores_registration_and_unit(environment, monkeypatch):
+    home, _ = environment
+    service.on(home)
+    service.off(home)
+    original = service._state(home)
+    monkeypatch.setattr(service, "_systemctl", lambda *args: SimpleNamespace(returncode=1, stdout="inactive"))
+    with pytest.raises(RuntimeError, match="重载失败"):
+        service.configure(home, config=home / "providers.yaml", ledger=_make_ledger(home))
+    assert service._state(home) == original
+
+
+def _make_ledger(home):
+    ledger = home / "new.sqlite3"
+    ledger.write_bytes(b"preserved")
+    return ledger
+
+
+def test_publish_restart_failure_restores_yaml_without_replaying(environment, monkeypatch):
+    from orchestra import model_management
+    home, _ = environment
+    service.on(home)
+    live = home / "providers.yaml"
+    original = live.read_text()
+    (home / "providers.candidate.yaml").write_text("# valid candidate\n")
+    monkeypatch.setattr(model_management, "_validate_candidate_with_loader", lambda _: None)
+    calls = []
+    def fail(_):
+        calls.append("restart")
+        raise RuntimeError("synthetic readiness failure")
+    monkeypatch.setattr(service, "restart", fail)
+    with pytest.raises(RuntimeError, match="配置已回滚"):
+        service.publish(home)
+    assert live.read_text() == original and calls == ["restart"]
+    assert list((home / "backups").iterdir())
+
+
+def test_candidate_defaults_follow_configuration_not_package_staging(tmp_path):
+    from orchestra.model_management import ModelCandidateStore
+    source = tmp_path / "owned" / "providers.yaml"
+    assert ModelCandidateStore(source_path=source).path == source.with_name("providers.candidate.yaml")
+
+
 def test_setup_console_accepts_only_exact_empty_producer(tmp_path):
     from orchestra.config import ConfigError
     from orchestra.service_runner import load_configuration

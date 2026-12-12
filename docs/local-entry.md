@@ -1,50 +1,57 @@
 # 本机统一入口
 
-日常入口是安装后的 `orchestra`，不是旧网关目录里的启动器。源码 `gw.sh` 的 `on/off/status/url/restart/sub/super` 也转交 Orchestra；`switch old/new` 已退役。历史生产维护命令与历史文档中的固定端口，不是默认服务发现机制。
+标准入口是安装后的 `orchestra`。`gw.sh` 仅作薄转交；旧启动、切换、迁账本和 staging 发布入口已经退役，不默认回到旧目录或固定端口。
 
-## 启动与使用
+## 日常使用
 
 ```bash
 orchestra on
-orchestra status
 orchestra url
-# 在浏览器打开 orchestra url 输出地址的 /channels
-orchestra super --channel gateway --status
+orchestra super --cwd /path/to/project --status
+orchestra super --cwd /path/to/project
 orchestra sub --status
 ```
 
-首次空配置只提供控制台，不代表 Provider、认证或模型已经可用。`super/sub` 不指定 `--gateway-url` 时从自有 `service.json` 读取端口；需要配置的命令不指定 `--config/--ledger` 时读取同一登记。登记缺失或 unit 漂移就明确失败，不读取客户端的旧 `ANTHROPIC_BASE_URL`，也不回退到 `8000`。
+浏览器地址为 `orchestra url` 的输出加 `/channels`。默认 Super 使用 `model_pools.agentos-superior` 的首位；Sub 使用同一运行配置的完整 Sub 池。官方 Claude 目标指定 `claude-opus-5-5`，通过未修改的本机 Claude Code 执行，认证与请求归官方 CLI。
 
-默认实例根为 `$ORCHESTRA_HOME`，未设置时使用 `${XDG_DATA_HOME:-$HOME/.local/share}/orchestra`。`on/off/status/url/restart --home PATH` 显式管理另一个实例；后续 Super/Sub 使用该实例须设置 `ORCHESTRA_HOME=PATH`，不能只在一次 `on` 中指定 `--home` 就假设所有命令已切换。隔离测试仍可显式传入本机 `--gateway-url`。
+已配置的 Claude Pro CLI-only 目标不会成为 HTTP provider。仍在 API 网关中的既有会话继续使用 API 目标，不会把它们的上下文自动搬到 Pro。要开始新的原生首选会话，使用 `orchestra super`；`claudex` 本机便捷入口也转交它。显式 API 会话用 `orchestra super --channel gateway`。
 
-官方订阅 `claude-official`、`codex-official` 和沿用原生配置的渠道不解析此 HTTP 网关登记；认证与原生权限继续归对应 CLI。`claude-native` 仍继承原生配置，不是官方直连保证。
+直接运行未包装的 `claude` 仍遵循其自身设置，不能把一个 HTTP alias 当成 Pro。Orchestra 不修改正在运行会话的账号，不为认证或任务验证清除嵌套保护。
 
-## 显式迁移已有本机入口
+## 独立的数据与服务
 
-用户明确选择复用既有配置与账本时：
+默认根为 `$ORCHESTRA_HOME`，未设置时为 `${XDG_DATA_HOME:-$HOME/.local/share}/orchestra`。`service.json` 保存自有 unit、端口、配置和账本路径；消费者从它派生默认值。登记缺失或 unit 漂移会失败，不读取客户端旧地址来猜服务。
 
-```bash
-orchestra on --config /absolute/path/providers.live.yaml \
-  --ledger /absolute/path/ledger.db
-orchestra status
-orchestra url
-```
+本机运行配置、候选、额度账本和 CPA 账号亲和性都迁入该根，不再引用旧网关目录。外部 API secret、CPA 与 SeatMux 的绝对路径仍由所属上游持有；不复制原生订阅凭据。原旧目录只保留私有离线备份，旧服务及其 socket 停用，不能自动拉起。
 
-复用原文件，不改 live YAML、不导入或复制原生认证，不重置额度账本；账号与计费策略不因此改变。服务登记保存配置和账本路径，后续默认命令消费同一来源。该操作不能替代生产配置本身的既有 staging 发布规则。默认数据根已经有登记时，拒绝隐式更换其配置或账本。
+其他实例使用 `ORCHESTRA_HOME=PATH`；单次 `on --home PATH` 不会修改后续命令的默认实例。HTTP 地址可显式覆盖为本机端点。官方/原生渠道不要求 HTTP 服务。
 
-迁移顺序：启动并验证新服务的前端、运行中目录和账本接线 → 备份并修改本机客户端/工作台的端点 → 验证消费者。客户端静态地址来自 `orchestra url`，实例重建改变端口后需显式重新绑定；不声称已实现动态更新所有外部客户端。保留既有代理 bypass、权限、hooks、模型池与凭据。
+## 候选发布与回退
 
-旧服务可能仍承载已启动会话。没有确认消费者迁走前，不立即停止它；若需停用，同时检查服务及 socket 激活，避免只停进程却由 socket 自动拉起。其他外部上游服务不随本次迁移重启。
-
-## 验证与回退
+前端保存仅写运行配置旁的 `providers.candidate.yaml`。测试相关变更并核对候选差异后执行：
 
 ```bash
-python -m pytest -o addopts= -q tests/test_service_commands.py tests/test_super_session.py tests/test_codex_native.py
-python -m pytest -o addopts= -q tests/test_sub_executor.py tests/test_native_task.py tests/test_sub_pool.py
+orchestra publish
 ```
 
-这些测试使用自有临时登记、合成 CLI 和 mock，不证明真实 Provider 推理健康。运行时检查 `/healthz`、`/channels` 和目录响应也不等于真实推理验收。
+该命令复用 loader 校验、持有候选锁、备份运行 YAML，原子替换并仅重启所选实例。不会调用模型、刷新账号或重启上游。校验失败不改运行配置；重启失败恢复原 YAML、明确报错且不自动反复重启。根据错误和日志处理后再显式 `orchestra restart`。
 
-回退只恢复本次备份中实际修改的客户端地址与工作台启动参数，并重新验证旧入口；保留原配置、账本和凭据。`orchestra off` 仅停止自有实例，既不恢复客户端地址，也不停止旧网关。不要用删除实例目录或覆盖 live 配置来回退。
+若需要更换登记路径，先 `orchestra off`，使用 SQLite backup 迁移完整账本与 WAL，保留控制状态及 CPA 亲和性，再运行：
 
-实现复用现有服务登记和配置 producer，没有第二份端口真源。XDG 路径依据：[XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/)。
+```bash
+orchestra configure --config /absolute/orchestra/providers.yaml \
+  --ledger /absolute/orchestra/ledger.sqlite3
+orchestra on
+```
+
+`configure` 验证自有登记和新配置，要求已存在账本，不静默创建空账本，也不改变实例端口或 unit 标识。失败保留原登记。
+
+配置回退使用发布返回的私有 backup：确认当前内容后，将需恢复的 YAML 作为候选，再 `orchestra publish`。代码回退使用保留的旧 wheel 安装至同一工具环境并重启同一实例。**不恢复旧网关运行、不删除新账本、不覆盖后续新增用量。**
+
+## 验收边界
+
+相关 Python 测试每批至多三个文件，浏览器测试使用合成 API。真实运行验收核对实例自有路径、运行中池顺序、控制状态保留、消费者端点、旧端口不监听及新页面实际渲染。健康状态、认证成功、计划成功和未返回 served model 都不能冒称真实生成已验证。
+
+额度界面区分官方读数、本地估算、过期和未知；原生 Pro 无受支持的余额接口时显示暂不可读，不读取订阅 token 或伪造满额。
+
+路径设计依据：[XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/)。旧协议仅保留为 `docs/archive/` 下的离线历史材料，不约束当前独立发布。

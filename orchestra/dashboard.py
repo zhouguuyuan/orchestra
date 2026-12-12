@@ -422,9 +422,9 @@ def get_dashboard_html() -> str:
     </div>
     <div class="card" style="margin-bottom: 28px;">
       <p class="provider-note">
-        这里增删的是 <code>staging/providers.candidate.yaml</code> 候选配置，
+        这里增删的是 <code>providers.candidate.yaml</code> 候选配置，
         <strong>不会热生效</strong>：运行中的网关继续使用启动时加载的配置。候选必须经
-        <code>staging/stage.sh</code> 的 check → accept → verify → promote 发布后才会改变承重。
+        <code>orchestra publish</code> 校验、备份并重启本实例 发布后才会改变承重。
         模型按 provider 管理；新建 alias 是客户端的明确入口，<strong>不会</strong>自动加入
         Superior / Subordinate 池。
       </p>
@@ -453,8 +453,8 @@ def get_dashboard_html() -> str:
     <div class="card" style="margin-bottom: 28px;">
       <p class="provider-note">
         这里编辑 <code>agentos-superior</code>（Super）与 <code>agentos-subordinate</code>（统一 Sub 执行目标）。有 canonical 目标时，HTTP 兼容模型只是后端派生 projection，不会成为第二个 Sub 池。
-        保存只写 <code>staging/providers.candidate.yaml</code>，<strong>不会热生效</strong>，需经
-        <code>staging/stage.sh</code> 的 check → accept → verify → promote 发布后生效。
+        保存只写 <code>providers.candidate.yaml</code>，<strong>不会热生效</strong>，需经
+        <code>orchestra publish</code> 校验、备份并重启本实例 发布后生效。
         顺序对<strong>新会话</strong>选路生效；健康且已绑定的会话保持粘滞，不会因为改顺序被立刻迁移。
         套餐（Plan）优先于付费（PAYG）；排序<strong>不会</strong>绕过额度、熔断、费用保护，
         把 PAYG 移到顶部也不会越权付费。每次操作提交完整有序序列与当前 revision（CAS）。
@@ -660,7 +660,7 @@ def get_dashboard_html() -> str:
     // ── 候选模型手动增删 ─────────────────────────────────────────────
     // 只读 GET /admin/model-config；写只发 POST/DELETE 到同一路径。
     // 保存成功 ≠ 生效：页面明确显示「候选已保存，运行中未变」，
-    // 发布仍由 staging/stage.sh check → accept → verify → promote 完成。
+    // 发布仍由 orchestra publish 校验、备份并重启本实例 完成。
     const modelConfigState = {
       revision: '',
       running: null,
@@ -990,7 +990,7 @@ def get_dashboard_html() -> str:
         } else if (!candidate) {
           text = '正在加载候选模型配置...';
         } else if (modelConfigState.diff && modelConfigState.diff.changed) {
-          text = '候选与运行中不同：候选不会热生效，需经 staging/stage.sh check → accept → verify → promote 发布后才会改变承重。';
+          text = '候选与运行中不同：候选不会热生效，需经 orchestra publish 校验、备份并重启本实例 发布后才会改变承重。';
         } else {
           text = '候选与运行中一致（当前没有待发布的差异）。';
         }

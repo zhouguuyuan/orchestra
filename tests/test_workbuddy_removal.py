@@ -139,7 +139,8 @@ def test_scope_flags_cannot_be_mixed_without_touching_runtime(tmp_path, args):
     (root / "config/providers.live.yaml").write_text("{}")
     (stage / "providers.candidate.yaml").write_text("{}")
     script = stage / "stage.sh"
-    shutil.copyfile(Path(__file__).parents[1] / "staging/stage.sh", script)
+    # 旧迁移协议只作为离线历史案例保留。
+    shutil.copyfile(Path(__file__).parents[1] / "docs/archive/legacy-stage.sh.txt", script)
     result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, timeout=5)
     assert result.returncode == 2
     assert "不与" in result.stdout + result.stderr

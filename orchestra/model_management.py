@@ -1,9 +1,9 @@
 """候选模型配置的安全增删（前端「手动增删模型」的唯一后端实现）。
 
-与 `staging/stage.sh` 的发布链保持同一条边界：
+候选与发布保持独立边界：
 
-  · 写只落到 `staging/providers.candidate.yaml`（或 `create_app` 注入的测试路径）。
-    生产 `config/providers.live.yaml` 与本进程已加载的 `GatewayConfig` 都**不会**
+  · 写只落到运行配置旁的 `providers.candidate.yaml`（或显式注入的测试路径）。
+    实例运行配置与本进程已加载的 `GatewayConfig` 都**不会**
     被改 ⇒ 保存候选**不会热生效**；
   · 每次写前先写同目录临时文件，再在**独立子进程**里用当前仓库的
     `GatewayConfig.load` 校验（复用现有 schema，⛔ 不复制解析规则，也⛔不在
@@ -15,8 +15,8 @@
   · 对外只暴露 provider id / 模型名 / alias 目标，⛔ 不返回 raw YAML、base_url、
     环境变量内容或账号。
 
-发布仍走既有流程：`stage.sh check → accept → verify → promote`。本模块不重启服务、
-不写账本、不碰任何 secret。
+发布由 `orchestra publish` 校验、备份并重启本实例。本模块只保存候选，
+不重启服务、不写账本、不碰任何 secret。
 """
 from __future__ import annotations
 
@@ -44,10 +44,10 @@ from .targets import NATIVE_CHANNELS, ExecutionTarget, target_alias
 # 不是 provider/model 注册表；接口不会因此新增/删除模型，也不会动别的 alias。
 ROLE_POOL_ALIASES = ("agentos-superior", "agentos-subordinate")
 
-# `orchestra/` 的上一级就是 GW 仓库根（AgentOS/orchestra），候选固定在 staging/。
-DEFAULT_CANDIDATE_PATH = (
-    Path(__file__).resolve().parents[1] / "staging" / "providers.candidate.yaml"
-)
+# 候选跟随所选实例，不依赖源码目录、安装目录或旧网关 staging。
+from .service import default_home
+
+DEFAULT_CANDIDATE_PATH = default_home() / "providers.candidate.yaml"
 
 _LIMITS = {"provider": 128, "model": 256, "alias": 128, "target": 64}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -563,7 +563,7 @@ def candidate_lock(path: str | Path):
 class ModelCandidateStore:
     """候选 YAML 的只读视图 + 带 CAS 的增删。
 
-    :param path: 候选路径；默认 `staging/providers.candidate.yaml`
+    :param path: 候选路径；默认与运行配置同目录的 `providers.candidate.yaml`
     :param source_path: `GatewayConfig.source_path`（运行配置）。候选不存在时
         以它为**只读基线**展示/修改，绝不写回它。
     """
@@ -573,8 +573,10 @@ class ModelCandidateStore:
         path: str | Path | None = None,
         source_path: str | Path | None = None,
     ) -> None:
-        self.path = Path(path) if path is not None else DEFAULT_CANDIDATE_PATH
         self.source_path = Path(source_path) if source_path else None
+        self.path = (Path(path) if path is not None else
+                     self.source_path.with_name("providers.candidate.yaml") if self.source_path else
+                     DEFAULT_CANDIDATE_PATH)
 
     # ---------------------------------------------------------------- 读
 

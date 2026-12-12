@@ -5,7 +5,8 @@ import sys
 from pathlib import Path
 
 
-STAGE = Path(__file__).resolve().parents[1] / "staging" / "stage.sh"
+# 历史清理算法的离线回归；当前发布入口不执行旧协议。
+STAGE = Path(__file__).resolve().parents[1] / "docs/archive/legacy-stage.sh.txt"
 
 
 def test_stage_shell_syntax():

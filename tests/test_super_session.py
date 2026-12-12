@@ -65,9 +65,9 @@ def test_official_overrides_route_without_mutating_host_or_permissions(tmp_path,
     assert dict(os.environ) == before
 
 
-def test_gateway_remains_default_and_preserves_role_routing(tmp_path, monkeypatch, installed, registered_service):
+def test_explicit_gateway_preserves_http_role_routing(tmp_path, monkeypatch, installed, registered_service):
     monkeypatch.setenv("NO_PROXY", "example.invalid,localhost")
-    args = cli.build_parser().parse_args(["super", "--cwd", str(tmp_path)])
+    args = cli.build_parser().parse_args(["super", "--channel", "gateway", "--cwd", str(tmp_path)])
     assert args.channel == "gateway"
     session = super_cli.prepare_session(args.channel, args.cwd)
     assert session.model == "agentos-superior"
@@ -156,8 +156,27 @@ def test_list_channels_needs_no_native_client_or_config(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_load", lambda _: pytest.fail("must not load live config"))
     assert cli.main(["super", "--list-channels"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["default_channel"] == "gateway"
+    assert payload["default_channel"] is None
+    assert payload["default_pool"] == "agentos-superior"
     assert payload["channels"]["claude-official"]["transport"] == "native_cli"
+
+
+def test_default_super_consumes_native_first_pool_without_http_projection(tmp_path, monkeypatch, installed, capsys):
+    calls = []
+    cfg = SimpleNamespace(model_pools={"agentos-superior": ["claude-pro", "gpt"]})
+    monkeypatch.setattr(cli, "_load", lambda _: cfg)
+    def prepare(config, target, cwd, url):
+        calls.append(target)
+        assert config is cfg
+        return super_cli.prepare_session("claude-official", cwd, "claude-opus-5-5")
+    monkeypatch.setattr(super_cli, "prepare_target_session", prepare)
+    monkeypatch.setattr(super_cli, "session_status", lambda session: ({"channel": session.channel, "requested_model": session.model}, 0))
+    assert cli.main(["super", "--cwd", str(tmp_path), "--status"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert calls == ["claude-pro"]
+    assert result == {"channel": "claude-official", "requested_model": "claude-opus-5-5"}
+    assert cli.main(["super", "--cwd", str(tmp_path), "--model", "other", "--status"]) == 2
+    assert calls == ["claude-pro"]
 
 
 def test_native_handoff_preserves_terminal_and_prompt_as_one_argument(tmp_path, monkeypatch, installed):

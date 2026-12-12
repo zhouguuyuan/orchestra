@@ -96,7 +96,59 @@ def status(home):
             pass
     return {"status": "ready" if ready else ("starting" if active else "off"), "running": active,
             "url": f"http://127.0.0.1:{state['port']}", "home": str(home), "unit": state["unit"],
-            "configured": False, "provider_status": "not_verified"}
+            "config": state["config"], "ledger": state.get("ledger", str(home / "ledger.sqlite3")),
+            "configured": None, "provider_status": "not_verified"}
+
+
+def _unit_content(home, configuration, ledger, port):
+    return ("[Unit]\nDescription=Orchestra isolated local service\n[Service]\nType=simple\n"
+            f"WorkingDirectory={str(home).replace('%', '%%')}\n"
+            f"ExecStart={_quote(sys.executable)} -I -m orchestra.service_runner --setup-mode --config {_quote(configuration)} "
+            f"--ledger {_quote(ledger)} --host 127.0.0.1 --port {port}\n"
+            "KillMode=control-group\nTimeoutStopSec=10\nUMask=0077\n[Install]\nWantedBy=default.target\n")
+
+
+def _atomic_write(path, text):
+    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with temporary.open("x") as stream:
+            temporary.chmod(0o600)
+            stream.write(text)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def configure(home, *, config, ledger):
+    """显式重绑已停止的自有实例；保持端口、unit 和所有权校验。"""
+    from .service_runner import load_configuration
+
+    state = _state(home)
+    if state is None:
+        raise ValueError("尚未登记实例；先运行 orchestra on")
+    if status(home)["running"]:
+        raise ValueError("请先运行 orchestra off，停止写入后再迁移配置和账本")
+    configuration = Path(config).expanduser().absolute()
+    ledger = Path(ledger).expanduser().absolute()
+    _regular(configuration)
+    _regular(ledger)
+    load_configuration(configuration, setup_mode=True)
+    if not ledger.is_file():
+        raise ValueError("指定账本不存在；请先使用 SQLite backup 迁移，不能隐式重置账本")
+    unit = Path(state["unit_path"])
+    updated = {**state, "config": str(configuration), "ledger": str(ledger),
+               "unit_content": _unit_content(home, configuration, ledger, state["port"])}
+    _atomic_write(unit, updated["unit_content"])
+    try:
+        _atomic_write(home / "service.json", json.dumps(updated))
+        result = _systemctl("daemon-reload")
+        if result.returncode:
+            raise RuntimeError("systemd 重载失败；已恢复原登记")
+    except BaseException:
+        _atomic_write(unit, state["unit_content"])
+        _atomic_write(home / "service.json", json.dumps(state))
+        raise
+    return status(home) | {"changed": True, "config": str(configuration), "ledger": str(ledger)}
 
 
 def on(home, *, config=None, port=0, ledger=None):
@@ -124,11 +176,7 @@ def on(home, *, config=None, port=0, ledger=None):
         units.mkdir(parents=True, exist_ok=True)
         name = "orchestra-" + uuid.uuid4().hex[:16] + ".service"
         unit = units / name
-        text = ("[Unit]\nDescription=Orchestra isolated local service\n[Service]\nType=simple\n"
-                f"WorkingDirectory={str(home).replace('%', '%%')}\n"
-                f"ExecStart={_quote(sys.executable)} -I -m orchestra.service_runner --setup-mode --config {_quote(configuration)} "
-                f"--ledger {_quote(ledger)} --host 127.0.0.1 --port {selected_port}\n"
-                "KillMode=control-group\nTimeoutStopSec=10\nUMask=0077\n[Install]\nWantedBy=default.target\n")
+        text = _unit_content(home, configuration, ledger, selected_port)
         with unit.open("x") as stream:
             stream.write(text)
         state = {"schema": "orchestra.service/1", "home": str(home), "unit": name,
@@ -193,9 +241,50 @@ def restart(home):
     raise RuntimeError("服务重启后未就绪；检查 journalctl --user -u " + state["unit"])
 
 
+def publish(home):
+    """校验并发布本实例候选；保存回滚配置，不调用模型或刷新账号。"""
+    from .model_management import ModelConfigError, candidate_lock, _validate_candidate_with_loader
+
+    state = _state(home)
+    if state is None:
+        raise ValueError("尚未登记 Orchestra 实例")
+    live = Path(state["config"])
+    if live.parent != home:
+        raise ValueError("发布只管理实例自有配置；先用 orchestra configure 完成独立迁移")
+    candidate = live.with_name("providers.candidate.yaml")
+    _regular(candidate)
+    _regular(live)
+    with candidate_lock(candidate):
+        text = candidate.read_text()
+        original = live.read_text()
+        if text == original:
+            return status(home) | {"changed": False}
+        temporary = home / ("validate-" + uuid.uuid4().hex + ".yaml")
+        try:
+            _atomic_write(temporary, text)
+            _validate_candidate_with_loader(temporary)
+        except ModelConfigError as exc:
+            raise ValueError(exc.detail) from None
+        finally:
+            temporary.unlink(missing_ok=True)
+        backups = home / "backups"
+        _regular(backups)
+        backups.mkdir(mode=0o700, exist_ok=True)
+        backup = backups / ("providers-" + uuid.uuid4().hex + ".yaml")
+        _atomic_write(backup, original)
+        was_running = status(home)["running"]
+        _atomic_write(live, text)
+        try:
+            result = restart(home) if was_running else status(home)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            _atomic_write(live, original)
+            raise RuntimeError("发布重启未通过，配置已回滚；运行 orchestra restart 并检查日志，未自动重试") from None
+    return result | {"changed": True, "backup": str(backup)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Orchestra 常驻服务；不改客户端设置，不接管既有网关")
-    parser.add_argument("action", choices=("on", "off", "status", "url", "restart"))
+    parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish"))
     parser.add_argument("--home", type=Path, default=default_home())
     parser.add_argument("--config", type=Path)
     parser.add_argument("--ledger", type=Path, help="显式复用既有账本；不复制或重置额度数据")
@@ -222,6 +311,12 @@ def main(argv=None):
                 result = off(home)
             elif args.action == "restart":
                 result = restart(home)
+            elif args.action == "configure":
+                if args.config is None or args.ledger is None:
+                    raise ValueError("configure 需要显式 --config 和 --ledger")
+                result = configure(home, config=args.config, ledger=args.ledger)
+            elif args.action == "publish":
+                result = publish(home)
             else:
                 result = status(home)
         print(json.dumps(result, ensure_ascii=False))

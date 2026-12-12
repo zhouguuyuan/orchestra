@@ -13,13 +13,20 @@ from typing import Any
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _TEXT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}\Z")
-_AGENTS = frozenset({"claude_code", "agy"})
+_AGENTS = frozenset({"claude_code", "codex", "agy"})
+NATIVE_CHANNELS = {
+    "claude-official": ("claude_code", "claude-code"),
+    "codex-official": ("codex", "codex"),
+    "claude-native": ("claude_code", "claude-code"),
+    "codex-native": ("codex", "codex"),
+}
 _ACCOUNT_MODES = frozenset({"configured", "auto"})
 _TARGET_FIELDS = frozenset({"agent", "gateway", "model", "account", "provider"})
 _ACCOUNT_FIELDS = frozenset({"mode", "ref"})
 _CAPABILITIES = {
     "claude_code": ("messages",),
     "agy": ("native_task",),
+    "codex": ("native_session",),
 }
 
 
@@ -46,11 +53,11 @@ class ExecutionTarget:
 
     @property
     def native_session_only(self) -> bool:
-        return self.agent == "claude_code" and self.gateway == "claude-official"
+        return self.gateway in NATIVE_CHANNELS and self.agent == NATIVE_CHANNELS[self.gateway][0]
 
     @property
     def channel(self) -> str:
-        return "claude-official" if self.native_session_only else ("gateway" if self.provider else "seatmux")
+        return self.gateway if self.native_session_only else ("gateway" if self.provider else "seatmux")
 
     def to_dict(self) -> dict[str, Any]:
         """只返回公开身份与派生连接信息，不含 URL、认证头或凭据。"""
@@ -115,22 +122,28 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
             )
         agent = spec.get("agent")
         if agent not in _AGENTS:
-            raise TargetError(f"execution_targets.{target_id}.agent 必须是 claude_code 或 agy")
+            raise TargetError(f"execution_targets.{target_id}.agent 必须是 claude_code、codex 或 agy")
         gateway = _text(spec.get("gateway"), f"{target_id}.gateway")
         model = _text(spec.get("model"), f"{target_id}.model")
         account_mode, account_ref = _parse_account(spec.get("account"), target_id)
         provider = spec.get("provider")
         capabilities = _CAPABILITIES[agent]
-        if gateway == "claude-official":
-            if (agent != "claude_code" or provider is not None
-                    or (account_mode, account_ref) != ("configured", "claude-code")):
+        if gateway in NATIVE_CHANNELS:
+            expected_agent, expected_ref = NATIVE_CHANNELS[gateway]
+            if (agent != expected_agent or provider is not None
+                    or (account_mode, account_ref) != ("configured", expected_ref)):
                 raise TargetError(
-                    f"execution_targets.{target_id}: claude-official 须使用 claude_code、"
-                    "provider=null 和 configured/claude-code 原生登录引用"
+                    f"execution_targets.{target_id}: {gateway} 须使用 {expected_agent}、"
+                    f"provider=null 和 configured/{expected_ref} 原生登录引用"
                 )
-            if not (model.startswith("claude-") or model in {"opus", "sonnet", "haiku", "fable", "opusplan"}):
+            if gateway == "claude-official" and not (
+                model.startswith("claude-") or model in {"opus", "sonnet", "haiku", "fable", "opusplan"}
+            ):
                 raise TargetError(f"execution_targets.{target_id}: 官方渠道须使用 Claude 模型或原生别名")
-            capabilities, alias = ("native_session", "native_task"), None
+            capabilities = ("native_session", "native_task") if agent == "claude_code" else ("native_session",)
+            alias = None
+        elif agent == "codex":
+            raise TargetError("Codex HTTP Responses 尚未接入本网关；请使用 codex-official 或 codex-native")
         elif agent == "agy":
             if gateway != "seatmux" or (account_mode, account_ref) != ("auto", "antigravity"):
                 raise TargetError(
@@ -206,6 +219,9 @@ def parse_model_pools(
             raise TargetError(f"model_pools.{name} 必须是非空有序列表")
         if any(not isinstance(item, str) or item not in targets for item in ids):
             raise TargetError(f"model_pools.{name} 只能引用 execution_targets 中的 id")
+        if name == "agentos-subordinate" and any("native_task" not in targets[item].capabilities
+                                                  and targets[item].native_session_only for item in ids):
+            raise TargetError("Sub 池不能包含尚无 native_task 执行器的目标；Codex Sub 尚未验收")
         if len(set(ids)) != len(ids):
             raise TargetError(f"model_pools.{name} 不能包含重复目标")
         out[name] = tuple(ids)

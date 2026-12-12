@@ -306,6 +306,10 @@ class NativeMessages:
                     session = NativeSession(self.gateway.cfg.external_sub, target)
                     self.sessions[key] = session
                     return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
+                from .backend_plugins import seatmux_enabled
+
+                if not seatmux_enabled(self.gateway.cfg):
+                    continue
                 if self.gateway.cfg.external_sub is None:
                     logging.getLogger(__name__).warning("Sub target %s unavailable before start: not_configured", target_id)
                     continue

@@ -320,7 +320,7 @@ def cmd_serve(args) -> int:
     if missing:
         print(f"⚠️  以下环境变量未设置，对应 provider 会在调用时报错：{', '.join(missing)}",
               file=sys.stderr)
-    app = create_app(cfg, args.ledger)
+    app = create_app(cfg, args.ledger, execution_policy_path=getattr(args, 'policy', None))
     if args.fd is not None:
         # socket 由 systemd 持有：重启期间端口不关闭，新连接排队等新进程。
         print(f"网关监听继承的 fd={args.fd}（systemd socket 激活）")
@@ -872,20 +872,29 @@ def cmd_sub(args) -> int:
     from .sub_executor import run_target
 
     cfg = _load(args)
+    from .backend_plugins import seatmux_enabled
     from .dispatch import dispatch_plan, ordered_targets
 
     harness, host_channel = getattr(args, "harness", None), getattr(args, "host_channel", None)
     order = ordered_targets(cfg, harness=harness, host_channel=host_channel)
-    if order and tuple(order) != cfg.model_pools.get("agentos-subordinate", ()):
-        cfg = replace(cfg, model_pools={**cfg.model_pools, "agentos-subordinate": tuple(order)})
+    from .execution_policy import load_policy
+
+    try:
+        policy = load_policy(getattr(args, "policy", None))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not policy.prefer_same_harness:
+        order = list(cfg.model_pools.get("agentos-subordinate", ()))
     if getattr(args, "dispatch_plan", False):
         ids = [args.model] if args.model else order
         if any(target_id not in cfg.execution_targets for target_id in ids):
             print("派工声明引用了未知执行目标", file=sys.stderr)
             return 2
         print(json.dumps({"pool": "agentos-subordinate", "order": ids, "executed": False,
+                          "policy": policy.public(),
                           "targets": [dispatch_plan(cfg.execution_targets[target_id], harness=harness,
-                                                    host_channel=host_channel) for target_id in ids]},
+                                                    host_channel=host_channel, policy=policy) for target_id in ids]},
                          ensure_ascii=False))
         return 0
     try:
@@ -918,6 +927,14 @@ def cmd_sub(args) -> int:
         return 0
     if not cfg.execution_targets and args.model is None:
         # 旧配置仍保留原 SeatMux 入口；迁移后才由统一池选择。
+        if not seatmux_enabled(cfg):
+            print("SeatMux 后端插件已停用；未执行或重放任务", file=sys.stderr)
+            return 2
+        try:
+            policy.check("seatmux", "seatmux_acp", getattr(cfg.external_sub, "timeout", None))
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         result, code, diagnostic = run_external_sub(cfg.external_sub, sys.stdin.read(), args.cwd)
         if diagnostic:
             print(diagnostic, file=sys.stderr)
@@ -925,8 +942,13 @@ def cmd_sub(args) -> int:
         return code
     if args.model is None:
         from .sub_pool import run_pool
+        options = {}
+        if order != list(cfg.model_pools.get("agentos-subordinate", ())):
+            options["order"] = order
+        if getattr(args, "policy", None):
+            options["policy"] = policy
         result, code, diagnostic = run_pool(
-            cfg, sys.stdin.read(), args.cwd, args.timeout, args.gateway_url,
+            cfg, sys.stdin.read(), args.cwd, args.timeout, args.gateway_url, **options,
         )
     else:
         target = cfg.execution_targets.get(args.model)
@@ -939,6 +961,14 @@ def cmd_sub(args) -> int:
         if allowed_tools and (target.agent != "agy" or target.gateway != "seatmux"):
             print("--allow-tool 仅适用于 SeatMux/agy 目标；不会忽略授权参数启动其他运行时", file=sys.stderr)
             return 2
+        if target.agent == "agy" and not seatmux_enabled(cfg):
+            print("SeatMux 后端插件已停用；未执行或重放任务", file=sys.stderr)
+            return 2
+        try:
+            policy.check(target.channel, "seatmux_acp" if target.agent == "agy" else "headless_cli", args.timeout)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         result, code, diagnostic = run_target(
             target, cfg.external_sub, sys.stdin.read(), args.cwd, args.timeout, args.gateway_url,
         )
@@ -946,6 +976,45 @@ def cmd_sub(args) -> int:
         print(diagnostic, file=sys.stderr, end="" if diagnostic.endswith("\n") else "\n")
     print(json.dumps(result, ensure_ascii=False))
     return code
+
+
+def cmd_backend_catalog(args) -> int:
+    from .backend_plugins import backend_catalog
+
+    cfg = _load(args) if args.config else None
+    enabled = getattr(args, 'set_seatmux', None)
+    if enabled is None:
+        print(json.dumps({'backends': backend_catalog(cfg)}, ensure_ascii=False))
+        return 0
+    if cfg is None:
+        print('登记启停候选需要 --config；不会猜测外部 SeatMux 安装或凭据目录', file=sys.stderr)
+        return 2
+    from .model_management import (
+        ModelCandidateStore,
+        ModelConfigError,
+        running_snapshot,
+    )
+
+    store = ModelCandidateStore(args.candidate, cfg.source_path)
+    running = running_snapshot(cfg)
+    try:
+        result = store.set_backend_plugin(running, 'seatmux', enabled == 'enabled', store.describe(running)['revision'])
+    except ModelConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps({**result, 'saved': True, 'published': False}, ensure_ascii=False))
+    return 0
+
+
+def cmd_policy(args) -> int:
+    from .execution_policy import load_policy
+
+    try:
+        print(json.dumps({'policy': load_policy(args.file).public()}, ensure_ascii=False))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    return 0
 
 
 def cmd_super(args) -> int:
@@ -972,7 +1041,11 @@ def cmd_super(args) -> int:
             raise ValueError("--target 的模型由 canonical 目录决定，不能同时覆盖 --model")
         session = (prepare_target_session(_load(args), args.target, args.cwd, args.gateway_url)
                    if args.target else prepare_session(args.channel, args.cwd, args.model, args.gateway_url))
-        if args.status or (session.channel == "claude-official" and not args.login):
+        from .execution_policy import load_policy
+
+        policy = load_policy(getattr(args, "policy", None))
+        policy.check(session.channel, "headless_cli" if args.print_mode else "interactive_cli")
+        if args.status or (session.channel in {"claude-official", "codex-official"} and not args.login):
             status, code = session_status(session)
             if args.status:
                 print(json.dumps(status, ensure_ascii=False))
@@ -1001,10 +1074,21 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--config", default="config/providers.yaml")
         p.add_argument("--ledger", default=str(Path.cwd() / ".orchestra" / "ledger.db"))
 
+    p = sub.add_parser('policy', help='检查执行限制：不授予权限、不执行模型任务')
+    p.add_argument('--file', help='可选执行策略 YAML；省略时查看内置限制与范围')
+    p.set_defaults(func=cmd_policy)
+
+    p = sub.add_parser('backends', help='发现可选后端，登记启停候选；不管理外部服务')
+    p.add_argument('--config', help='可选目录配置；仅发现时不需要配置文件')
+    p.add_argument('--candidate', help='候选输出路径；省略时使用既有候选 producer')
+    p.add_argument('--set-seatmux', choices=['enabled', 'disabled'], help='只保存启停候选，不发布或停止在途任务')
+    p.set_defaults(func=cmd_backend_catalog)
+
     p = sub.add_parser("super", help="启动 Super：默认保留网关渠道，可选官方 Claude Code 原生认证")
-    p.add_argument("--channel", choices=["gateway", "claude-official"], default="gateway")
+    p.add_argument("--channel", choices=["gateway", "claude-official", "codex-official", "claude-native", "codex-native"], default="gateway")
     p.add_argument("--config", default="config/providers.live.yaml", help="仅 --target/--list-targets 加载的目标目录")
     p.add_argument("--target", help="从 canonical execution_targets 显式选择 Super 目标")
+    p.add_argument("--policy", help="可选执行限制 YAML；不修改客户端权限")
     p.add_argument("--cwd", default=str(Path.cwd()), help="本次原生会话的项目目录")
     p.add_argument("--model", help="网关 alias 或官方 Claude 模型；随所选渠道解释")
     p.add_argument("--gateway-url", default="http://127.0.0.1:8000", help="gateway 渠道的本机端点")
@@ -1028,7 +1112,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default=None, help="固定 execution_targets 目标 id；省略时按完整 Sub 池做启动前选择")
     p.add_argument("--timeout", type=float, default=600.0, help="任务超时秒数（默认 600）")
     p.add_argument("--harness", choices=["claude-code", "codex", "other"], help="显式声明当前宿主，不从模型名猜测")
-    p.add_argument("--host-channel", choices=["claude-official", "gateway", "other"], help="宿主当前连接方式")
+    p.add_argument("--host-channel", choices=["claude-official", "codex-official", "claude-native", "codex-native", "gateway", "other"], help="宿主当前连接方式")
+    p.add_argument("--policy", help="可选执行限制 YAML；在准入和派工之前检查")
     p.add_argument("--dispatch-plan", action="store_true", help="返回宿主原生/无头/SeatMux 派工方式声明，不执行任务")
     p.add_argument("--gateway-url", default="http://127.0.0.1:8000",
                    help="本机 HTTP 网关地址；隔离候选验证时指定独立端口")
@@ -1048,8 +1133,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_probe)
 
-    p = sub.add_parser("serve", help="启动网关")
+    p = sub.add_parser("serve", help="启动控制台与可选网关模块")
     common(p)
+    p.add_argument('--policy', help='控制台计划使用的执行策略 YAML；不替代独立 CLI 的 --policy')
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     # systemd socket 激活：监听 socket 由 systemd 持有（`orchestra.socket`），

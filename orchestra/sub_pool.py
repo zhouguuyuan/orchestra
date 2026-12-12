@@ -56,9 +56,12 @@ def _prestart_unavailable(result: dict) -> bool:
 
 
 def run_pool(cfg, prompt: str, cwd: str, timeout: float,
-             gateway_url: str = "http://127.0.0.1:8000") -> tuple[dict, int, str]:
+             gateway_url: str = "http://127.0.0.1:8000", *, order=None, policy=None) -> tuple[dict, int, str]:
     """按完整 canonical 顺序选择一次真实任务；显式目标仍由 run_target 持有。"""
-    order = cfg.model_pools.get(POOL, ())
+    canonical = cfg.model_pools.get(POOL, ())
+    order = canonical if order is None else tuple(order)
+    if len(order) != len(canonical) or set(order) != set(canonical):
+        return {"status": "error", "error": {"code": "invalid_order", "message": "派工顺序必须保留完整 canonical 池"}}, 2, ""
     selection = {"pool": POOL, "order": list(order), "skipped": [], "admission": "preflight_only"}
     diagnostics: list[str] = []
 
@@ -73,6 +76,17 @@ def run_pool(cfg, prompt: str, cwd: str, timeout: float,
         return failed("pool_missing", "缺少 model_pools.agentos-subordinate；未启动任务", 2)
     for target_id in order:
         target = cfg.execution_targets[target_id]
+        from .backend_plugins import seatmux_enabled
+
+        if target.agent == "agy" and not seatmux_enabled(cfg):
+            selection["skipped"].append({"target_id": target_id, "reason": "backend_plugin_disabled"})
+            continue
+        if policy is not None:
+            try:
+                policy.check(target.channel, "seatmux_acp" if target.agent == "agy" else "headless_cli", timeout)
+            except ValueError as exc:
+                selection["skipped"].append({"target_id": target_id, "reason": "policy_denied", "message": str(exc)})
+                continue
         if target.provider is not None:
             try:
                 eligible, reason = _http_eligible(cfg, target, gateway_url)

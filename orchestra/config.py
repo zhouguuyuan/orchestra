@@ -73,6 +73,7 @@ class GatewayConfig:
     cpa_accounts_file: str | None = None
     # 外部代理任务与HTTP模型池分开；不参与 /v1/messages 的 provider 路由。
     external_sub: ExternalSub | None = None
+    backend_plugins: dict[str, bool] = field(default_factory=dict)
     # 统一执行目标：agent/gateway/model/account 四属性 + 可选 HTTP 后端绑定。
     # 没配 execution_targets 时保持旧的 model_aliases 行为逐位不变。
     execution_targets: dict[str, ExecutionTarget] = field(default_factory=dict)
@@ -99,6 +100,9 @@ class GatewayConfig:
         )
         try:
             cfg.external_sub = parse_external_sub(raw.get("external_sub"))
+            from .backend_plugins import parse_backend_plugins
+
+            cfg.backend_plugins = parse_backend_plugins(raw.get("backend_plugins"))
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
         # key 只存在于环境 / 凭据文件里；配置里永远只有变量名。

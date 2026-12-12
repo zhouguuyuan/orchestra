@@ -1,29 +1,49 @@
-"""Sub 派工声明；宿主原生工具由宿主执行，CLI 不冒充已调用 Agent/teammate。"""
+"""派工方式与策略声明；原生宿主工具仍由宿主调用，不伪造执行。"""
 from __future__ import annotations
 
+from .execution_policy import ExecutionPolicy
 
-def dispatch_plan(target, *, harness: str | None = None, host_channel: str | None = None) -> dict:
-    same_official = (target.native_session_only and harness == "claude-code"
-                     and host_channel == "claude-official")
+
+def _same_connection(target, harness, host_channel):
+    expected = {"claude_code": "claude-code", "codex": "codex"}.get(target.agent)
+    return target.native_session_only and harness == expected and host_channel == target.channel
+
+
+def dispatch_plan(target, *, harness: str | None = None, host_channel: str | None = None,
+                  policy: ExecutionPolicy | None = None) -> dict:
+    policy = policy or ExecutionPolicy()
+    same = _same_connection(target, harness, host_channel)
     if target.agent == "agy" and target.gateway == "seatmux":
-        methods, recommended, owner = ["seatmux_acp"], "seatmux_acp", "gateway"
+        methods = ["seatmux_acp"]
     elif target.agent == "claude_code":
         methods = ["headless_cli"]
-        if same_official:
+        if same and policy.prefer_same_harness:
             methods = ["native_agent", "native_teammate", *methods]
-        recommended, owner = methods[0], "host" if same_official else "gateway"
     else:
-        methods, recommended, owner = [], None, None
+        # Codex Sub 终态解析未交付；不把仅会话能力宣传为可派工执行器。
+        methods = []
+    denied = []
+    available = []
+    for method in methods:
+        try:
+            policy.check(target.channel, method)
+            available.append(method)
+        except ValueError as exc:
+            denied.append({"method": method, "reason": str(exc)})
+    recommended = available[0] if available else None
     return {"target_id": target.id, "harness": target.agent, "channel": target.channel,
-            "requested_model": target.model, "methods": methods, "recommended": recommended,
-            "execution_owner": owner, "executed": False,
-            "permissions": "native_authority", "replay": "never_after_start",
-            "note": "原生 Agent/teammate 须由宿主调用；本网关只执行声明的 CLI/ACP 入口"}
+            "requested_model": target.model, "methods": available, "recommended": recommended,
+            "execution_owner": ("host" if recommended in {"native_agent", "native_teammate"}
+                                else "gateway" if recommended else None),
+            "executed": False, "permissions": "native_authority", "replay": "never_after_start",
+            "same_connection_declared": same, "denied_by_policy": denied,
+            "host_capability_verified": False,
+            "note": "原生 Agent/teammate 须由宿主提供并调用；Orchestra 仅执行已接通的 CLI/ACP 入口"}
 
 
-def ordered_targets(cfg, *, harness: str | None = None, host_channel: str | None = None) -> list[str]:
+def ordered_targets(cfg, *, harness: str | None = None, host_channel: str | None = None,
+                    policy: ExecutionPolicy | None = None) -> list[str]:
     order = list(cfg.model_pools.get("agentos-subordinate", ()))
-    if harness == "claude-code" and host_channel == "claude-official":
-        # 只调整本次显式宿主上下文的启动前偏好；不改配置，不把未登记目标加入池。
-        order.sort(key=lambda target_id: not cfg.execution_targets[target_id].native_session_only)
+    if policy is None or policy.prefer_same_harness:
+        order.sort(key=lambda target_id: not _same_connection(cfg.execution_targets[target_id], harness, host_channel))
     return order

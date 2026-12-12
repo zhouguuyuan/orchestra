@@ -127,6 +127,7 @@ def create_app(
     cfg: GatewayConfig,
     ledger_path: str | Path,
     model_candidate_path: str | Path | None = None,
+    execution_policy_path: str | Path | None = None,
 ) -> FastAPI:
     gw = Gateway(cfg, ledger_path)
     # 候选模型手动增删：默认对应 GW 仓库的 staging/providers.candidate.yaml；
@@ -134,9 +135,13 @@ def create_app(
     model_store = ModelCandidateStore(model_candidate_path, cfg.source_path)
     # 运行配置在进程生命周期内不变（网关不热加载 YAML）⇒ 只算一次快照。
     model_running = running_snapshot(cfg)
+    from .codex_auth import CodexAuth
+    from .execution_policy import load_policy
     from .official_auth import OfficialAuth
 
     official_auth = OfficialAuth()
+    codex_auth = CodexAuth()
+    execution_policy = load_policy(execution_policy_path)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -161,12 +166,15 @@ def create_app(
             stop.set()
             worker.join(timeout=2.0)
             await official_auth.close()
+            await codex_auth.close()
             gw.events.close()
             await gw.aclose()
 
     app = FastAPI(title="orchestra", version="0.1.0", lifespan=lifespan)
     app.state.gateway = gw
     app.state.official_auth = official_auth
+    app.state.codex_auth = codex_auth
+    app.state.execution_policy = execution_policy
 
     @app.middleware("http")
     async def dashboard_no_cache(request, call_next):
@@ -337,6 +345,11 @@ def create_app(
             ),
         )
 
+    @app.put("/admin/model-config/backend-plugins")
+    async def admin_backend_plugin_candidate(request: Request):
+        return await _model_write(request, {"plugin", "enabled", "revision"},
+            lambda body: model_store.set_backend_plugin(model_running, body['plugin'], body['enabled'], body['revision']))
+
     @app.put("/admin/model-config/pools")
     async def admin_model_config_pools(request: Request):
         """整体替换一个角色池的有序成员序列（只写候选）。
@@ -413,6 +426,36 @@ def create_app(
     @app.delete("/admin/official-auth/sessions/{session_id}")
     async def official_auth_cancel(session_id: str, request: Request):
         return await _auth_action(request, set(), lambda _: official_auth.cancel(session_id))
+
+    @app.post("/admin/codex-auth/status")
+    async def codex_auth_status(request: Request):
+        return await _auth_action(request, set(), lambda _: codex_auth.status())
+
+    @app.post("/admin/codex-auth/login")
+    async def codex_auth_login(request: Request):
+        async def start(body):
+            if body['mode'] not in ('browser', 'device'):
+                from .official_auth import AuthFlowError
+
+                raise AuthFlowError(422, "Codex 登录 mode 必须是 browser 或 device")
+            return await codex_auth.start(device=body['mode'] == 'device')
+        return await _auth_action(request, {'mode'}, start)
+
+    @app.get("/admin/codex-auth/sessions/{session_id}")
+    async def codex_auth_session(session_id: str, request: Request):
+        rejection = _auth_guard(request)
+        if rejection is not None:
+            return rejection
+        from .official_auth import AuthFlowError
+
+        try:
+            return codex_auth.get(session_id)
+        except AuthFlowError as exc:
+            return JSONResponse({'detail': str(exc)}, status_code=exc.status)
+
+    @app.delete("/admin/codex-auth/sessions/{session_id}")
+    async def codex_auth_cancel(session_id: str, request: Request):
+        return await _auth_action(request, set(), lambda _: codex_auth.cancel(session_id))
 
     async def _dispatch(request: Request, protocol: str):
         # ⛔ 只信自己生成的 ID：HTTP 客户端给的 x-gateway-request-id 一律忽略。
@@ -602,14 +645,25 @@ def create_app(
         """
         return {"groups": gw.cpa_accounts_snapshot()}
 
+    @app.get("/admin/backends")
+    async def admin_backend_catalog():
+        from .backend_plugins import backend_catalog
+
+        return {"backends": backend_catalog(cfg), "manages_external_services": False}
+
+    @app.get("/admin/execution-policy")
+    async def admin_execution_policy():
+        return {"policy": execution_policy.public(), "source": "explicit_file" if execution_policy_path else "builtin",
+                "applies_to": "Orchestra CLI 显式加载的策略与本页计划；HTTP 模型代理不承接完整任务超时"}
+
     @app.get("/admin/sub-dispatch")
     async def admin_sub_dispatch(harness: str | None = None, host_channel: str | None = None):
         from .dispatch import dispatch_plan, ordered_targets
 
-        order = ordered_targets(cfg, harness=harness, host_channel=host_channel)
+        order = ordered_targets(cfg, harness=harness, host_channel=host_channel, policy=execution_policy)
         return {"order": order, "executed": False,
                 "targets": [dispatch_plan(cfg.execution_targets[target_id], harness=harness,
-                                          host_channel=host_channel) for target_id in order]}
+                                          host_channel=host_channel, policy=execution_policy) for target_id in order]}
 
     @app.get("/admin/sub-admission")
     def admin_sub_admission():

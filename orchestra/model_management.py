@@ -38,7 +38,7 @@ import yaml
 from .config import ConfigError, GatewayConfig, _parse_provider
 from .core.candidates import outbound_for
 from .providers import PROTOCOL_ANTHROPIC
-from .targets import ExecutionTarget, target_alias
+from .targets import NATIVE_CHANNELS, ExecutionTarget, target_alias
 
 # 只有这两个角色池允许按「有序成员」整体改写。它们是客户端入口 alias，
 # 不是 provider/model 注册表；接口不会因此新增/删除模型，也不会动别的 alias。
@@ -211,6 +211,8 @@ def running_snapshot(cfg: GatewayConfig) -> dict:
             name: list(cfg.model_pools[name])
             for name in sorted(cfg.model_pools)
         }
+    if cfg.backend_plugins:
+        snapshot['backend_plugins'] = {name: {'enabled': enabled} for name, enabled in cfg.backend_plugins.items()}
     return snapshot
 
 
@@ -302,8 +304,9 @@ def _extract_execution_targets(raw: dict) -> list[dict] | None:
             account_mode=account["mode"],
             account_ref=account.get("ref"),
             provider=provider,
-            capabilities=(("native_session", "native_task") if gateway == "claude-official"
-                          else ("messages",) if agent == "claude_code" else ("native_task",)),
+            capabilities=((("native_session", "native_task") if agent == "claude_code" else ("native_session",))
+                          if gateway in NATIVE_CHANNELS else
+                          ("messages",) if agent == "claude_code" else ("native_task",)),
             alias=target_alias(target_id) if provider is not None else None,
         )
         out.append(target.to_dict())
@@ -443,7 +446,15 @@ def _diff(running: dict, candidate: dict) -> dict:
         candidate.get("model_pools"), dict
     ):
         result["model_pools"] = pool_changes
-    result["changed"] = bool(providers or aliases or target_changes or pool_changes)
+    plugin_changes = []
+    before_plugins, after_plugins = running.get('backend_plugins') or {}, candidate.get('backend_plugins') or {}
+    for name in sorted(set(before_plugins) | set(after_plugins)):
+        before, after = before_plugins.get(name, {}).get('enabled', True), after_plugins.get(name, {}).get('enabled', True)
+        if before != after:
+            plugin_changes.append({'id': name, 'before': before, 'after': after})
+    if before_plugins or after_plugins:
+        result['backend_plugins'] = plugin_changes
+    result["changed"] = bool(providers or aliases or target_changes or pool_changes or plugin_changes)
     return result
 
 
@@ -635,6 +646,8 @@ class ModelCandidateStore:
             candidate["execution_targets"] = _extract_execution_targets(raw)
         if "model_pools" in raw:
             candidate["model_pools"] = _extract_model_pools(raw)
+        if 'backend_plugins' in raw:
+            candidate['backend_plugins'] = raw['backend_plugins']
         return {
             "revision": revision,
             "running": running,
@@ -643,6 +656,21 @@ class ModelCandidateStore:
             "candidate_error": None,
             "candidate_initialized_from_live": from_live,
         }
+
+    def set_backend_plugin(self, running: dict, plugin: object, enabled: object, revision: object) -> dict:
+        """只登记受支持后端的启停候选，不管理外部服务或复制账号凭据。"""
+        if plugin != "seatmux" or type(enabled) is not bool:
+            _fail(422, "只支持 seatmux 和布尔 enabled")
+        with _lock_for(self.path), candidate_lock(self.path):
+            raw = self._begin_write(revision)
+            if enabled and not isinstance(raw.get("external_sub"), dict):
+                _fail(422, "请先显式配置独立 SeatMux 的 external_sub 安装路径；不会自动安装或猜测凭据目录")
+            plugins = raw.get("backend_plugins") or {}
+            if not isinstance(plugins, dict):
+                _fail(422, "backend_plugins 必须是 mapping")
+            raw["backend_plugins"] = {**plugins, "seatmux": {"enabled": enabled}}
+            self._commit(raw)
+        return self.describe(running)
 
     # ---------------------------------------------------------------- 写
 

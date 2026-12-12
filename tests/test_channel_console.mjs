@@ -4,6 +4,9 @@ import { after, before, test } from 'node:test';
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+const artifacts = process.env.ORCHESTRA_TEST_ARTIFACTS ?? join(homedir(), '.cache', 'orchestra', 'browser-tests');
 const require = createRequire(new URL('../package.json', import.meta.url));
 const { chromium } = require('@playwright/test');
 let browser, server, base;
@@ -34,7 +37,7 @@ async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
     else if (path === '/admin/model-config/execution-targets') {
       const body = request.postDataJSON();
       assert.equal(body.revision, state.revision); assert.equal(body.target.provider, null);
-      state.candidate.execution_targets.push({ id: body.id, ...body.target, channel: 'claude-official' });
+      state.candidate.execution_targets.push({ id: body.id, ...body.target, channel: body.target.gateway, capabilities: body.target.agent === 'codex' ? ['native_session'] : ['native_session', 'native_task'] });
       state.revision = 'b'.repeat(64); data = { ...state, saved: true };
     } else if (path === '/admin/model-config/pools') {
       const body = request.postDataJSON();
@@ -44,6 +47,21 @@ async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
       assert.equal(new URL(request.url()).searchParams.get('harness'), 'claude-code');
       assert.equal(new URL(request.url()).searchParams.get('host_channel'), 'claude-official');
       data = { executed: false, order: ['claude-personal'], targets: [{ target_id: 'claude-personal', recommended: 'native_agent', methods: ['native_agent', 'native_teammate', 'headless_cli'] }] };
+    } else if (path === '/admin/execution-policy') {
+      data = { policy: { allowed_channels: ['claude-official', 'codex-official'], allowed_methods: ['headless_cli', 'interactive_cli'], max_task_seconds: 120, prefer_same_harness: true } };
+    } else if (path === '/admin/backends') {
+      data = { backends: [{ label: 'SeatMux', configured: true, enabled: true, discovered: true, note: '外部认证与账号仍由 SeatMux 管理。' }] };
+    } else if (path === '/admin/model-config/backend-plugins') {
+      const body = request.postDataJSON();
+      assert.equal(body.revision, state.revision);
+      state.candidate.backend_plugins = { seatmux: { enabled: body.enabled } }; data = { ...state, saved: true };
+    } else if (path === '/admin/codex-auth/status') {
+      data = { status: 'authenticated', generation_verified: false };
+    } else if (path === '/admin/codex-auth/login') {
+      const body = request.postDataJSON();
+      data = { id: 'synthetic-codex', phase: 'waiting', authorization_url: 'https://auth.openai.com/codex/device', user_code: body.mode === 'device' ? 'TEST-1234' : null };
+    } else if (path.startsWith('/admin/codex-auth/sessions/')) {
+      data = { id: 'synthetic-codex', phase: method === 'DELETE' ? 'cancelled' : 'authenticated', generation_verified: false };
     } else if (path === '/admin/official-auth/status') {
       data = { status: 'authenticated', authentication_status: { logged_in: true, method: 'claude.ai' }, generation_verified: false };
     } else if (path === '/admin/official-auth/login') {
@@ -65,10 +83,10 @@ async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
 test('桌面页面可读且初次打开不启动认证', async () => {
   const { page, calls, errors } = await open();
   try {
-    assert.equal(await page.getByRole('heading', { name: '渠道与认证', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('heading', { name: '连接与执行', exact: true }).count(), 1);
     assert.equal(calls.some(call => call.path.includes('official-auth')), false);
-    await mkdir('/tmp/praxismesh-super-official', { recursive: true });
-    await page.screenshot({ path: '/tmp/praxismesh-super-official/channels-desktop.png', fullPage: true });
+    await mkdir(artifacts, { recursive: true });
+    await page.screenshot({ path: join(artifacts, 'channels-desktop.png'), fullPage: true });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -166,6 +184,56 @@ test('登录启动中关闭弹窗，收到会话后立即取消而不遗留登�
   } finally { await page.close(); }
 });
 
+test('Codex 设备码登录使用独立官方协议且不要求回调码', async () => {
+  const { page, calls, errors } = await open();
+  try {
+    await page.getByRole('button', { name: /^Codex 官方/ }).click();
+    await page.getByRole('button', { name: '设备码登录', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '登录官方 Codex', exact: true });
+    await dialog.getByText('TEST-1234', { exact: true }).waitFor();
+    assert.match(await dialog.getByRole('link').getAttribute('href'), /^https:\/\/auth\.openai\.com\//);
+    assert.equal(await dialog.locator('input').count(), 0);
+    await dialog.getByText('Codex 原生认证已确认。未提交模型任务。', { exact: true }).waitFor();
+    assert.equal(await dialog.locator('#codex-user-code').textContent(), '');
+    await dialog.getByRole('button', { name: '关闭 Codex 登录' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(calls.find(call => call.path === '/admin/codex-auth/login').body, { mode: 'device' });
+    assert.equal(calls.some(call => call.path.startsWith('/admin/official-auth/')), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('Codex 登记仅开放 Super，原生直连文案不要求网关', async () => {
+  const { page, state, calls, errors } = await open();
+  try {
+    await page.getByRole('button', { name: /^Codex 官方/ }).click();
+    await page.getByLabel('Codex 请求模型', { exact: true }).fill('gpt-synthetic');
+    await page.getByRole('button', { name: '保存 Codex 候选' }).click();
+    await page.getByRole('status').filter({ hasText: 'Codex Super 目标已保存为候选' }).waitFor();
+    assert.equal(state.candidate.execution_targets.find(target => target.id === 'codex-personal').agent, 'codex');
+    assert.equal(await page.getByLabel('添加到 Sub').locator('option[value="codex-personal"]').count(), 0);
+    await page.getByRole('button', { name: /^沿用原生配置/ }).click();
+    await page.getByRole('heading', { name: '不改变连接，也能协作。' }).waitFor();
+    assert.equal(calls.some(call => call.path.includes('-auth')), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('执行策略和 SeatMux 启停消费后端 producer，不修改运行配置', async () => {
+  const { page, state, errors } = await open();
+  try {
+    await page.getByRole('button', { name: '查看服务计划策略' }).click();
+    await page.getByText('Sub 任务时限：120 秒；同连接优先：是', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '发现后端状态' }).click();
+    await page.getByText('SeatMux：已登记 / 适配已启用 / 检测到独立安装', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '登记停用 SeatMux 候选' }).click();
+    await page.getByRole('status').filter({ hasText: 'SeatMux 停用候选已登记' }).waitFor();
+    assert.equal(state.candidate.backend_plugins.seatmux.enabled, false);
+    assert.equal(state.running.backend_plugins, undefined);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('手机宽度无页面横向溢出，操作保持可达', async () => {
   const { page, errors } = await open({ width: 390, height: 844 });
   try {
@@ -174,7 +242,7 @@ test('手机宽度无页面横向溢出，操作保持可达', async () => {
     assert.equal(await page.getByRole('heading', { name: '已有渠道，继续使用。' }).isVisible(), true);
     assert.equal(await page.locator('.directory').evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollLeft === 0), true);
     assert.equal(await page.locator('.channel').evaluateAll(elements => elements.every(el => el.scrollWidth <= el.clientWidth)), true);
-    await page.screenshot({ path: '/tmp/praxismesh-super-official/channels-mobile.png', fullPage: true });
+    await page.screenshot({ path: join(artifacts, 'channels-mobile.png'), fullPage: true });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

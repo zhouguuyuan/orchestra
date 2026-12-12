@@ -1,0 +1,6 @@
+# 示例限制，不自动应用、不写入原生权限。显式用 --policy 选择。
+# 按自己授权的渠道调整；不改变现有生产路由或费用政策。
+allowed_channels: [claude-official, codex-official, seatmux]
+allowed_methods: [interactive_cli, headless_cli, native_agent, native_teammate, seatmux_acp]
+max_task_seconds: 600
+prefer_same_harness: true

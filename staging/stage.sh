@@ -165,6 +165,7 @@ cmd_accept() {
   run_batch unified_targets "$REPO/tests/test_execution_targets.py" "$REPO/tests/test_target_validation.py" "$REPO/tests/test_sub_executor.py"
   run_batch sub_pool "$REPO/tests/test_sub_pool.py" "$REPO/tests/test_native_messages.py" "$REPO/tests/test_external_sub.py"
   run_batch native_channels "$REPO/tests/test_official_channels.py" "$REPO/tests/test_official_auth.py" "$REPO/tests/test_super_session.py"
+  run_batch native_execution "$REPO/tests/test_codex_native.py" "$REPO/tests/test_execution_policy.py" "$REPO/tests/test_backend_plugins.py"
   run_batch tool_regressions "$REPO/tests/test_sub_permissions.py" "$REPO/tests/test_codec_tool_search.py" "$REPO/tests/test_staging_tool_regressions.py"
   run_batch server_search "$REPO/tests/test_server_search_bridge.py" "$REPO/tests/test_server_search_capability.py"
   run_batch workbuddy_removal "$REPO/tests/test_workbuddy_removal.py" "$REPO/tests/test_native_release.py"

@@ -8,7 +8,8 @@ import pytest
 from test_staging_promote import staging as staging  # noqa: F401
 
 
-@pytest.mark.parametrize("failed_test", [None, "test_sub_permissions.py", "test_codec_tool_search.py"])
+@pytest.mark.parametrize("failed_test", [None, "test_sub_permissions.py", "test_codec_tool_search.py",
+                                      "test_codex_native.py", "test_execution_policy.py", "test_backend_plugins.py"])
 def test_accept_consumes_tool_regressions_and_keeps_batches_bounded(staging, failed_test):
     script, results, live, _, env = staging
     before = live.read_bytes()
@@ -32,7 +33,8 @@ raise SystemExit(1 if {failed_test!r} in [Path(arg).name for arg in sys.argv[1:]
     test_batches = [[Path(arg).name for arg in args if arg.endswith(".py")] for args in batches]
     assert all(1 <= len(batch) <= 3 for batch in test_batches)
     consumed = {name for batch in test_batches for name in batch}
-    assert {"test_sub_permissions.py", "test_codec_tool_search.py"} <= consumed
+    assert {"test_sub_permissions.py", "test_codec_tool_search.py", "test_codex_native.py",
+            "test_execution_policy.py", "test_backend_plugins.py"} <= consumed
     receipt = next(path for path in sorted(results.glob("accept-*.txt"), reverse=True)
                    if path.name != "accept-20261031-000000.txt").read_text()
     expected = "FAIL" if failed_test else "PASS"

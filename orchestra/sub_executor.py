@@ -177,7 +177,7 @@ class NativeAgentExecutor(SubExecutor):
                  and bool(response.strip()) and not payload.get("permission_denials"))
         result = {
             "status": "success" if valid else "error", "channel": channel,
-            "native_cli": "claude", "native_exit_code": proc.returncode,
+            "native_cli": "claude", "execution_method": "headless_cli", "native_exit_code": proc.returncode,
             "exit_code": proc.returncode, "subtype": payload.get("subtype"),
             "is_error": payload.get("is_error"), "response": response if isinstance(response, str) else None,
             "session_id": payload.get("session_id"), "permission_denials": payload.get("permission_denials"),
@@ -203,7 +203,7 @@ class OfficialAgentExecutor(NativeAgentExecutor):
         from .super_session import prepare_session, session_status
 
         try:
-            session = prepare_session("claude-official", task.cwd, target.model)
+            session = prepare_session(target.channel, task.cwd, target.model)
         except ValueError as exc:
             return _failure(target, "official_unavailable", str(exc), 2)
         _status, code = session_status(session)
@@ -211,7 +211,7 @@ class OfficialAgentExecutor(NativeAgentExecutor):
             return _failure(target, "official_login_required", "未确认官方原生认证；未启动任务", 2)
         argv = session.command("--print", "--model", target.model, "--output-format", "json",
                                "--no-session-persistence")
-        return self._execute_cli(task, target, argv, session.environment, "claude-official")
+        return self._execute_cli(task, target, argv, session.environment, target.channel)
 
 
 def _group_exists(pid: int) -> bool:
@@ -261,6 +261,8 @@ def run_target(target: ExecutionTarget, external: ExternalSub | None, prompt: st
             return done(_failure(target, "invalid_target", "agy 目标与 SeatMux 账号池不一致", 2))
         executor = SeatMuxExecutor(external)
     elif target.native_session_only:
+        if "native_task" not in target.capabilities:
+            return done(_failure(target, "executor_unavailable", "该目标仅支持原生会话；Codex Sub 结果解析仍阻塞，未启动任务", 2))
         if target.provider is not None or target.account != {"mode": "configured", "ref": "claude-code"}:
             return done(_failure(target, "invalid_target", "官方原生目标不能绑定 HTTP 凭据", 2))
         executor = OfficialAgentExecutor()

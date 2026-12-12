@@ -18,6 +18,12 @@ CHANNELS = {
         "authentication": "gateway_managed",
         "description": "沿用网关 Super 池，包括已配置的 CPA/API 等渠道",
     },
+    "codex-official": {"transport": "native_cli", "authentication": "codex_chatgpt_login",
+                       "description": "官方 Codex 的 ChatGPT 登录，不转发订阅凭据"},
+    "codex-native": {"transport": "native_cli", "authentication": "native_configured",
+                    "description": "沿用 Codex 本机配置，不要求网关，不证明连接为官方"},
+    "claude-native": {"transport": "native_cli", "authentication": "native_configured",
+                     "description": "沿用 Claude Code 本机配置，不要求网关，不切换连接"},
     "claude-official": {
         "transport": "native_cli",
         "authentication": "claude_code_login",
@@ -63,13 +69,18 @@ class SuperSession:
     def command(self, *arguments: str) -> list[str]:
         # 不使用 --bare/--setting-sources：用户与项目的权限、hooks 和沙箱继续生效，
         # 托管策略的优先级仍由官方客户端执行。
-        return [self.executable, "--settings", json.dumps(self.settings), *arguments]
+        return ([self.executable, *arguments] if self.channel == "claude-native" else
+                [self.executable, "--settings", json.dumps(self.settings), *arguments])
 
 
 def prepare_session(channel: str, cwd: str, model: str | None = None,
                     gateway_url: str = DEFAULT_GATEWAY) -> SuperSession:
     if channel not in CHANNELS:
         raise ValueError("未知 Super 渠道")
+    if channel.startswith("codex-"):
+        from .codex_session import prepare_codex_session
+
+        return prepare_codex_session(channel, cwd, model)
     workspace = Path(cwd).expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError("--cwd 必须是存在的项目目录")
@@ -85,6 +96,9 @@ def prepare_session(channel: str, cwd: str, model: str | None = None,
     ):
         raise ValueError("官方渠道需要 Claude 模型 ID 或原生别名，不能使用网关 alias")
 
+    if channel == "claude-native":
+        # 不预检或改写既有连接；未指定模型时保留原生默认模型。
+        return SuperSession(channel, str(workspace), model or "", executable, {}, dict(os.environ))
     binding = dict(_ROUTE_RESET)
     settings: dict = {"apiKeyHelper": "", "customHeadersHelper": "", "env": binding}
     if channel == "claude-official":
@@ -119,7 +133,7 @@ def prepare_session(channel: str, cwd: str, model: str | None = None,
 
 def target_catalog(cfg) -> list[dict]:
     """从 canonical 目录派生可选渠道；不另存账号、模型或认证状态。"""
-    return [{**target.to_dict(), "super_selectable": target.agent == "claude_code"}
+    return [{**target.to_dict(), "super_selectable": target.agent in {"claude_code", "codex"}}
             for target in cfg.execution_targets.values()]
 
 
@@ -129,7 +143,7 @@ def prepare_target_session(cfg, target_id: str, cwd: str,
     if target is None:
         raise ValueError("未知执行目标；先使用 --list-targets 查询目录")
     if target.native_session_only:
-        session = prepare_session("claude-official", cwd, target.model)
+        session = prepare_session(target.channel, cwd, target.model)
     elif target.agent == "claude_code" and target.provider and target.alias:
         session = prepare_session("gateway", cwd, target.alias, gateway_url)
     else:
@@ -138,6 +152,22 @@ def prepare_target_session(cfg, target_id: str, cwd: str,
 
 
 def session_status(session: SuperSession) -> tuple[dict, int]:
+    if session.channel in {"claude-native", "codex-native"}:
+        return {"channel": session.channel, **CHANNELS[session.channel], "status": "configured",
+                "requested_model": session.model or None, "target_id": session.target_id,
+                "generation_verified": False, "authentication_verified": False}, 0
+    if session.channel == "codex-official":
+        import asyncio
+
+        from .codex_auth import CodexAuth
+
+        try:
+            status = asyncio.run(CodexAuth().status())
+            return {**status, "target_id": session.target_id, "requested_model": session.model}, (
+                0 if status["status"] == "authenticated" else 1)
+        except ValueError:
+            return {"channel": session.channel, "status": "error", "generation_verified": False,
+                    "error": {"code": "official_login_required", "message": "Codex 原生认证未确认"}}, 1
     result = {
         "channel": session.channel,
         **CHANNELS[session.channel],
@@ -194,12 +224,19 @@ def session_status(session: SuperSession) -> tuple[dict, int]:
 def replace_with_native(session: SuperSession, *, login: bool = False,
                         print_mode: bool = False, prompt: str | None = None,
                         resume: str | None = None) -> None:
+    if session.channel.startswith("codex-"):
+        from .codex_session import codex_arguments
+
+        arguments = codex_arguments(session, login=login, print_mode=print_mode, prompt=prompt, resume=resume)
+        os.chdir(session.cwd)
+        os.execvpe(session.executable, session.command(*arguments), session.environment)
+        return
     if login:
         if session.channel != "claude-official":
             raise ValueError("--login 仅用于 claude-official；其他渠道继续使用各自认证入口")
         arguments = ["auth", "login", "--claudeai"]
     else:
-        arguments = ["--model", session.model]
+        arguments = ["--model", session.model] if session.model else []
         if print_mode:
             arguments += ["--print", "--output-format", "json"]
         if resume:

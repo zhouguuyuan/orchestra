@@ -1,0 +1,15 @@
+# 原生 Codex-only 目录；不包含凭据，不需要 HTTP provider 或 Gateway。
+# 使用前将模型占位标识替换为你账号可用的精确模型 ID；本例不保证模型资格。
+settings:
+  env_file: null
+providers: {}
+execution_targets:
+  codex-personal:
+    agent: codex
+    gateway: codex-official
+    model: gpt-your-entitled-model
+    account: {mode: configured, ref: codex}
+    provider: null
+model_pools:
+  agentos-superior: [codex-personal]
+# Codex Sub 解析仍因原生权限阻塞，不能把仅 native_session 的目标放入 Sub 池。

@@ -39,6 +39,7 @@ TASK
 
 - `execution_targets` 定义 agent、gateway、model、account 与 provider；`model_pools.agentos-superior` / `agentos-subordinate` 定义有序成员。
 - 默认 Super 未启用原生桥时选择池首位。显式启用 `settings.native_claude_bridge: true` 后，交互主会话连接完整池，官方 CLI 的流式回复与工具往返通过同一前端呈现；明确限流且尚未交出内容/工具时才顺流到后继。详见[当前主会话模型池](docs/main-session-pool.md)。显式 `--target` 与 `--channel` 仍可确定选择；独立原生渠道不需要 HTTP 服务。
+- 安装 CliWeave 0.3+ 且使用包含多后端适配的宿主后，可显式启用默认关闭的 `settings.native_cliweave_bridge: true`，同时桥接 `claude-official` 与 `codex-official`；旧开关仍只接 Claude。该适配不接管 agy 的 SeatMux 自动账号池，不修改费用策略。配置与隔离验证见 [CliWeave 多后端适配](docs/cliweave-bridge.md)。
 - Claude 官方入口默认请求 `claude-opus-5-5`；模型 ID 是请求，不等于服务器已返回的模型证明。
 - CLI-only 官方目标不投影成 HTTP alias。HTTP 请求只能使用原有 API/CPA 目标；不能通过重排 HTTP alias 冒称消费了 Pro。
 - 原生权限、hooks、沙箱与嵌套保护保留。登录成功、计划成功和状态 HTTP 200 均不等于真实任务成功。

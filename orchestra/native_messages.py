@@ -542,13 +542,13 @@ class NativeMessages:
             order = self.gateway.cfg.model_pools[body["model"]]
             for target_id in order:
                 target = self.gateway.cfg.execution_targets[target_id]
-                from .claude_bridge import ClaudeBridgeSession, bridges
+                from .claude_bridge import bridges, session_for
 
                 if bridges(self.gateway.cfg, target):
                     if self.cooldowns.get(target_id, 0) > time.time():
                         continue
                     try:
-                        session = ClaudeBridgeSession(target)
+                        session = session_for(target)
                     except ValueError as exc:
                         raise GatewayError(503, "native_plugin_unavailable", str(exc)) from exc
                     self.sessions[key] = session
@@ -770,17 +770,17 @@ class NativeMessages:
                         yield Event("stop", stop=event.get("stop_reason") or "end_turn")
                         return
                     elif kind == "error":
-                        if session.target.channel == "claude-official":
+                        if session.target.channel in {"claude-official", "codex-official"}:
                             raise self.bridge_failure(session.target.id, event, request_id)
                         error = event.get("error") or {}
                         raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "SeatMux执行失败"))
-                raise GatewayError(504, "native_timeout", "SeatMux响应超时；不会跨目标重放")
+                raise GatewayError(504, "native_timeout", "原生后端响应超时；不会跨目标重放")
             finally:
                 if not parked:
                     session.lock.release()
                     await self.remove(key, session)
 
-        kwargs = {"provider_id": "claude-official" if session.target.channel == "claude-official" else "seatmux",
+        kwargs = {"provider_id": session.target.channel if session.target.channel in {"claude-official", "codex-official"} else "seatmux",
                   "model": getattr(session, "served_model", None) or session.target.model,
                   "decision_reason": "canonical-native:" + session.target.id, "account": session.account}
         if body.get("stream"):

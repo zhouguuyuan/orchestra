@@ -30,7 +30,7 @@ from .model_management import (
     ModelConfigError,
     running_snapshot,
 )
-from .providers import PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI
+from .providers import PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI, PROTOCOL_RESPONSES
 
 
 class _ClosingStreamingResponse(StreamingResponse):
@@ -56,7 +56,7 @@ def ascii_header(value: str | None) -> str:
 
 def error_body(protocol: str, status: int, code: str, message: str) -> dict:
     """按各家的错误形状返回 —— 客户端库要能正常解析。"""
-    if protocol == PROTOCOL_OPENAI:
+    if protocol in {PROTOCOL_OPENAI, PROTOCOL_RESPONSES}:
         return {
             "error": {
                 "message": message,
@@ -568,6 +568,10 @@ def create_app(
                 status_code=400,
             )
         return {"input_tokens": input_tokens}
+
+    @app.post("/v1/responses")
+    async def responses(request: Request):
+        return await _dispatch(request, PROTOCOL_RESPONSES)
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):

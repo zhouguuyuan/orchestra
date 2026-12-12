@@ -20,6 +20,8 @@ CHANNELS = {
     },
     "codex-official": {"transport": "native_cli", "authentication": "codex_chatgpt_login",
                        "description": "官方 Codex 的 ChatGPT 登录，不转发订阅凭据"},
+    "codex-gateway": {"transport": "http_gateway", "authentication": "gateway_managed",
+                      "description": "Codex 经本机 Responses 网关使用已配置的 API 渠道，不转发订阅令牌"},
     "codex-native": {"transport": "native_cli", "authentication": "native_configured",
                     "description": "沿用 Codex 本机配置，不要求网关，不证明连接为官方"},
     "claude-native": {"transport": "native_cli", "authentication": "native_configured",
@@ -80,7 +82,7 @@ def prepare_session(channel: str, cwd: str, model: str | None = None,
     if channel.startswith("codex-"):
         from .codex_session import prepare_codex_session
 
-        return prepare_codex_session(channel, cwd, model)
+        return prepare_codex_session(channel, cwd, model, gateway_url)
     workspace = Path(cwd).expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError("--cwd 必须是存在的项目目录")
@@ -144,6 +146,8 @@ def prepare_target_session(cfg, target_id: str, cwd: str,
         raise ValueError("未知执行目标；先使用 --list-targets 查询目录")
     if target.native_session_only:
         session = prepare_session(target.channel, cwd, target.model)
+    elif target.agent == "codex" and target.provider and target.alias:
+        session = prepare_session("codex-gateway", cwd, target.alias, gateway_url)
     elif target.agent == "claude_code" and target.provider and target.alias:
         session = prepare_session("gateway", cwd, target.alias, gateway_url)
     else:
@@ -152,7 +156,7 @@ def prepare_target_session(cfg, target_id: str, cwd: str,
 
 
 def session_status(session: SuperSession) -> tuple[dict, int]:
-    if session.channel in {"claude-native", "codex-native"}:
+    if session.channel in {"claude-native", "codex-native", "codex-gateway"}:
         return {"channel": session.channel, **CHANNELS[session.channel], "status": "configured",
                 "requested_model": session.model or None, "target_id": session.target_id,
                 "generation_verified": False, "authentication_verified": False}, 0

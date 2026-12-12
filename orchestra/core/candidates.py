@@ -49,7 +49,8 @@ def outbound_for(spec: ProviderSpec, inbound: str) -> Outbound | None:
     if native == inbound:
         return Outbound(inbound, False)
 
-    if spec.translate:
+    # Responses 的函数调用、加密推理与状态语义不能静默降级为 Chat/Messages。
+    if spec.translate and "responses" not in {native, inbound}:
         return Outbound(native, True)
     return None
 
@@ -60,6 +61,8 @@ def reason_for(spec: ProviderSpec, inbound: str) -> str:
         native = protocol_of(spec.adapter)
     except ValueError as exc:
         return str(exc)
+    if "responses" in {native, inbound}:
+        return "Responses 不支持隐式跨协议转换；请声明所需协议的原生 protocols 入口或选择匹配的 adapter"
     return (
         f"协议不匹配（请求 {inbound} / 适配器 {spec.adapter}）；"
         f"如要跨协议转换，在 provider 上设 translate: true"

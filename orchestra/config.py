@@ -450,7 +450,7 @@ def _parse_protocols(pid: str, raw: object) -> dict[str, str]:
         return {}
     if not isinstance(raw, dict):
         raise ConfigError(f"provider {pid}: protocols 必须是 mapping")
-    known = {"anthropic", "openai"}
+    known = {"anthropic", "openai", "responses"}
     out: dict[str, str] = {}
     for name, url in raw.items():
         if name not in known:

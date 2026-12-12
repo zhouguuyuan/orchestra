@@ -254,6 +254,8 @@ def run_target(target: ExecutionTarget, external: ExternalSub | None, prompt: st
     invalid = validate_task(prompt, cwd, timeout, external)
     if invalid is not None:
         return done(_failure(target, *invalid, 2))
+    if target.agent == "codex":
+        return done(_failure(target, "executor_unavailable", "Codex Sub 结果解析仍阻塞；未启动任务或改用 Claude", 2))
     if target.agent == "agy":
         from .external_sub import MODEL
         if (target.gateway != "seatmux" or target.provider is not None or target.model != MODEL

@@ -306,6 +306,7 @@ def _extract_execution_targets(raw: dict) -> list[dict] | None:
             provider=provider,
             capabilities=((("native_session", "native_task") if agent == "claude_code" else ("native_session",))
                           if gateway in NATIVE_CHANNELS else
+                          ("responses", "native_session") if agent == "codex" else
                           ("messages",) if agent == "claude_code" else ("native_task",)),
             alias=target_alias(target_id) if provider is not None else None,
         )

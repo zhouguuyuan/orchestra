@@ -11,7 +11,7 @@ orchestra super --channel codex-native --cwd /path/to/project
 
 这两个入口只交接本机原生客户端，保留其当前连接、认证、权限和项目配置。不指定模型时保留原生默认。原生配置可能连接官方或第三方渠道，`--status` 只报告配置，不假称验证了官方认证或实际模型。
 
-原有默认仍是 `gateway`，CPA/API 与已有路由不变。Codex 原生协议使用 Responses；当前 Gateway 没有 Responses 入口，不能将 Codex 官方订阅目标伪装成 HTTP provider。`codex-native` 可以沿用用户自行配置的原生连接，但不证明那个连接由 Orchestra 代理。
+原有默认仍是 `gateway`，CPA/API 与已有路由不变。Codex 原生协议使用 Responses；新增的 `codex-gateway` 用本机 `/v1/responses` 连接已配置的 API 上游，不能将 Codex 官方订阅目标伪装成 HTTP provider。`codex-native` 可以沿用用户自行配置的原生连接，但不证明那个连接由 Orchestra 代理。
 
 ## 官方 Claude Code 与 Codex
 
@@ -49,6 +49,25 @@ orchestra sub --config /path/to/providers.yaml --harness claude-code \
 本轮 Codex Sub 的结果解析子任务被原生 `write_file` 权限拒绝，用户明确选择保留阻塞、不扩大权限、不重放。因此 Codex 目标目前只有 `native_session`，不允许加入 Sub 池；直接调用任务执行也明确返回 `executor_unavailable`，不启动或换模型重试。原生 Super 的 `--print` 可原样交接 Codex JSONL，但不把它宣传成已验收的 Orchestra Sub 收据。
 
 派工偏好只调整本次选择顺序，不重写 canonical 配置；HTTP 后继准入继续对照运行网关的真实池身份。权限拒绝、任务已开始或启动状态未知时不跨渠道/账号/模型重放。缺失实际模型和账号保持 unknown/null。
+
+## Codex 经 API 网关：Responses 原生直通
+
+```bash
+orchestra serve --config config/providers.responses.example.yaml
+# 另一个项目终端；先按实际账号配置上游 API 环境变量、模型和费用策略。
+orchestra super --channel codex-gateway --cwd /path/to/project
+orchestra super --config config/providers.responses.example.yaml --target codex-api --cwd /path/to/project
+```
+
+- `adapter: responses` 声明原生 Responses 上游；已有多协议 provider 可追加 `protocols.responses: https://YOUR_HOST`，共用原有账号、额度和路由。base URL 与现有适配器一样不带 `/v1`，由适配器追加 `/v1/responses`。
+- `codex-gateway` 只绑定本机无内嵌凭据的 HTTP(S) 地址。它为当前 Codex 进程选择独立的 Responses provider，不改全局配置、原生规则或权限。上游 API key 由网关持有；该 provider 不要求 OpenAI 原生登录，不消费 ChatGPT 订阅认证。
+- 请求必须显式 `store:false` 并包含完整 `input` 历史。不支持 `previous_response_id`、`conversation`、后台任务、响应检索、WebSocket 或 compact 端点；不会偷偷将持久化请求改写成无状态请求。需要这些原生能力时使用 `codex-native` 直接连接支持的服务。
+- 请求中的函数调用、函数结果、加密推理、图像和供应商扩展保持原形；响应 SSE 字节原样转发，不把 Responses 隐式降级为 Chat Completions/Messages，即使配置了 `translate:true`。只有显式声明原生 Responses 入口的上游可以接收。
+- SSE 必须出现形状匹配的 `response.completed` 或 `response.incomplete` 终态；`incomplete` 原样交给客户端，不冒充任务完成。失败事件、损坏 JSON、缺失终态或终态后内容都保留失败。HTTP 200 内的失败响应不记作成功，不自动重放到其他目标。流已发送后不切换 provider。
+- 用量沿用既有账本；缓存输入从总输入扣除后单独计数。缺失/非法用量保持 unknown，不补零。请求开始后的错误也结算已经观察到的用量。API 配置的付费门禁仍然有效，不因为选择了 Codex 而开启付费 fallback。
+- 控制台“现有网关”可从已有 API 模型登记 Codex Super 候选。运行端与候选端都输出 `responses/native_session` 能力，仍不开放 Codex Sub；保存不等于发布或认证。
+
+Codex 0.162.1 已在临时 HOME/CODEX_HOME、不可用网络代理、无 API key 下接受该 provider 覆盖；`account/read` 返回 account=null、requiresOpenaiAuth=false。没有发送模型请求，不代表真实上游资格、全部 Codex 功能或真实任务已验收。
 
 ## 执行限制：先验证，再派工
 

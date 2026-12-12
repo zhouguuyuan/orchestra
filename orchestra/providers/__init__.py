@@ -3,13 +3,20 @@ from __future__ import annotations
 
 from ..types import ProviderSpec
 from .anthropic import AnthropicAdapter
-from .base import PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI, ProviderAdapter
+from .base import (
+    PROTOCOL_ANTHROPIC,
+    PROTOCOL_OPENAI,
+    PROTOCOL_RESPONSES,
+    ProviderAdapter,
+)
 from .openai_compat import OpenAICompatAdapter
+from .responses import ResponsesAdapter
 
 REGISTRY: dict[str, type[ProviderAdapter]] = {
     "anthropic": AnthropicAdapter,
     "openai": OpenAICompatAdapter,
     "openai_compatible": OpenAICompatAdapter,
+    "responses": ResponsesAdapter,
 }
 
 
@@ -33,12 +40,14 @@ def build(spec: ProviderSpec, api_key: str | None) -> ProviderAdapter:
 
 
 __all__ = [
-    "REGISTRY",
-    "build",
-    "protocol_of",
-    "ProviderAdapter",
-    "AnthropicAdapter",
-    "OpenAICompatAdapter",
     "PROTOCOL_ANTHROPIC",
     "PROTOCOL_OPENAI",
+    "PROTOCOL_RESPONSES",
+    "REGISTRY",
+    "AnthropicAdapter",
+    "OpenAICompatAdapter",
+    "ProviderAdapter",
+    "ResponsesAdapter",
+    "build",
+    "protocol_of",
 ]

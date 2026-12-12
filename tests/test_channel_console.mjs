@@ -36,8 +36,9 @@ async function open(viewport = { width: 1440, height: 1100 }, options = {}) {
     if (path === '/admin/model-config' && method === 'GET') data = state;
     else if (path === '/admin/model-config/execution-targets') {
       const body = request.postDataJSON();
-      assert.equal(body.revision, state.revision); assert.equal(body.target.provider, null);
-      state.candidate.execution_targets.push({ id: body.id, ...body.target, channel: body.target.gateway, capabilities: body.target.agent === 'codex' ? ['native_session'] : ['native_session', 'native_task'] });
+      assert.equal(body.revision, state.revision);
+      if (body.target.provider !== null) assert.equal(body.target.account.ref, body.target.provider);
+      state.candidate.execution_targets.push({ id: body.id, ...body.target, channel: body.target.agent === 'codex' && body.target.provider ? 'codex-gateway' : body.target.gateway, capabilities: body.target.agent === 'codex' ? (body.target.provider ? ['responses', 'native_session'] : ['native_session']) : ['native_session', 'native_task'] });
       state.revision = 'b'.repeat(64); data = { ...state, saved: true };
     } else if (path === '/admin/model-config/pools') {
       const body = request.postDataJSON();
@@ -230,6 +231,23 @@ test('执行策略和 SeatMux 启停消费后端 producer，不修改运行配�
     await page.getByRole('status').filter({ hasText: 'SeatMux 停用候选已登记' }).waitFor();
     assert.equal(state.candidate.backend_plugins.seatmux.enabled, false);
     assert.equal(state.running.backend_plugins, undefined);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('Codex 网关候选复用上游模型和账号引用，不触发官方登录', async () => {
+  const { page, state, calls, errors } = await open();
+  try {
+    await page.getByRole('button', { name: /^现有网关/ }).click();
+    await page.getByLabel('已配置的 API 模型', { exact: true }).selectOption(JSON.stringify(['cpa', 'gpt-test']));
+    await page.getByRole('button', { name: '保存 Codex 网关候选' }).click();
+    await page.getByRole('status').filter({ hasText: 'Codex 网关 Super 候选已保存' }).waitFor();
+    const saved = calls.find(call => call.path === '/admin/model-config/execution-targets').body;
+    assert.deepEqual(saved.target, { agent: 'codex', gateway: 'cpa', model: 'gpt-test', account: { mode: 'configured', ref: 'cpa' }, provider: 'cpa' });
+    assert.equal(state.candidate.execution_targets.find(target => target.id === 'codex-api').channel, 'codex-gateway');
+    assert.equal(await page.getByLabel('添加到 Sub').locator('option[value="codex-api"]').count(), 0);
+    assert.equal(calls.some(call => call.path.includes('-auth')), false);
+    assert.deepEqual(state.running.model_pools['agentos-superior'], ['cpa-luna']);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

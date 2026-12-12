@@ -1,6 +1,6 @@
 [project]
 name = "orchestra-harness"
-version = "0.1.1"
+version = "0.1.2"
 description = "Execution policies, delegation and resource routing for native Agent Harnesses"
 readme = "README.md"
 license = "MIT"

@@ -57,6 +57,8 @@ class ExecutionTarget:
 
     @property
     def channel(self) -> str:
+        if self.agent == "codex" and self.provider is not None:
+            return "codex-gateway"
         return self.gateway if self.native_session_only else ("gateway" if self.provider else "seatmux")
 
     def to_dict(self) -> dict[str, Any]:
@@ -142,8 +144,6 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
                 raise TargetError(f"execution_targets.{target_id}: 官方渠道须使用 Claude 模型或原生别名")
             capabilities = ("native_session", "native_task") if agent == "claude_code" else ("native_session",)
             alias = None
-        elif agent == "codex":
-            raise TargetError("Codex HTTP Responses 尚未接入本网关；请使用 codex-official 或 codex-native")
         elif agent == "agy":
             if gateway != "seatmux" or (account_mode, account_ref) != ("auto", "antigravity"):
                 raise TargetError(
@@ -175,12 +175,15 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
                 )
             spec_provider = providers[provider]
             from .core.candidates import outbound_for
-            from .providers import PROTOCOL_ANTHROPIC
+            from .providers import PROTOCOL_ANTHROPIC, PROTOCOL_RESPONSES
 
-            if outbound_for(spec_provider, PROTOCOL_ANTHROPIC) is None:
+            protocol = PROTOCOL_RESPONSES if agent == "codex" else PROTOCOL_ANTHROPIC
+            if outbound_for(spec_provider, protocol) is None:
                 raise TargetError(
-                    f"execution_targets.{target_id}: provider 不支持 Anthropic Messages"
+                    f"execution_targets.{target_id}: provider 不支持 {protocol} 原生协议"
                 )
+            if agent == "codex":
+                capabilities = ("responses", "native_session")
             if model not in spec_provider.models:
                 raise TargetError(
                     f"execution_targets.{target_id}: provider {provider} 未声明模型 {model}"
@@ -220,7 +223,7 @@ def parse_model_pools(
         if any(not isinstance(item, str) or item not in targets for item in ids):
             raise TargetError(f"model_pools.{name} 只能引用 execution_targets 中的 id")
         if name == "agentos-subordinate" and any("native_task" not in targets[item].capabilities
-                                                  and targets[item].native_session_only for item in ids):
+                                                  and "messages" not in targets[item].capabilities for item in ids):
             raise TargetError("Sub 池不能包含尚无 native_task 执行器的目标；Codex Sub 尚未验收")
         if len(set(ids)) != len(ids):
             raise TargetError(f"model_pools.{name} 不能包含重复目标")

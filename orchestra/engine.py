@@ -42,7 +42,8 @@ from .core.protocols import codec_for
 from .core.stream import SSESplitter, StreamTranslator
 from .events import EventBus, build_notifiers
 from .lifecycle import Lifecycle
-from .providers import PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI, REGISTRY, build as build_adapter
+from .providers import PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI, PROTOCOL_RESPONSES, REGISTRY, build as build_adapter
+from .providers.responses import ResponsesStreamState, validate_request as validate_responses_request
 from .quota.collectors import (
     EMPTY_TEXT,
     FATAL_CLIENT,
@@ -694,7 +695,7 @@ class Gateway:
             for t in tools:
                 if isinstance(t, dict):
                     t_type = t.get("type")
-                    if isinstance(t_type, str) and t_type.startswith("web_search_"):
+                    if isinstance(t_type, str) and (t_type == "web_search" or t_type.startswith("web_search_")):
                         caps.add("web_search")
         if protocol == PROTOCOL_OPENAI and isinstance(body.get("response_format"), dict):
             if body["response_format"].get("type") in ("json_schema", "json_object"):
@@ -704,6 +705,20 @@ class Gateway:
                 caps.add("reasoning")
 
         chars = len(_text_of(body.get("system")))
+        if protocol == PROTOCOL_RESPONSES:
+            # 完整 input 包括函数结果、图像与推理块；不按 Chat messages 误计为零。
+            chars += len(json.dumps(body.get("input"), ensure_ascii=False))
+            chars += len(_text_of(body.get("instructions")))
+            if body.get("reasoning"):
+                caps.add("reasoning")
+            items = body.get("input")
+            if isinstance(items, list) and (_has_image(items) or any(
+                isinstance(item, dict) and _has_image(item.get("content")) for item in items
+            )):
+                caps.add("vision")
+            fmt = (body.get("text") or {}).get("format")
+            if isinstance(fmt, dict) and fmt.get("type") in {"json_schema", "json_object"}:
+                caps.add("structured_output")
         for m in body.get("messages") or []:
             if isinstance(m, dict):
                 chars += len(_text_of(m.get("content")))
@@ -714,6 +729,8 @@ class Gateway:
 
         est_in = chars / CHARS_PER_TOKEN
         output_budget = body.get("max_completion_tokens") if protocol == PROTOCOL_OPENAI else None
+        if protocol == PROTOCOL_RESPONSES:
+            output_budget = body.get("max_output_tokens")
         if output_budget is None:
             output_budget = body.get("max_tokens")
         est_out = float(output_budget or 1024)
@@ -741,6 +758,11 @@ class Gateway:
         alias = body.get("model") or ""
         if not alias:
             raise GatewayError(400, "invalid_request", "缺少 model 字段")
+        if protocol == PROTOCOL_RESPONSES:
+            try:
+                validate_responses_request(body)
+            except (TypeError, ValueError) as exc:
+                raise GatewayError(400, "invalid_request", str(exc)) from exc
         if isinstance(alias, str) and alias in self.cfg.model_pools and all(
             self.cfg.execution_targets[item].native_session_only
             for item in self.cfg.model_pools[alias]
@@ -1528,6 +1550,17 @@ class Gateway:
                     payload if isinstance(payload, dict) else {"raw": resp.text}
                 )
 
+            if outbound_proto == PROTOCOL_RESPONSES and (
+                not isinstance(payload, dict) or payload.get("object") != "response"
+                or payload.get("status") not in {"completed", "incomplete"}
+                or payload.get("error") is not None
+            ):
+                # 200 内的失败/未知生成状态不能变成成功，也不能触发跨目标重放。
+                amount = self.quota.settle(rid, spec, reply_usage, req.estimated_usage)
+                self._log(req, spec, decision.model, 502, SERVER_ERROR,
+                          latency, reply_usage, amount, decision.reason)
+                raise _Fatal(502, "upstream_response_failed", "上游 Responses 未返回有效终态；不会重放请求")
+
             if thinking_only:
                 # 有效推理输出仍消耗上游额度；重试不能把上一发的真实用量退掉。
                 amount = self.quota.settle(rid, spec, reply_usage, req.estimated_usage)
@@ -1650,6 +1683,7 @@ class Gateway:
         # 直通只观察事件，输出仍是原始字节；翻译复用同一个收集器。
         observer = translator.collector if translator is not None else Collector(capture_parts=False)
         splitter = SSESplitter()
+        responses_state = ResponsesStreamState() if adapter.protocol == PROTOCOL_RESPONSES else None
         saw_events = False
 
         def consume(chunk: bytes) -> list[bytes]:
@@ -1662,7 +1696,7 @@ class Gateway:
                 saw_events = True
                 if usage_collector is not None:
                     usage_collector.add(data)
-                event = _stream_error_event(data)
+                event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
                 if event is not None:
                     observer.add(event)
             return [chunk]
@@ -1693,6 +1727,8 @@ class Gateway:
                     prime.extend(consume(chunk))
                     if observer.error is not None:
                         status, eclass = _stream_error_status(observer.error)
+                        if responses_state is not None:
+                            raise _Fatal(status, observer.error.code, observer.error.text)
                         raise _Retryable(
                             "stream_error", eclass, observer.error.wait,
                             observer.error.text or observer.error.code, status=status,
@@ -1700,14 +1736,19 @@ class Gateway:
                     if not saw_events and primed_bytes >= MAX_STREAM_CAPTURE:
                         raise ValueError("上游没有可解析的 SSE 事件")
                 except Exception as exc:
-                    self.quota.release(rid)
+                    failed_usage = usage_collector.usage if responses_state is not None and usage_collector is not None else None
+                    if responses_state is not None:
+                        failed_amount = self.quota.settle(rid, spec, failed_usage, req.estimated_usage)
+                    else:
+                        self.quota.release(rid)
+                        failed_amount = 0.0
                     with contextlib.suppress(Exception):
                         await ctx.__aexit__(None, None, None)
-                    failure = exc if isinstance(exc, _Retryable) else _Retryable(
+                    failure = exc if isinstance(exc, (_Retryable, _Fatal)) else _Retryable(
                         "bad_upstream_stream", SERVER_ERROR, None, str(exc), status=502
                     )
                     self._log(req, spec, model, failure.status, failure.error_class,
-                              time.time() - t0, None, 0.0, reason)
+                              time.time() - t0, failed_usage, failed_amount, reason)
                     if failure is exc:
                         raise
                     raise failure from exc
@@ -1741,9 +1782,11 @@ class Gateway:
                     for data in splitter.flush():
                         if usage_collector is not None:
                             usage_collector.add(data)
-                        event = _stream_error_event(data)
+                        event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
                         if event is not None:
                             observer.add(event)
+                    if responses_state is not None and not responses_state.terminal and observer.error is None:
+                        raise RuntimeError("Responses SSE 缺少终态；不重放请求")
                 if observer.error is not None:
                     status, eclass = _stream_error_status(observer.error)
                     raise RuntimeError(f"上游流内错误：{observer.error.text}")

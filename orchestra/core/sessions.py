@@ -43,6 +43,15 @@ def derive(
         if value:
             return value
 
+    if protocol == "responses":
+        items = body.get("input")
+        if isinstance(items, str):
+            first_user = items
+        else:
+            first_user = next((item for item in (items or [])
+                               if isinstance(item, dict) and item.get("role") == "user"), None)
+        return _digest([body.get("instructions"), body.get("tools"), first_user])
+
     if protocol == "anthropic":
         meta = body.get("metadata") or {}
         user = meta.get("user_id")

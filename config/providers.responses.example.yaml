@@ -1,0 +1,26 @@
+# Codex / API Responses 网关；仅示例，不包含凭据，不代表账号具有模型资格。
+# 将 URL、环境变量名和模型占位值替换为你实际授权的服务。
+# billing 按真实计费性质填写；示例 payg 不绕过现有付费准入，未获允许时应拒绝。
+settings:
+  env_file: null
+providers:
+  responses-api:
+    adapter: responses
+    base_url: https://YOUR_RESPONSES_HOST
+    api_key_env: YOUR_RESPONSES_API_KEY
+    cache_domain: responses-api
+    billing: payg
+    models:
+      your-entitled-model:
+        context: 200000
+        capabilities: [tool_calling, reasoning, vision]
+execution_targets:
+  codex-api:
+    agent: codex
+    gateway: responses-api
+    model: your-entitled-model
+    account: {mode: configured, ref: responses-api}
+    provider: responses-api
+model_pools:
+  agentos-superior: [codex-api]
+# Codex Sub 结果解析保留权限阻塞，不能放入 agentos-subordinate。

@@ -7,6 +7,7 @@ import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -24,8 +25,9 @@ class CodexSession:
         return [self.executable, *options, *arguments]
 
 
-def prepare_codex_session(channel: str, cwd: str, model: str | None = None) -> CodexSession:
-    if channel not in {"codex-official", "codex-native"}:
+def prepare_codex_session(channel: str, cwd: str, model: str | None = None,
+                          gateway_url: str = "http://127.0.0.1:8000") -> CodexSession:
+    if channel not in {"codex-official", "codex-native", "codex-gateway"}:
         raise ValueError("未知 Codex 渠道")
     workspace = Path(cwd).expanduser().resolve()
     if not workspace.is_dir():
@@ -37,6 +39,23 @@ def prepare_codex_session(channel: str, cwd: str, model: str | None = None) -> C
         raise ValueError("Codex 模型须为安全标识，不接受空白或命令参数")
     environment = dict(os.environ)
     overrides = ()
+    if channel == "codex-gateway":
+        parsed = urlsplit(gateway_url)
+        if (parsed.scheme not in {"http", "https"}
+                or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in {"", "/"}):
+            raise ValueError("Codex 网关地址须为无凭据、无路径的本机 HTTP(S) 地址")
+        # 整张子表替换，避免继承同名 provider 的认证头；不加载或转发原生 token。
+        provider = ('{name="Orchestra",base_url=' + json.dumps(gateway_url.rstrip("/") + "/v1")
+                    + ',wire_api="responses",requires_openai_auth=false,supports_websockets=false}')
+        overrides = ('model_provider="orchestra"', "model_providers.orchestra=" + provider)
+        for key in ("NO_PROXY", "no_proxy"):
+            environment[key] = ",".join(dict.fromkeys(
+                ["127.0.0.1", "localhost", "::1"]
+                + [value.strip() for value in environment.get(key, "").split(",") if value.strip()]
+            ))
+        model = model or "agentos-superior"
     if channel == "codex-official":
         # 顶层覆盖保留原生权限与 managed requirements；不使用 ignore-user-config/rules。
         # Codex 原生 ChatGPT 登录由客户端自己读取/刷新，绝不转换为通用 API。

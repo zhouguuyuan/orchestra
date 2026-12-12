@@ -15,6 +15,7 @@ from ..types import ProviderSpec, Usage
 
 PROTOCOL_ANTHROPIC = "anthropic"
 PROTOCOL_OPENAI = "openai"
+PROTOCOL_RESPONSES = "responses"
 
 # 进来时必须被替掉的鉴权头 —— 否则 Agent 的本地假 key 会漏到上游
 STRIP_HEADERS = frozenset(

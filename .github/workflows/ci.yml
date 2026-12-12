@@ -19,6 +19,8 @@ jobs:
         run: python -m pytest tests/test_config.py tests/test_service_commands.py tests/test_cli_probe.py -q
       - name: Check native channel contracts without accounts
         run: python -m pytest tests/test_official_auth.py tests/test_official_channels.py tests/test_super_session.py -q
+      - name: Check Codex protocol, managed policies and optional SeatMux backend
+        run: python -m pytest tests/test_codex_native.py tests/test_execution_policy.py tests/test_backend_plugins.py -q
       - name: Check deployment evidence and owned restart boundaries
         run: python -m pytest tests/test_staging_code_binding.py tests/test_staging_promote.py tests/test_staging_tool_regressions.py -q
       - run: python -m build

@@ -88,9 +88,14 @@ class GatewayConfig:
     @classmethod
     def load(cls, path: str | Path) -> "GatewayConfig":
         p = Path(path)
-        raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+        if raw is None:
+            raw = {}
         if not isinstance(raw, dict):
             raise ConfigError(f"{p}: 顶层必须是 mapping")
+        for section in ("settings", "providers", "model_aliases"):
+            if raw.get(section) is not None and not isinstance(raw[section], dict):
+                raise ConfigError(f"{section} 必须是 mapping")
 
         settings = raw.get("settings") or {}
         if "native_claude_bridge" in settings and type(settings["native_claude_bridge"]) is not bool:
@@ -333,6 +338,15 @@ def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> Pr
     thinking_echo = raw.get("thinking_echo_required", False)
     if not isinstance(thinking_echo, bool):
         raise ConfigError(f"provider {pid}: thinking_echo_required 必须是布尔值")
+    last_resort = raw.get("last_resort", False)
+    if type(last_resort) is not bool:
+        raise ConfigError(f"provider {pid}: last_resort 必须是布尔值；字符串不能授权付费兜底")
+    billing = raw.get("billing", "plan")
+    if not isinstance(billing, str) or billing not in {"plan", "payg", "free"}:
+        raise ConfigError(f"provider {pid}: billing 必须是 plan、payg 或 free")
+    timeout = raw.get("timeout_s", 600.0)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not isfinite(timeout) or timeout <= 0:
+        raise ConfigError(f"provider {pid}: timeout_s 必须是有限正数")
 
     try:
         windows = tuple(
@@ -394,11 +408,11 @@ def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> Pr
         api_key_env=str(raw["api_key_env"]),
         cache_domain=str(raw["cache_domain"]),
         quota_key=str(raw.get("quota_key") or ""),
-        billing=str(raw.get("billing") or "plan"),
+        billing=billing,
         tier=int(raw.get("tier", 99)),
-        last_resort=bool(raw.get("last_resort", False)),
+        last_resort=last_resort,
         priority=int(raw.get("priority") or 0),
-        timeout_s=float(raw.get("timeout_s") or 600.0),
+        timeout_s=float(timeout),
         models=models,
         windows=windows,
         meter=meter,

@@ -23,7 +23,7 @@ settings:
 2. 选中官方目标后，网关在私有临时目录启动官方 CLI。认证、刷新与模型请求留在 CLI；不读取或复制原生凭据，不改 HOME、登录、托管策略或嵌套保护。
 3. CLI 的 partial `stream-json` 文本事件转换为同一 HTTP 连接上的 SSE，前端增量显示，不等待完成后粘贴 `result`。
 4. CLI 仅拥有显式声明的 MCP 中继工具，没有内置业务工具。每个调用通过私有 Unix socket 交回网关，再以原始名称及新 `tool_use_id` 返回当前 CC。工具输入按调用方 JSON Schema 校验。
-5. 当前 CC 执行自己的权限流程和工具，把 `tool_result` 发回。网关按会话及待处理 ID 唯一匹配，唤醒原来的 MCP 调用；不重新提交业务任务。
+5. 当前 CC 执行自己的权限流程和工具，把 `tool_result` 发回。网关按会话及完整待处理 ID 集合唯一匹配，唤醒原来的 MCP 调用；不重新提交业务任务。续接身份优先使用显式会话头或 `metadata.user_id`，缺失时使用首条用户消息，不把会变化的 system、缓存标记或工具目录放入执行匹配键。HTTP 后继可以更新工具目录；活动原生会话的工具定义仍须单独保持一致，真正变化返回 `tool_catalog_changed`，不冒充会话丢失。
 6. 原生 CLI 的有效成功终态与退出码共同决定完成；HTTP 200、进程启动或文本本身不算成功。取消、断连、超时和服务关闭回收本次自有进程组、待处理调用和临时目录。
 
 只允许中继工具不等于批准业务工具：内部 MCP 回调不执行文件、Shell 或网络业务操作；真正授权仍在当前 CC。原生拒绝不能通过换目标绕过。
@@ -42,10 +42,20 @@ settings:
 - 原生工具轮被暂停时，不能重启网关来保住那个子进程；升级应在当前请求结束后进行。未经服务端终态证明的切换保持未验证。
 - 客户端按原池别名显示模型，不能把别名当 served-model 证明。响应 `x-gateway-provider`、`x-gateway-model` 与服务日志的 `native_bridge_selected` 用于核对实际路径；实际模型只取原生事件，未返回则未知。
 
+## 故障定位与升级
+
+- 官方 CLI 的结构化错误保留类别：额度/限速为 `429 rate_limit`，认证为 `401 authentication_failed`，权限为 `403 permission_denied`，账单为 `402 billing_error`，过载为 `529 overloaded`；未知协议或内部错误才按 `502` 处理。日志 `native_bridge_failed` 带 request ID、target 和 code，不记录账号正文或凭据。分类不扩大顺流条件，已输出内容或工具后仍不自动重放。
+- HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。
+- 无效或非有限原生用量读数按未知处理，不把它变成实测零，也不让计数转换异常打断有效回复。
+- `invalid_tool_result` 仍可能代表结果集合不完整、外来 ID、会话已过期或原生进程因升级丢失。这些情况不以重启原任务来“恢复”。升级前须确认没有正在等待前端结果的原生子进程；代码回退使用保留的上一版安装包，仅重启本实例，不改账号、权限或模型池。
+
 ## 针对性验证
 
 ```bash
 python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py
+python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
+python -m pytest -o addopts= -q tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py
+python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py
 ```
 
 合成测试覆盖流式文字、同一前端工具往返、完整历史传给 HTTP 后继、首位明确限流、冷却、权限/认证/半途失败不重放，以及断连清理。合成 CLI 不证明真实订阅或所有前端功能；真实验收还须使用已登录的原生 CLI，通过实际 HTTP/SSE 入口完成工具往返，并分别标注真实模型与受控故障注入证据。

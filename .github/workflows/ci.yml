@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: lscpu && free -h && uptime && df -h .
-      - run: python -m pip install '.[dev]'
+      - run: python -m pip install '.[dev,native]'
       - name: Check independent configuration and service commands
         run: python -m pytest tests/test_config.py tests/test_service_commands.py tests/test_cli_probe.py -q
       - name: Check native channel contracts without accounts
@@ -29,6 +29,14 @@ jobs:
         run: python -m pytest tests/test_resource_admission.py -q
       - name: Check native Responses routing and Codex gateway sessions
         run: python -m pytest tests/test_responses_gateway.py tests/test_codex_gateway.py -q
+      - name: Check frontend bridge and native tool round trips without accounts
+        run: python -m pytest tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py -q
+      - name: Check continuation identity, concurrency and cancellation
+        run: python -m pytest tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py -q
+      - name: Check native usage and stream cleanup boundaries
+        run: python -m pytest tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py -q
+      - name: Check billing configuration and paid fallback safety
+        run: python -m pytest tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py -q
       - name: Check deployment evidence and owned restart boundaries
         run: python -m pytest tests/test_staging_code_binding.py tests/test_staging_promote.py tests/test_staging_tool_regressions.py -q
       - run: python -m build

@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import time
 import uuid
 
@@ -260,15 +261,19 @@ def _tool_results(body):
 def _usage(raw):
     if not isinstance(raw, dict):
         return None
-    def number(*keys):
+    fields = {"input": ("inputTokens", "input_tokens"), "output": ("outputTokens", "output_tokens"),
+              "cache_read": ("cachedReadTokens", "cache_read_input_tokens"),
+              "cache_write": ("cachedWriteTokens", "cache_creation_input_tokens")}
+    values = {}
+    for field, keys in fields.items():
         for key in keys:
-            value = raw.get(key)
-            if type(value) in (int, float) and value >= 0:
-                return int(value)
-        return 0
-    return Usage(input=number("inputTokens", "input_tokens"), output=number("outputTokens", "output_tokens"),
-                 cache_read=number("cachedReadTokens", "cache_read_input_tokens"),
-                 cache_write=number("cachedWriteTokens", "cache_creation_input_tokens"))
+            if key not in raw:
+                continue
+            value = raw[key]
+            if type(value) not in (int, float) or value < 0 or (type(value) is float and not math.isfinite(value)):
+                return None  # 无效计数是未知，不是实测零；也不能让 int(inf) 打断有效回复。
+            values.setdefault(field, int(value))
+    return Usage(**values) if values else None
 
 
 class NativeMessages:
@@ -352,14 +357,17 @@ class NativeMessages:
 
         async def stream():
             parked = False
+            upstream_error = False
             splitter = SSESplitter()
 
             async def inspect(data):
-                nonlocal parked
+                nonlocal parked, upstream_error
                 try:
                     event = json.loads(data)
                 except ValueError:
                     return
+                if event.get("type") == "error":
+                    upstream_error = True
                 if not parked and event.get("type") == "content_block_start":
                     block = event.get("content_block", {})
                     if block.get("type") == "tool_use":
@@ -376,9 +384,22 @@ class NativeMessages:
                     yield chunk
                 for data in splitter.flush():
                     await inspect(data)
+            except (GatewayError, ValueError, TypeError, OSError, RuntimeError, TimeoutError) as exc:
+                # HTTP 头已发出后不能再抛成 ASGI 断流；保留已转发的上游 error，
+                # 没有 error 帧时补一个失败帧，不伪造 message_stop 或重新请求。
+                if not upstream_error:
+                    renderer = self.codec.stream_renderer(body["model"])
+                    for frame in renderer.feed(Event("error", status=getattr(exc, "status", 502),
+                            code=getattr(exc, "code", "upstream_stream_failed"),
+                            text="HTTP 后继流中断；本回合未重放，请检查上游状态")):
+                        yield frame
+                logging.getLogger(__name__).warning(
+                    "native_http_stream_failed request_id=%s; no replay", request_id)
             finally:
-                await upstream.aclose()
-                await finish(parked)
+                try:
+                    await upstream.aclose()
+                finally:
+                    await finish(parked and not upstream_error)
 
         async def abort():
             if not finished:
@@ -389,6 +410,31 @@ class NativeMessages:
 
         result.stream = NativeResponseStream(stream(), abort)
         return result
+
+    def bridge_failure(self, target_id, event, request_id):
+        from .engine import GatewayError
+
+        error = event.get("error") or {}
+        code = error.get("code", "native_failed")
+        # 官方 CLI 的结构化错误不是网关自身 502。只按已知代码分类，不解析
+        # 可能含敏感信息的错误正文，也不将认证/权限/过载当作可跨目标重放。
+        known = {
+            "rate_limit": (429, "官方 CLI 已达到额度或速率限制；本回合未重放"),
+            "authentication_failed": (401, "官方 CLI 认证失败；请检查原生登录，本回合未重放"),
+            "oauth_org_not_allowed": (403, "官方 CLI 组织授权不允许本请求；本回合未重放"),
+            "account_on_hold": (403, "官方 CLI 账号被暂停；本回合未重放"),
+            "permission_denied": (403, "官方 CLI 权限策略拒绝；本回合未重放"),
+            "billing_error": (402, "官方 CLI 返回账单限制；未启用付费后继或重放"),
+            "invalid_request": (400, "官方 CLI 拒绝请求参数；本回合未重放"),
+            "model_not_found": (404, "官方 CLI 无法使用所请求的模型；本回合未重放"),
+            "overloaded": (529, "官方模型服务过载；本回合未重放"),
+            "server_error": (502, "官方模型服务返回内部错误；本回合未重放"),
+        }
+        status, message = known.get(code, (502, error.get("message", "原生模型桥失败；不会重放")))
+        logging.getLogger(__name__).warning(
+            "native_bridge_failed request_id=%s target=%s code=%s status=%s; no replay",
+            request_id, target_id, code, status)
+        return GatewayError(status, code, message)
 
     def note_bridge_limit(self, target_id, first, request_id):
         reset = first.get("resets_at")
@@ -424,7 +470,10 @@ class NativeMessages:
             if len(json.dumps(body).encode()) > 8 * 1024 * 1024:
                 raise ValueError("原生模型请求超过8MiB")
             results = _tool_results(body)
-            identity_body = {**body, "tools": list(_catalog(tools).values())}
+            # 执行续接身份不能包含可变的系统提示或工具目录。客户端会移动缓存
+            # 标记、加载延迟工具；HTTP 后继本就允许每轮更新它们。原生目录的
+            # 不可变约束在找到会话后单独校验，不能误报成活动会话丢失。
+            identity_body = {**body, "system": [], "tools": []}
             scope = (body["model"], derive(identity_body, protocol, headers))
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise GatewayError(400, "invalid_request", str(exc)) from exc
@@ -485,8 +534,7 @@ class NativeMessages:
                         self.note_bridge_limit(target_id, first, request_id)
                         session = None
                         continue
-                    error = first.get("error", {})
-                    raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "原生模型桥失败；不会重放"))
+                    raise self.bridge_failure(target_id, first, request_id)
                 if target.native_session_only:
                     # 仅原生会话的可选渠道不冒充 ACP/HTTP，也不借用 SeatMux 认证。
                     continue
@@ -611,8 +659,7 @@ class NativeMessages:
                         session.http_pool = True
                         self.sessions[key] = session
                         return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
-                error = first.get("error", {})
-                raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "原生续接失败；不会重放"))
+                raise self.bridge_failure(target_id, first, request_id)
 
         handed_off = False
 
@@ -687,6 +734,8 @@ class NativeMessages:
                         yield Event("stop", stop=event.get("stop_reason") or "end_turn")
                         return
                     elif kind == "error":
+                        if session.target.channel == "claude-official":
+                            raise self.bridge_failure(session.target.id, event, request_id)
                         error = event.get("error") or {}
                         raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "SeatMux执行失败"))
                 raise GatewayError(504, "native_timeout", "SeatMux响应超时；不会跨目标重放")

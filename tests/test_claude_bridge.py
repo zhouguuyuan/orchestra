@@ -34,6 +34,8 @@ if mode in ('quota','partial_quota','auth'):
  if mode=='partial_quota': delta('已经输出')
  emit({'type':'assistant','error':'authentication_failed' if mode=='auth' else 'rate_limit','message':{'content':[{'type':'text','text':'不应当作正常回复'}]}})
  sys.exit(1)
+if mode.startswith('error_'):
+ emit({'type':'assistant','error':mode[6:],'message':{'content':[{'type':'text','text':'private account detail'}]}}); sys.exit(1)
 if mode=='bad_json':
  print('not json',flush=True); sys.exit(1)
 if mode=='permission':
@@ -247,9 +249,12 @@ def test_limit_on_next_model_round_preserves_executed_tool_history(tmp_path, mon
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('mode,code', [('auth', 'authentication_failed'), ('permission', 'permission_denied'),
-                                      ('bad_json', 'native_protocol_error'), ('empty', 'native_output_closed')])
-def test_failures_do_not_cross_targets(tmp_path, monkeypatch, mode, code):
+@pytest.mark.parametrize('mode,code,status', [('auth', 'authentication_failed', 401), ('permission', 'permission_denied', 403),
+                                      ('bad_json', 'native_protocol_error', 502), ('empty', 'native_output_closed', 502),
+                                      ('error_overloaded', 'overloaded', 529), ('error_billing_error', 'billing_error', 402),
+                                      ('error_invalid_request', 'invalid_request', 400), ('error_model_not_found', 'model_not_found', 404),
+                                      ('error_server_error', 'server_error', 502)])
+def test_failures_do_not_cross_targets(tmp_path, monkeypatch, mode, code, status):
     async def scenario():
         app = make_app(tmp_path, monkeypatch, mode=mode)
         gw = app.state.gateway
@@ -257,8 +262,9 @@ def test_failures_do_not_cross_targets(tmp_path, monkeypatch, mode, code):
         try:
             async with client_for(app) as client:
                 response = await client.post('/v1/messages', json=body())
-                assert response.status_code == 502, response.text
+                assert response.status_code == status, response.text
                 assert response.json()['error']['type'] == code
+                assert 'private account detail' not in response.text
                 assert not calls and not gw.native_messages.sessions
         finally:
             await gw.aclose()

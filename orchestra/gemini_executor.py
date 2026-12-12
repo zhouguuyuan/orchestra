@@ -6,6 +6,10 @@ from .sub_executor import NativeAgentExecutor, SubResult, _failure
 
 
 class GeminiAgentExecutor(NativeAgentExecutor):
+    def __init__(self):
+        # 只复用进程执行契约；原生 Gemini 不需要也不能隐式解析 HTTP 网关。
+        pass
+
     def status(self, target):
         return {"target": target.to_dict(), "cli_available": shutil.which("gemini") is not None,
                 "authentication_verified": False, "generation_verified": False}

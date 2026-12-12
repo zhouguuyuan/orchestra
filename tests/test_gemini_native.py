@@ -70,6 +70,8 @@ def test_session_and_super_preserve_native_configuration_without_claiming_auth(t
 
 
 def test_direct_task_uses_stdin_default_model_and_native_json_without_gateway(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('ORCHESTRA_HOME', str(tmp_path / 'unregistered'))
+    monkeypatch.setattr('orchestra.service.gateway_url', lambda *a: pytest.fail('原生任务不能解析 HTTP 网关'))
     monkeypatch.setenv('GEMINI_MODEL', 'configured-model')
     monkeypatch.setenv('CLAUDECODE', '1')
     fake_gemini(tmp_path, monkeypatch, '''import json,os,sys

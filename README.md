@@ -33,7 +33,9 @@ orchestra off
 
 产品名 **Orchestra**；Python 发行包为 **`orchestra-harness`**，导入包和主 CLI 为 **`orchestra`**。原 `llm_gateway` 源码不再由 PraxisMesh 捆绑；新发行不自动修改旧服务、生产配置、账本或客户端设置。历史协议和生产模型池 alias 不是包名，不因改名重写。
 
-需要平台任务与工作台时，另行安装可信的 PraxisMesh（开发版未发布包索引时从其固定源码版本安装），再安装本项目的可选 extra `.[praxismesh]`。从 PraxisMesh 源码根使用 `plugin install-index orchestra --index plugins/index.json` 登记已发布的固定快照，默认禁用；显式授予 Manifest 的四项权限后启用。随后使用：
+需要平台任务与工作台时，优先从 PraxisMesh 工作台“扩展”的市场中选择“部署并启用”，完成隔离安装和自动接线，不需要手工安装 extra。CLI 等价入口为 `praxismesh plugin deploy-index orchestra --index praxismesh/plugins/index.json --grant network --grant process.execute --grant workspace.read --grant workspace.write`（从 PraxisMesh 源码根执行）；随后可直接使用 `praxismesh orchestra on / off / status` 和 `praxismesh run TASK --runtime orchestra`。普通 `install-index` 仅登记快照并保持禁用，不等于部署。
+
+如果可信宿主自行组合 Python 环境，则另行安装可信 PraxisMesh 与本项目的可选 extra `.[praxismesh]`，登记并显式启用相同版本的插件后，可使用下面的专用入口：
 
 ```bash
 orchestra-praxismesh --data-home /explicit/platform-state run task_ID \\

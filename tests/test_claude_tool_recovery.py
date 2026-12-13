@@ -34,12 +34,17 @@ def test_expired_claude_tool_round_recovers_from_results_without_tools(tmp_path,
                 assert mismatched.status_code == 400
                 result["tool_use_id"] = call["id"]
 
-                # Even a transient quota error on the recovery path stays on the Claude target.
-                # The same already completed tool result can be submitted after the target recovers.
+                # Explicit quota rejection allows only a text completion on a Plan target.
                 monkeypatch.setenv("BRIDGE_TEST_MODE", "quota")
-                limited = await client.post("/v1/messages", json=request, headers=owner)
-                assert limited.status_code == 429
-                assert not backup_calls
+                limited = await client.post("/v1/messages", json={**request, "stream": True}, headers=owner)
+                assert limited.status_code == 200, limited.text
+                assert limited.headers["x-gateway-reason"] == "canonical-plan-history:backup"
+                assert "后继保留上下文" in limited.text and "event: message_stop" in limited.text
+                assert len(backup_calls) == 1
+                sent = backup_calls[0]
+                assert not sent.get("tools") and not sent.get("tool_choice")
+                assert len(sent["messages"]) == 1 and sent["messages"][0]["role"] == "user"
+                assert "Completed result" in sent["messages"][0]["content"]
                 gateway.native_messages.cooldowns.clear()
 
                 monkeypatch.setenv("BRIDGE_TEST_MODE", "text")
@@ -51,7 +56,7 @@ def test_expired_claude_tool_round_recovers_from_results_without_tools(tmp_path,
                 recorded = json.loads((tmp_path / "request.json").read_text())
                 assert recorded["tool_choice"] == {"type": "none"}
                 assert recorded["messages"][-1] == request["messages"][-1]
-                assert not backup_calls and not gateway.native_messages.sessions
+                assert len(backup_calls) == 1 and not gateway.native_messages.sessions
 
                 request["messages"] += [
                     {"role": "assistant", "content": recovered.json()["content"]},

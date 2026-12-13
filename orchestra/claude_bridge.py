@@ -103,6 +103,13 @@ def completed_tool_recovery(body):
     return {**body, "messages": messages, "tools": [], "tool_choice": {"type": "none"}}
 
 
+def completed_tool_http_prompt(body):
+    history = _native_history(body)["messages"]
+    return ("Use the completed tool results and conversation below to answer the last user request. "
+            "Respond in text based on the supplied results.\n"
+            + json.dumps({"messages": history}, ensure_ascii=False))
+
+
 def _native_history(body):
     messages = []
     for message in body.get("messages", []):

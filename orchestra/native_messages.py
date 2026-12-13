@@ -585,9 +585,11 @@ class NativeMessages:
                 complete_history = _matches_latest_tool_calls(body["messages"], result_ids)
                 # 完整旧结果的纯文本恢复不持有任何活工具。无关并发任务共享owner，
                 # 不应因此互斥；仍拒绝与任意活会话重叠的ID，绝不消费别人的pending。
+                # 外部完整历史仅在被无关活动scope阻断时降为只读；普通导入保留原契约。
+                external_completed = bool(scope_conflicts) and importable_history(body, results)
                 recover_completed_tools = (
                     bridge_available and not id_conflicts and choice["type"] in {"auto", "none"}
-                    and known_ids and complete_history
+                    and complete_history and (known_ids or external_completed)
                 )
                 if recover_completed_tools:
                     body = completed_tool_recovery(body)
@@ -608,9 +610,12 @@ class NativeMessages:
                         reason = "active_scope_conflict"
                     else:
                         reason = "unimportable_history"
+                    cw_count = sum(call_id.startswith("toolu_cw_") for call_id in result_ids)
+                    family = "cw" if cw_count == len(result_ids) else "mixed" if cw_count else "external"
                     logging.getLogger(__name__).warning(
-                        "native_tool_result_rejected request_id=%s reason=%s matches=%d scope_conflicts=%d id_conflicts=%d",
-                        request_id, reason, len(matches), scope_conflicts, id_conflicts)
+                        "native_tool_result_rejected request_id=%s reason=%s matches=%d scope_conflicts=%d id_conflicts=%d id_family=%s result_count=%d tool_count=%d choice=%s",
+                        request_id, reason, len(matches), scope_conflicts, id_conflicts,
+                        family, len(result_ids), len(tools), choice["type"])
                     raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
             else:
                 key, session = matches[0]

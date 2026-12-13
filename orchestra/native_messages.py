@@ -285,9 +285,10 @@ def _readonly_snapshot(body, ids, tools, choice):
     if isinstance(content, str):
         question = bool(content.strip())
     elif isinstance(content, list):
-        question = (not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-                    and any(isinstance(b, dict) and b.get("type") == "text"
-                            and isinstance(b.get("text"), str) and b["text"].strip() for b in content))
+        # 前端可把相邻 user 消息合并：历史结果和新的侧问位于同一个 content。
+        # 只认结果块之外的独立文本；tool_result 内的文本不能冒充新问题。
+        question = any(isinstance(b, dict) and b.get("type") == "text"
+                       and isinstance(b.get("text"), str) and b["text"].strip() for b in content)
     else:
         question = False
     return question and _matches_latest_tool_calls(messages, ids)

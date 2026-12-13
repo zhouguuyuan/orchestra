@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import math
+import re
 import time
 import uuid
 
@@ -14,6 +15,8 @@ from .core.protocols.anthropic import AnthropicCodec
 from .core.sessions import derive
 from .external_sub import native_task_completed
 from .server_search import SearchError, relay_tool, search_web, validate_search
+
+_CLAUDE_TOOL_ID = re.compile(r"toolu_cw_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 
 
 def _catalog(tools):
@@ -258,7 +261,17 @@ def _tool_results(body):
     return results
 
 
-def _readonly_snapshot(body, results, tools, choice):
+def _matches_latest_tool_calls(messages, ids):
+    assistant = next((m for m in reversed(messages) if m.get("role") == "assistant"), {})
+    content = assistant.get("content")
+    if not isinstance(content, list):
+        return False
+    calls = [b.get("id") for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+    return (bool(calls) and all(isinstance(call, str) and call for call in calls)
+            and len(set(calls)) == len(calls) and set(calls) == ids)
+
+
+def _readonly_snapshot(body, ids, tools, choice):
     """侧问的工具结果只是历史快照，不是交给主执行的续接命令。"""
     if tools and choice.get("type") != "none":
         return False
@@ -277,16 +290,7 @@ def _readonly_snapshot(body, results, tools, choice):
                             and isinstance(b.get("text"), str) and b["text"].strip() for b in content))
     else:
         question = False
-    if not question:
-        return False
-    assistant = next((m for m in reversed(messages) if m.get("role") == "assistant"), {})
-    content = assistant.get("content")
-    if not isinstance(content, list):
-        return False
-    calls = [b.get("id") for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
-    return (bool(calls) and all(isinstance(call, str) and call for call in calls)
-            and len(set(calls)) == len(calls) == len(results)
-            and set(calls) == {result["tool_use_id"] for result in results})
+    return question and _matches_latest_tool_calls(messages, ids)
 
 
 def _usage(raw):
@@ -511,29 +515,39 @@ class NativeMessages:
         # 路由粘滞身份不是执行互斥键：同一客户端/历史前缀可以同时发起多个独立任务。
         key = (*scope, uuid.uuid4().hex)
         session = None
+        recover_completed_tools = False
         if results:
             ids = [result.get("tool_use_id") for result in results]
             if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
                     or len(set(ids)) != len(ids)):
                 raise GatewayError(400, "invalid_tool_result", "工具ID须为唯一的非空字符串")
-            if _readonly_snapshot(body, results, tools, choice):
+            result_ids = set(ids)
+            if _readonly_snapshot(body, result_ids, tools, choice):
                 # /btw 等只读侧问复制了主历史，但拥有新的问题与独立生命周期。
                 # 不查找、唤醒、清空或删除主会话；完整历史仍原样交给侧问模型。
                 results = []
         if results:
             matches = [(candidate_key, candidate) for candidate_key, candidate in self.sessions.items()
-                       if candidate_key[:2] == scope and candidate.pending == set(ids)]
+                       if candidate_key[:2] == scope and candidate.pending == result_ids]
             if len(matches) != 1:
-                from .claude_bridge import bridges, importable_history
+                from .claude_bridge import bridges, completed_tool_recovery, importable_history
 
-                imported = (not matches and importable_history(body, results)
-                            and any(bridges(self.gateway.cfg, self.gateway.cfg.execution_targets[item])
-                                    for item in self.gateway.cfg.model_pools.get(body["model"], ()))
-                            and not any(candidate_key[:2] == scope for candidate_key in self.sessions))
-                if not imported:
+                targets = self.gateway.cfg.execution_targets
+                pool = self.gateway.cfg.model_pools.get(body["model"], ())
+                can_import = (
+                    any(bridges(self.gateway.cfg, targets[item]) for item in pool)
+                    and not any(candidate_key[:2] == scope or result_ids.intersection(candidate.pending)
+                                for candidate_key, candidate in self.sessions.items())
+                )
+                recover_completed_tools = (
+                    can_import and choice["type"] in {"auto", "none"}
+                    and all(_CLAUDE_TOOL_ID.fullmatch(call_id) for call_id in result_ids)
+                    and _matches_latest_tool_calls(body["messages"], result_ids)
+                )
+                if recover_completed_tools:
+                    body = completed_tool_recovery(body)
+                elif not (can_import and importable_history(body, results)):
                     raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
-                # 当前 CC 可从原 HTTP 模型无重启接入：导入已完成的完整工具历史，
-                # 不冒充本桥待处理调用，也不重新执行原工具。
             else:
                 key, session = matches[0]
         if session is not None and session.target.provider is not None:
@@ -568,9 +582,13 @@ class NativeMessages:
                     await self.remove(key, session)
                     if first.get("safe_fallback") is True:
                         self.note_bridge_limit(target_id, first, request_id)
+                        if recover_completed_tools:
+                            raise self.bridge_failure(target_id, first, request_id)
                         session = None
                         continue
                     raise self.bridge_failure(target_id, first, request_id)
+                if recover_completed_tools:
+                    continue
                 if target.native_session_only:
                     # 仅原生会话的可选渠道不冒充 ACP/HTTP，也不借用 SeatMux 认证。
                     continue
@@ -782,7 +800,8 @@ class NativeMessages:
 
         kwargs = {"provider_id": session.target.channel if session.target.channel in {"claude-official", "codex-official"} else "seatmux",
                   "model": getattr(session, "served_model", None) or session.target.model,
-                  "decision_reason": "canonical-native:" + session.target.id, "account": session.account}
+                  "decision_reason": ("canonical-native-history:" if recover_completed_tools else "canonical-native:")
+                  + session.target.id, "account": session.account}
         if body.get("stream"):
             event_stream = events()
 

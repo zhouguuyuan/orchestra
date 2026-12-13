@@ -8,14 +8,20 @@
 
 ```bash
 uv tool install .
-orchestra on
-orchestra status
+orchestra deploy --mode local
+orchestra doctor
 orchestra url
 ```
 
 在 `orchestra url` 输出地址打开 `/channels`，管理连接、运行中目标、候选池和只读额度；`/dashboard` 提供 HTTP 上游运行管理。空配置只说明控制台已启动，不代表账号、额度或推理可用。
 
 标准实例位于 `${ORCHESTRA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/orchestra}`，端口、配置、账本与自有 systemd unit 都从 `service.json` 派生。没有登记就明确失败，不猜测固定端口，不回退到旧网关。
+
+`deploy` 统一完成候选校验、发布（有差异时）、服务启动与客户端接线。首次空白控制台不会接管客户端；在 `/channels` 登记目标、创建 Super/Sub 候选池，按需显式启用原生桥后，再执行页面提供的部署命令。`doctor` 与 `deploy --check` 只读，不创建文件、不登录、不调用模型。
+
+本机模式自动合并 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json` 的接入字段，保留 hooks、权限、插件与其他偏好；修改前保存私有备份，无变化不重复写入。远程或旁路实例使用 `deploy --mode service-only`，SSH 首次部署默认仅服务。模式及首次选择的客户端路径随实例保存，后续部署沿用。已有 `on`、`restart`、运行中的 `publish` 也消费同一接线逻辑；`--no-client-settings` 保存仅服务模式。
+
+代码升级后使用 `deploy --restart`；纯接线修复或无变更部署不重启。发现活动原生会话时拒绝重启，避免中断工具续接。返回的 `client_settings` 明确报告绑定、跳过和备份位置；同步失败报错，不冒称整体部署成功。当前常驻服务依赖 Linux 用户级 systemd；远程、多实例、故障恢复与完整步骤见[本机统一入口](docs/local-entry.md)。
 
 ## 原生 Super 与 Sub
 

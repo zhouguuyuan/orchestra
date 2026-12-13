@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 仅转交独立 Orchestra；不写客户端设置、不启动旧网关或上游服务。
+# 仅转交独立 Orchestra；客户端接线由其部署命令管理，不启动旧网关或上游服务。
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "$#" -eq 0 ]; then set -- on; fi

@@ -211,6 +211,7 @@ def running_snapshot(cfg: GatewayConfig) -> dict:
             name: list(cfg.model_pools[name])
             for name in sorted(cfg.model_pools)
         }
+    snapshot["native_claude_bridge"] = cfg.settings.get("native_claude_bridge") is True
     if cfg.backend_plugins:
         snapshot['backend_plugins'] = {name: {'enabled': enabled} for name, enabled in cfg.backend_plugins.items()}
     return snapshot
@@ -455,7 +456,11 @@ def _diff(running: dict, candidate: dict) -> dict:
             plugin_changes.append({'id': name, 'before': before, 'after': after})
     if before_plugins or after_plugins:
         result['backend_plugins'] = plugin_changes
-    result["changed"] = bool(providers or aliases or target_changes or pool_changes or plugin_changes)
+    bridge_changed = bool(running.get("native_claude_bridge")) != bool(candidate.get("native_claude_bridge"))
+    if bridge_changed:
+        result["native_claude_bridge"] = {"before": bool(running.get("native_claude_bridge")),
+                                          "after": bool(candidate.get("native_claude_bridge"))}
+    result["changed"] = bool(providers or aliases or target_changes or pool_changes or plugin_changes or bridge_changed)
     return result
 
 
@@ -644,6 +649,7 @@ class ModelCandidateStore:
         candidate = {
             "providers": _extract_providers(raw),
             "aliases": _extract_aliases(raw),
+            "native_claude_bridge": isinstance(raw.get("settings"), dict) and raw["settings"].get("native_claude_bridge") is True,
         }
         if "execution_targets" in raw:
             candidate["execution_targets"] = _extract_execution_targets(raw)
@@ -659,6 +665,19 @@ class ModelCandidateStore:
             "candidate_error": None,
             "candidate_initialized_from_live": from_live,
         }
+
+    def set_native_bridge(self, running: dict, enabled: object, revision: object) -> dict:
+        """只写明确的桥接开关候选；不安装插件、认证或执行模型任务。"""
+        if type(enabled) is not bool:
+            _fail(422, "enabled 必须是布尔值")
+        with _lock_for(self.path), candidate_lock(self.path):
+            raw = self._begin_write(revision)
+            settings = raw.get("settings") or {}
+            if not isinstance(settings, dict):
+                _fail(422, "settings 必须是 mapping")
+            raw["settings"] = {**settings, "native_claude_bridge": enabled}
+            self._commit(raw)
+        return self.describe(running)
 
     def set_backend_plugin(self, running: dict, plugin: object, enabled: object, revision: object) -> dict:
         """只登记受支持后端的启停候选，不管理外部服务或复制账号凭据。"""
@@ -916,8 +935,11 @@ class ModelCandidateStore:
             raw = self._begin_write(revision)
 
             pools_raw = raw.get("model_pools")
-            if isinstance(pools_raw, dict) and pool in pools_raw:
-                # 统一执行池：只改 canonical 目标 id 的顺序，HTTP 投影由 loader 派生。
+            if (isinstance(pools_raw, dict) and pool in pools_raw
+                    or (isinstance(raw.get("execution_targets"), dict)
+                        and all(isinstance(item, str) for item in targets)
+                        and pool not in (raw.get("model_aliases") or {}))):
+                # 新建或编辑 canonical 池；已有 legacy alias 不隐式迁移。
                 if not isinstance(targets, list) or not targets:
                     _fail(422, "targets 必须是非空有序目标 id 列表")
                 for index, item in enumerate(targets):
@@ -931,7 +953,7 @@ class ModelCandidateStore:
                 for item in targets:
                     if item not in declared:
                         _fail(404, f"未知执行目标：{item}")
-                pools = dict(pools_raw)
+                pools = dict(pools_raw or {})
                 pools[pool] = list(targets)
                 raw["model_pools"] = pools
                 self._commit(raw)

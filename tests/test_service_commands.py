@@ -26,6 +26,8 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_systemctl", systemctl)
     class Response:
         status = 200
+        def read(self):
+            return b'{}'
         def __enter__(self):
             return self
         def __exit__(self, *args):

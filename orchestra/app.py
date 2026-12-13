@@ -205,6 +205,8 @@ def create_app(
     app.state.official_auth = official_auth
     app.state.codex_auth = codex_auth
     app.state.execution_policy = execution_policy
+    from importlib.metadata import version as distribution_version
+    deployment_runtime_version = distribution_version("orchestra-harness")
 
     @app.middleware("http")
     async def dashboard_no_cache(request, call_next):
@@ -301,6 +303,25 @@ def create_app(
             )
         return None
 
+    @app.get("/admin/deployment")
+    async def admin_deployment(request: Request):
+        # 设置诊断包含宿主路径；只允许本机读取，浏览器不会获得配置正文或密钥。
+        rejection = _auth_guard(request)
+        if rejection is not None:
+            return rejection
+        from .deployment import describe
+        from .service import default_home
+
+        home = Path(cfg.source_path).parent if cfg.source_path else default_home()
+        sessions = gw.native_messages.sessions
+        count = sum(bool(getattr(session, "pending", None))
+                    or getattr(session, "lock", asyncio.Lock()).locked()
+                    or (getattr(session, "process", None) is not None
+                        and session.process.returncode is None)
+                    for session in sessions.values())
+        return await asyncio.to_thread(describe, home, cfg=cfg, active_native_sessions=count,
+                                       runtime_version=deployment_runtime_version)
+
     @app.get("/admin/model-config")
     async def admin_model_config():
         try:
@@ -338,6 +359,11 @@ def create_app(
             }
         )
         return payload
+
+    @app.put("/admin/model-config/native-bridge")
+    async def admin_native_bridge(request: Request):
+        return await _model_write(request, {"enabled", "revision"},
+                                  lambda body: model_store.set_native_bridge(model_running, body["enabled"], body["revision"]))
 
     @app.post("/admin/model-config")
     async def admin_model_config_add(request: Request):

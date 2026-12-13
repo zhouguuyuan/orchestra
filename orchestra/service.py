@@ -229,6 +229,9 @@ def restart(home):
     state = _state(home)
     if state is None:
         raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on")
+    from .deployment import ensure_restart_safe
+
+    ensure_restart_safe(home)
     result = _systemctl("restart", state["unit"])
     if result.returncode:
         raise RuntimeError("服务重启失败；检查 systemctl --user status " + state["unit"])
@@ -273,6 +276,10 @@ def publish(home):
         backup = backups / ("providers-" + uuid.uuid4().hex + ".yaml")
         _atomic_write(backup, original)
         was_running = status(home)["running"]
+        if was_running:
+            from .deployment import ensure_restart_safe
+
+            ensure_restart_safe(home)
         _atomic_write(live, text)
         try:
             result = restart(home) if was_running else status(home)
@@ -283,15 +290,34 @@ def publish(home):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Orchestra 常驻服务；不改客户端设置，不接管既有网关")
-    parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish"))
+    parser = argparse.ArgumentParser(description="Orchestra 常驻服务；部署就绪后自动绑定 Claude Code，不接管既有网关")
+    parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor"))
     parser.add_argument("--home", type=Path, default=default_home())
     parser.add_argument("--config", type=Path)
     parser.add_argument("--ledger", type=Path, help="显式复用既有账本；不复制或重置额度数据")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--no-client-settings", action="store_true", help="只部署服务，不更新本机 Claude Code 接入设置")
+    parser.add_argument("--mode", choices=("local", "service-only"), help="deploy：持久保存本机接入或仅服务模式；SSH 首次部署默认仅服务")
+    parser.add_argument("--check", action="store_true", help="deploy：只读检查，不创建目录、发布、重启或修改设置")
+    parser.add_argument("--restart", action="store_true", help="deploy：重载已升级的服务代码；存在活动原生会话时拒绝")
     args = parser.parse_args(argv)
     home = args.home.expanduser().absolute()
     try:
+        if args.action == "doctor" or (args.action == "deploy" and args.check):
+            from .deployment import describe, runtime_snapshot
+
+            running = runtime_snapshot(home)
+            runtime = running.get("runtime", {}) if running else {}
+            result = describe(home, active_native_sessions=runtime.get("active_native_sessions"),
+                              runtime_version=running.get("instance", {}).get("running_version") if running else None)
+            if args.mode:
+                result["requested_mode"] = args.mode
+            if args.check:
+                from .deployment import preflight
+
+                result["preflight"] = preflight(home, mode=args.mode)
+            print(json.dumps(result, ensure_ascii=False))
+            return 2 if result.get("preflight", {}).get("status") == "blocked" else 0
         _regular(home)
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock = home / "service.lock"
@@ -305,7 +331,12 @@ def main(argv=None):
                     raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on")
                 print(f"http://127.0.0.1:{state['port']}")
                 return 0
-            if args.action == "on":
+            if args.action == "deploy":
+                from .deployment import deploy
+
+                result = deploy(home, mode="service-only" if args.no_client_settings else args.mode, config=args.config, port=args.port,
+                                ledger=args.ledger, restart=args.restart)
+            elif args.action == "on":
                 result = on(home, config=args.config, port=args.port, ledger=args.ledger)
             elif args.action == "off":
                 result = off(home)
@@ -319,6 +350,28 @@ def main(argv=None):
                 result = publish(home)
             else:
                 result = status(home)
+            if args.action in {"on", "restart", "publish", "deploy"}:
+                from .deployment import persist
+
+                if args.no_client_settings:
+                    persist(home, mode="service-only")
+                else:
+                    from .client_settings import client_mode
+
+                    state = _state(home)
+                    if state and not state.get("deployment", {}).get("mode"):
+                        persist(home, mode=client_mode(state))
+            if args.action in {"on", "restart", "publish", "deploy"} and not args.no_client_settings:
+                if result["status"] == "ready":
+                    from .client_settings import sync_claude_settings
+
+                    try:
+                        result["client_settings"] = sync_claude_settings(home, _state(home))
+                        persist(home, result=result["client_settings"])
+                    except (OSError, ValueError) as exc:
+                        raise RuntimeError("服务已就绪，但 Claude Code 设置同步失败：" + str(exc)) from None
+                else:
+                    result["client_settings"] = {"status": "skipped", "reason": "service_not_ready", "changed": False}
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

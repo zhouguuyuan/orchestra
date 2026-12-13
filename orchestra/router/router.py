@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
+from math import ceil
 from typing import NamedTuple
 
 from ..config import GatewayConfig
@@ -22,7 +23,7 @@ from ..quota.collectors import CAPACITY_SHED, QUOTA_EXHAUSTED, RATE_LIMIT, RETRY
 from ..quota.manager import UNKNOWN_SOURCE, QuotaManager
 from ..types import Decision, GatewayRequest, ModelSpec, ProviderSpec
 from .affinity import AffinityStore, Binding, scope_key
-from .breaker import CLOSED, Breaker
+from .breaker import CLOSED, OPEN, Breaker
 
 # score 权重（对应「初始不要写得太复杂」）
 W_AFFINITY = 100.0
@@ -67,8 +68,8 @@ ROLE_POOL_ALIASES = frozenset({"agentos-superior", "agentos-subordinate"})
 
 class NoProviderAvailable(RuntimeError):
     def __init__(self, reasons: list[str]) -> None:
-        super().__init__("没有可用的 provider：" + "; ".join(reasons))
-        self.reasons = reasons
+        self.reasons = list(dict.fromkeys(reasons))
+        super().__init__("没有可用的 provider：" + "; ".join(self.reasons))
 
 
 class _Pick(NamedTuple):
@@ -467,6 +468,9 @@ class Router:
         for spec, model in cands:
             if not spec.last_resort or spec.id in blocked:
                 continue
+            # 仅临时开路可强制放行；半开探针已经在飞时等它的结果。
+            if self.breaker.state(spec.id, now) != OPEN:
+                continue
             # 安全网只可略过自己的熔断；不能因存在不可用的免费腿绕过付费准入。
             if payg_blocked and not (spec.is_free or last_resort_admissible):
                 continue
@@ -796,6 +800,10 @@ class Router:
             return False, "人工停用（disabled=true）"
         if spec.id in req.exclude:
             return False, "本次请求内已失败过"
+        # PAYG 无窗口时不能靠 can_reserve 拦截欠费；强制兜底也须等待额度恢复。
+        quota_ban_until = self._quota_bans.get(spec.id, 0.0)
+        if not spec.is_plan and quota_ban_until > now:
+            return False, f"额度耗尽（{ceil(quota_ban_until - now)}s 后重新探测）"
         try:
             out = outbound_for(spec, req.protocol)
             if out is None:
@@ -968,22 +976,14 @@ class Router:
             log.warning("实时余量仍有剩余，%s 被上游削峰：让路 %.1fs，不计 provider 熔断失败",
                         spec.id, CAPACITY_SHED_COOLDOWN_S)
             return
-        # 有窗口的 Plan 额度由 QuotaManager 按窗口封禁；没有窗口的 PAYG
-        # 没有可写入的额度封禁点，402/429(quota) 必须交给熔断器冷却，
-        # 否则唯一 PAYG 腿会在每次请求上重复撞同一个已耗尽上游。
-        if error_class == QUOTA_EXHAUSTED and not spec.windows:
-            self.breaker.record_failure(spec.id, "server_error", now,
-                                        cap_s=self._cooldown_cap(spec, "server_error"))
-        else:
-            self.breaker.record_failure(spec.id, error_class, now,
-                                        cap_s=self._cooldown_cap(spec, error_class))
+        self.breaker.record_failure(spec.id, error_class, now,
+                                    cap_s=self._cooldown_cap(spec, error_class))
         if error_class == QUOTA_EXHAUSTED:
             # 实时读数缺失/过期，或读数本身已达耗尽阈值 ⇒ 不得把它乐观改判成削峰。
             # quota exhausted = 本窗口内这个 provider 等于别人的 limit
             until = now + (retry_after_s if retry_after_s else 3600.0)
             # 只有**真的落了硬封**的额度耗尽才记进 `_quota_bans`（削峰已在上面的
             # capacity_shed 分支提前 return，不会走到这里）。
-            quota_ban_until: float | None = None
             if spec.usage is not None:
                 # 官方额度渠道：用 Retry-After 精确封；首个「原始 429」可能没有该头，
                 # 此时只短暂退避，让后台 official quota refresh 更新 5h / 7d 的真实百分比。
@@ -1025,9 +1025,10 @@ class Router:
                     # 另一条协议腿留一条通向已耗尽额度的路（见 types.ProviderSpec.ledger_key）
                     self.quota.note_exhausted(spec.ledger_key, w.name, until)
                 quota_ban_until = until
-            elif retry_after_s:
-                # 无窗口腿无额度封禁点，只能用上游给出的 Retry-After。
-                self.breaker.open_for(spec.id, retry_after_s, now)
-                quota_ban_until = now + retry_after_s
-            if quota_ban_until is not None:
-                self._quota_bans[spec.id] = quota_ban_until
+            else:
+                # 无窗口也要在第一次明确耗尽时立即冷却，缺少重置时刻则定时重探。
+                secs = QUOTA_BLIND_COOLDOWN_S if retry_after_s is None else retry_after_s
+                secs = max(1.0, min(secs, self.breaker.MAX_RETRY_AFTER_S))
+                self.breaker.open_for(spec.id, secs, now)
+                quota_ban_until = now + secs
+            self._quota_bans[spec.id] = quota_ban_until

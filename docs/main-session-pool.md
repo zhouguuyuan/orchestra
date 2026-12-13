@@ -50,9 +50,11 @@ settings:
 
 仅有 `tool_result`、没有新问题时，优先续接唯一匹配的原活动会话。完整配对的外部已完成历史若被同一 owner 下的无关活动任务阻断，可进入关闭工具的文本恢复；它不能占用或删除那个活动任务。丢失的原生调用也只能按上述完整历史恢复规则完成文本，不能借只读模式重跑工具。活动 ID 冲突、不完整结果、强制工具选择及无效桥接 ID 仍拒绝。侧问历史和主任务均保留原始顺序，不删除已执行工具，不重放业务工具。
 
+连续 assistant 文本与工具条目先按原顺序组装为同一逻辑回合，再检查调用/结果配对；连续纯工具结果也可合并，但不跨越独立用户问题或系统消息边界。Orchestra 原生 Messages 入口直接消费 CliWeave 的同一组装函数，不依赖插件独立 HTTP 服务。
+
 ## 故障定位与升级
 
-- 官方 CLI 的结构化错误保留类别：额度/限速为 `429 rate_limit`，认证为 `401 authentication_failed`，权限为 `403 permission_denied`，账单为 `402 billing_error`，过载为 `529 overloaded`；未知协议或内部错误才按 `502` 处理。日志 `native_bridge_failed` 带 request ID、target 和 code，不记录账号正文或凭据。分类不扩大顺流条件，已输出内容或工具后仍不自动重放。
+- 官方 CLI 的结构化错误保留类别：额度/限速为 `429 rate_limit`，认证为 `401 authentication_failed`，权限为 `403 permission_denied`，账单为 `402 billing_error`，过载为 `529 overloaded`；未知协议或内部错误才按 `502` 处理。日志 `native_bridge_failed` 带 request ID、target、code，以及白名单过滤后的 `diagnostic_stage` 和 `exception_type`，不记录账号正文、原始异常或凭据。原生成功 result 之后仍须排空输出并确认退出码为零；退出受会话超时约束，超时报告 `native_exit_timeout`，不伪造成功或重放。分类不扩大顺流条件，已输出内容或工具后仍不自动重放。
 - HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。即使已经宣布 `tool_use`，后续失败仍须撤销本轮失效的待续接状态；若前端已进入下一轮，旧流只能清理自己的资源，不能释放下一轮的锁或删除其 pending。
 - Anthropic HTTP 透明流只有明确的 `message_stop` 或非空字符串 `stop_reason` 才可确认完成；仅心跳、半截正文或无效停止原因后的干净 EOF 都按失败处理，不记为成功，已开始转发后不重新请求。没有任何 SSE 事件的纯空流保留原有发头前有界错误处理。合法原始字节和没有末尾空行的终态保持透传。
 - 无效或非有限原生用量读数按未知处理，不把它变成实测零，也不让计数转换异常打断有效回复。

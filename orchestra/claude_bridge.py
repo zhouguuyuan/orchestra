@@ -17,9 +17,11 @@ try:
     _plugin = module("orchestra")
     _Base = _plugin.ClaudeBridgeSession
     _history = module("bridge").importable_history
+    _coalesce = getattr(module("protocols"), "coalesce_messages", None)
 except ValueError:
     _Base = object
     _history = None
+    _coalesce = None
 
 
 def bridge_enabled(cfg) -> bool:
@@ -51,6 +53,21 @@ def session_for(target, timeout=600):
 
 def importable_history(body, results):
     return _history is not None and _history(body, results)
+
+
+def coalesce_history(body):
+    """宿主不经过插件 HTTP server，须在会话匹配前组装同一逻辑回合。"""
+    if _coalesce is None:
+        return body
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages or any(
+        not isinstance(message, dict) or not isinstance(message.get("role"), str)
+        or not isinstance(message.get("content"), (str, list))
+        or isinstance(message["content"], list) and any(not isinstance(block, dict) for block in message["content"])
+        for message in messages
+    ):
+        raise ValueError("messages 须包含有效的角色和文本或内容块列表")
+    return {**body, "messages": _coalesce(messages)}
 
 
 def _clip_tool_text(text):

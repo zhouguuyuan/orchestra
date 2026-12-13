@@ -1,6 +1,6 @@
 [project]
 name = "orchestra-harness"
-version = "0.1.14"
+version = "0.1.15"
 description = "Execution policies, delegation and resource routing for native Agent Harnesses"
 readme = "README.md"
 license = "MIT"
@@ -16,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "build>=1.2"]
 praxismesh = ["praxismesh[plugins]>=2.0.0a1,<3"]
-native = ["cliweave @ git+https://github.com/zhouguuyuan/cliweave.git@v0.3.2"]
+native = ["cliweave @ git+https://github.com/zhouguuyuan/cliweave.git@v0.3.3"]
 
 [project.urls]
 Source = "https://github.com/zhouguuyuan/orchestra"

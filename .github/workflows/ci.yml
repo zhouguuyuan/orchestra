@@ -36,7 +36,7 @@ jobs:
       - name: Check read-only side questions cannot consume main-session tools
         run: python -m pytest tests/test_btw_isolation.py -q
       - name: Check completed external and native tool recovery without replay
-        run: python -m pytest tests/test_external_tool_recovery.py tests/test_claude_tool_recovery.py -q
+        run: python -m pytest tests/test_external_tool_recovery.py tests/test_claude_tool_recovery.py tests/test_native_bridge_diagnostics.py -q
       - name: Check native usage and stream cleanup boundaries
         run: python -m pytest tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py -q
       - name: Check transparent Anthropic stream termination

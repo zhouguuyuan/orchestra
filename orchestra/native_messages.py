@@ -506,9 +506,22 @@ class NativeMessages:
             "server_error": (502, "官方模型服务返回内部错误；本回合未重放"),
         }
         status, message = known.get(code, (502, error.get("message", "原生模型桥失败；不会重放")))
+        stage = error.get("diagnostic_stage")
+        if not isinstance(stage, str) or stage not in {
+            "stdout_read", "line_limit", "non_json", "event_shape", "parent_tool", "stream_event",
+            "assistant_message", "user_message", "rate_limit_info", "post_result_event", "exit_wait", "exit_wait_timeout",
+        }:
+            stage = "unknown"
+        exception = error.get("exception_type")
+        if not isinstance(exception, str) or exception not in {
+            "JSONDecodeError", "UnicodeDecodeError", "TypeError", "ValueError", "AttributeError",
+            "TimeoutError", "OSError", "BrokenPipeError", "ConnectionResetError", "ConnectionAbortedError",
+            "PermissionError", "FileNotFoundError", "ProcessLookupError",
+        }:
+            exception = "unknown"
         logging.getLogger(__name__).warning(
-            "native_bridge_failed request_id=%s target=%s code=%s status=%s; no replay",
-            request_id, target_id, code, status)
+            "native_bridge_failed request_id=%s target=%s code=%s status=%s diagnostic_stage=%s exception_type=%s; no replay",
+            request_id, target_id, code, status, stage, exception)
         return GatewayError(status, code, message)
 
     def note_bridge_limit(self, target_id, first, request_id):
@@ -524,6 +537,8 @@ class NativeMessages:
             raise GatewayError(400, "unsupported_protocol", "完整原生模型池当前使用Anthropic Messages入口")
         try:
             self.codec.read(body)  # 在启动任何外部动作前验证协议形状。
+            from .claude_bridge import coalesce_history
+            body = coalesce_history(body)
             tools = body.get("tools", [])
             if (not isinstance(tools, list) or any(not isinstance(tool, dict)
                     or not isinstance(tool.get("name"), str) or not tool["name"] for tool in tools)

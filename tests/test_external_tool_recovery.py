@@ -7,9 +7,10 @@ import pytest
 from test_claude_bridge import body, client_for, make_app
 
 
+@pytest.mark.parametrize("fragmented", [False, True])
 @pytest.mark.parametrize("question", ["none", "merged", "separate"])
 @pytest.mark.parametrize("readonly_catalog", [False, True])
-def test_completed_http_results_recover_readonly_beside_an_unrelated_live_round(tmp_path, monkeypatch, question, readonly_catalog):
+def test_completed_http_results_recover_readonly_beside_an_unrelated_live_round(tmp_path, monkeypatch, question, readonly_catalog, fragmented):
     async def scenario():
         app = make_app(tmp_path, monkeypatch)
         gateway = app.state.gateway
@@ -28,6 +29,10 @@ def test_completed_http_results_recover_readonly_beside_an_unrelated_live_round(
                     {"role": "assistant", "content": [external_call]},
                     {"role": "user", "content": [{"type": "tool_result", "tool_use_id": external_call["id"], "content": "completed external result"}]},
                 ]
+                if fragmented:
+                    # 同一逻辑回合被前端拆成文本、工具、文本三个 assistant 条目。
+                    history["messages"].insert(-2, {"role": "assistant", "content": "before tool"})
+                    history["messages"].insert(-1, {"role": "assistant", "content": "after tool"})
                 if question == "merged":
                     history["messages"][-1]["content"].append({"type": "text", "text": "Read the completed result only."})
                 elif question == "separate":

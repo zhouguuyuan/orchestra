@@ -17,7 +17,7 @@ from .types import (
     WindowSpec,
 )
 
-__version__ = "0.1.11"
+__version__ = "0.1.12"
 
 __all__ = [
     "GatewayConfig",

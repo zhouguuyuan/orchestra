@@ -63,6 +63,7 @@ class NativeSession:
         self.plugin_session = None  # transport=plugin 时的同进程 SeatMux 会话；不伪造 process
         self.account = None
         self.pending = set()
+        self.http_round = None
         self.tools = None
         self.lock = asyncio.Lock()
         self.timer = None
@@ -356,6 +357,8 @@ class NativeMessages:
         if session.lock.locked():
             raise GatewayError(409, "native_session_busy", "同一完整池会话已有在途请求")
         await session.lock.acquire()
+        # 工具停止后允许立即续接；旧流晚到的失败只能清理自己这一轮。
+        round_owner = session.http_round = object()
         if session.timer:
             session.timer.cancel()
             session.timer = None
@@ -375,6 +378,9 @@ class NativeMessages:
         async def finish(parked):
             nonlocal finished
             if finished:
+                if (not parked and session.http_round is round_owner
+                        and self.sessions.get(key) is session):
+                    await self.remove(key, session)
                 return
             finished = True
             session.lock.release()
@@ -424,6 +430,7 @@ class NativeMessages:
                 # HTTP 头已发出后不能再抛成 ASGI 断流；保留已转发的上游 error，
                 # 没有 error 帧时补一个失败帧，不伪造 message_stop 或重新请求。
                 if not upstream_error:
+                    upstream_error = True
                     renderer = self.codec.stream_renderer(body["model"])
                     for frame in renderer.feed(Event("error", status=getattr(exc, "status", 502),
                             code=getattr(exc, "code", "upstream_stream_failed"),

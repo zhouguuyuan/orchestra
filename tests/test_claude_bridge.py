@@ -107,6 +107,42 @@ def client_for(app):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1')
 
 
+def test_native_history_omits_old_tool_images_before_cli_launch(tmp_path, monkeypatch):
+    async def scenario():
+        app = make_app(tmp_path, monkeypatch, mode='text')
+        try:
+            request = body()
+            old_call = {'type': 'tool_use', 'id': 'old-read', 'name': 'Read', 'input': {'file_path': 'old.png'}}
+            image = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png',
+                                                 'data': 'aGVsbG8h' * 140_000}}
+            old_result = {'type': 'tool_result', 'tool_use_id': old_call['id'], 'is_error': False,
+                          'content': [image, {'type': 'text', 'text': 'Original caption'}]}
+            new_call = {**old_call, 'id': 'current-read', 'input': {'file_path': 'current.txt'}}
+            latest = [{'role': 'assistant', 'content': [new_call]},
+                      {'role': 'user', 'content': [
+                          {'type': 'tool_result', 'tool_use_id': new_call['id'], 'content': 'Current result'},
+                          {'type': 'text', 'text': 'Continue here.'}]}]
+            request['messages'] += [
+                {'role': 'assistant', 'content': [
+                    {'type': 'thinking', 'thinking': '', 'signature': 'old signature'}, old_call]},
+                {'role': 'user', 'content': [old_result]},
+                *latest,
+            ]
+            async with client_for(app) as client:
+                response = await client.post('/v1/messages', json=request)
+            assert response.status_code == 200, response.text
+            sent = json.loads((tmp_path / 'request.json').read_text())['messages']
+            assert sent[1]['content'] == [old_call]
+            block = sent[2]['content'][0]
+            assert block['tool_use_id'] == old_call['id'] and block['is_error'] is False
+            assert block['content'][0]['type'] == 'text' and '图像保留在前端历史中' in block['content'][0]['text']
+            assert block['content'][1] == old_result['content'][1]
+            assert sent[-2:] == latest
+        finally:
+            await app.state.gateway.aclose()
+    asyncio.run(scenario())
+
+
 def install_backup(app):
     calls = []
     async def response(request):

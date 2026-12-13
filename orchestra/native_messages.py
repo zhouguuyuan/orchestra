@@ -385,9 +385,12 @@ class NativeMessages:
                 first = await session.start(body)
             if first.get("type") not in {"ready", "error"}:
                 raise GatewayError(502, "native_continuation_failed", "Claude 工具搜索续接没有返回有效的启动事件")
-        except BaseException:
+        except BaseException as exc:
             session.lock.release()
             await self.remove(key, session)
+            if isinstance(exc, (OSError, ValueError, TypeError, TimeoutError)):
+                raise GatewayError(502, "native_continuation_failed",
+                                   "Claude 工具搜索续接启动失败；未重放工具或切换目标") from exc
             raise
         session.pending.clear()
         return session, first
@@ -607,7 +610,11 @@ class NativeMessages:
             matches = [(candidate_key, candidate) for candidate_key, candidate in self.sessions.items()
                        if candidate_key[:2] == scope and candidate.pending == result_ids]
             if len(matches) != 1:
-                from .claude_bridge import bridges, completed_tool_recovery, importable_history
+                from .claude_bridge import (
+                    bridges,
+                    completed_tool_recovery,
+                    importable_history,
+                )
 
                 targets = self.gateway.cfg.execution_targets
                 pool = self.gateway.cfg.model_pools.get(body["model"], ())

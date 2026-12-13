@@ -1697,7 +1697,7 @@ class Gateway:
                 saw_events = True
                 if usage_collector is not None:
                     usage_collector.add(data)
-                event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
+                event = responses_state.observe(data) if responses_state is not None else _stream_envelope_event(data, adapter.protocol)
                 if event is not None:
                     observer.add(event)
             return [chunk]
@@ -1783,11 +1783,13 @@ class Gateway:
                     for data in splitter.flush():
                         if usage_collector is not None:
                             usage_collector.add(data)
-                        event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
+                        event = responses_state.observe(data) if responses_state is not None else _stream_envelope_event(data, adapter.protocol)
                         if event is not None:
                             observer.add(event)
                     if responses_state is not None and not responses_state.terminal and observer.error is None:
                         raise RuntimeError("Responses SSE 缺少终态；不重放请求")
+                    if adapter.protocol == PROTOCOL_ANTHROPIC and not observer.stop_raw and observer.error is None:
+                        raise RuntimeError("Anthropic SSE 缺少结束事件；不重放请求")
                 if observer.error is not None:
                     status, eclass = _stream_error_status(observer.error)
                     raise RuntimeError(f"上游流内错误：{observer.error.text}")
@@ -2186,10 +2188,20 @@ def _ir_thinking_only(result) -> bool:
     return has_thinking and not has_text and not has_tool
 
 
-def _stream_error_event(data: str) -> Event | None:
-    """原生流只观察错误信封，不经语义 codec、更不重写字节。"""
+def _stream_envelope_event(data: str, protocol: str) -> Event | None:
+    """透明流只观察错误/终态，不经语义 codec、更不重写原始字节。"""
     payload = _safe_json(data.encode("utf-8"))
-    if not isinstance(payload, dict) or not (payload.get("error") or payload.get("type") == "error"):
+    if not isinstance(payload, dict):
+        return None
+    if not (payload.get("error") or payload.get("type") == "error"):
+        if protocol == PROTOCOL_ANTHROPIC:
+            if payload.get("type") == "message_stop":
+                return Event("stop", text="message_stop")
+            delta = payload.get("delta")
+            if payload.get("type") == "message_delta" and isinstance(delta, dict):
+                reason = delta.get("stop_reason")
+                if isinstance(reason, str) and reason.strip():
+                    return Event("stop", text=reason)
         return None
     error = payload.get("error") or {}
     if not isinstance(error, dict):

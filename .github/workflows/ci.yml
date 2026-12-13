@@ -37,6 +37,8 @@ jobs:
         run: python -m pytest tests/test_btw_isolation.py -q
       - name: Check native usage and stream cleanup boundaries
         run: python -m pytest tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py -q
+      - name: Check transparent Anthropic stream termination
+        run: python -m pytest tests/test_anthropic_stream_eof.py -q
       - name: Check billing configuration and paid fallback safety
         run: python -m pytest tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py -q
       - name: Check deployment evidence and owned restart boundaries

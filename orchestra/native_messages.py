@@ -552,6 +552,8 @@ class NativeMessages:
             ids = [result.get("tool_use_id") for result in results]
             if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
                     or len(set(ids)) != len(ids)):
+                logging.getLogger(__name__).warning(
+                    "native_tool_result_rejected request_id=%s reason=invalid_tool_ids result_count=%d", request_id, len(ids))
                 raise GatewayError(400, "invalid_tool_result", "工具ID须为唯一的非空字符串")
             result_ids = set(ids)
             if _readonly_snapshot(body, result_ids, tools, choice):
@@ -566,19 +568,41 @@ class NativeMessages:
 
                 targets = self.gateway.cfg.execution_targets
                 pool = self.gateway.cfg.model_pools.get(body["model"], ())
-                can_import = (
-                    any(bridges(self.gateway.cfg, targets[item]) for item in pool)
-                    and not any(candidate_key[:2] == scope or result_ids.intersection(candidate.pending)
-                                for candidate_key, candidate in self.sessions.items())
-                )
+                bridge_available = any(bridges(self.gateway.cfg, targets[item]) for item in pool)
+                scope_conflicts = sum(candidate_key[:2] == scope for candidate_key in self.sessions)
+                id_conflicts = sum(bool(result_ids.intersection(candidate.pending))
+                                   for candidate in self.sessions.values())
+                can_import = bridge_available and not (scope_conflicts or id_conflicts)
+                known_ids = all(_CLAUDE_TOOL_ID.fullmatch(call_id) for call_id in result_ids)
+                complete_history = _matches_latest_tool_calls(body["messages"], result_ids)
+                # 完整旧结果的纯文本恢复不持有任何活工具。无关并发任务共享owner，
+                # 不应因此互斥；仍拒绝与任意活会话重叠的ID，绝不消费别人的pending。
                 recover_completed_tools = (
-                    can_import and choice["type"] in {"auto", "none"}
-                    and all(_CLAUDE_TOOL_ID.fullmatch(call_id) for call_id in result_ids)
-                    and _matches_latest_tool_calls(body["messages"], result_ids)
+                    bridge_available and not id_conflicts and choice["type"] in {"auto", "none"}
+                    and known_ids and complete_history
                 )
                 if recover_completed_tools:
                     body = completed_tool_recovery(body)
                 elif not (can_import and importable_history(body, results)):
+                    if len(matches) > 1:
+                        reason = "ambiguous_active_matches"
+                    elif id_conflicts:
+                        reason = "active_tool_id_conflict"
+                    elif not bridge_available:
+                        reason = "bridge_unavailable"
+                    elif choice["type"] not in {"auto", "none"}:
+                        reason = "required_tool_choice"
+                    elif not complete_history:
+                        reason = "incomplete_tool_history"
+                    elif not known_ids:
+                        reason = "unrecognized_tool_id"
+                    elif scope_conflicts:
+                        reason = "active_scope_conflict"
+                    else:
+                        reason = "unimportable_history"
+                    logging.getLogger(__name__).warning(
+                        "native_tool_result_rejected request_id=%s reason=%s matches=%d scope_conflicts=%d id_conflicts=%d",
+                        request_id, reason, len(matches), scope_conflicts, id_conflicts)
                     raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
             else:
                 key, session = matches[0]

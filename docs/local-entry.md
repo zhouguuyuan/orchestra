@@ -4,7 +4,7 @@
 
 ## 部署场景与统一入口
 
-当前常驻部署面向 Linux 用户级 systemd，不宣称 Windows、无 systemd 容器或系统级服务已经适配。安装包更新和实例发布是两件事：先通过已有安装渠道升级包，再用 `deploy --restart` 重载受影响实例；不要把启动健康检查当作模型验收。
+常驻部署使用 Linux 用户级 systemd；无 systemd 可用 `orchestra run` 前台持有，不宣称 Windows 或系统级服务已适配。安装包更新和实例发布是两件事：先通过已有安装渠道升级包，再用 `deploy --restart` 重载受影响实例；不要把启动健康检查当作模型验收。
 
 ```bash
 # 本机首次安装；空配置只启动设置控制台，不改 Claude Code
@@ -37,6 +37,25 @@ orchestra deploy --restart
 `doctor`、`deploy --check`、`GET /admin/deployment` 不写文件、不刷新账号、不调用模型。输出分开说明实例状态、运行配置/候选差异、客户端字段是否匹配和未知的生成验收；仅输出漂移的键名，不输出凭据值。运行中服务返回活动原生会话计数；明确有活动会话时，`restart/publish/deploy --restart` 在重启前拒绝。旧版接口缺失时报告未知，升级旧服务前须核对在途进程，不能把未知当作零会话。
 
 前端“部署与接入”支持本机、远程仅服务和多实例场景切换、复制实例命令、失败重试和私有备份位置；刷新只有 GET。原生桥开关、目标和池的按钮只保存受 CAS 保护的候选，不安装插件、自动认证、发布或重启自身。首次配置可通过页面创建缺失 canonical 池；已有 legacy alias 不被隐式迁移。
+
+## 无 systemd、远程常驻与卸载
+
+| 场景 | 命令 | 限制 |
+| --- | --- | --- |
+| 桌面 | `orchestra deploy --mode local` | 合并自有接入字段，不改变原生权限 |
+| SSH 无头 | `orchestra deploy --mode service-only` | loopback + SSH；不改访问者电脑设置 |
+| 无 user manager / WSL / CI | `orchestra run --config /absolute/providers.yaml --ledger /absolute/ledger.sqlite3 --port 18990` | 前台持有，配置须先由正常配置入口产生 |
+| 多实例 | `--home /absolute/instance` | 各自 unit、配置、账本与端口 |
+
+`orchestra health --port 18990` 提供真实 HTTP 检查与 0/1 退出码；已登记实例可省略端口并指定 `--home`。前台 run 不创建常驻 unit、不修改客户端设置，也不启动模型。不要让 systemd 和前台同时写同一账本。停止前台用 SIGTERM，当前业务结果仍以原生任务记录为准。
+
+doctor 和 `/channels` 输出来自实例登记的 SSH 转发命令、自启、active、linger、安装来源和回滚提示。SSH 隧道在本地电脑运行；本地端口冲突可调整 `-L` 左端端口，并同步调整客户端地址。**不要公开反代此管理面。** 需要未登录也常驻时明确 `orchestra deploy --enable-linger`，不自动 sudo。CPA 等上游 env 文件未生成时先恢复其合法 producer，不伪造 env；doctor 仅报告文件路径，不读取内容。
+
+升级前结束原生会话，停止实例、备份配置，并用 SQLite backup 保留 WAL、控制状态与亲和性。沿用原安装来源升级，再 `deploy --restart`。同版本本地重装仍需显式重启，版本号不是代码已更新的证明。记录的上一安装来源只提供可复现来源的回滚命令；本地目录内容会变化，不能把同一路径冒充旧版本，请保留旧 wheel/commit。代码回退不回滚额度账本或生产路由。
+
+`orchestra uninstall --home /absolute/instance` 只停用并删除确属本实例的 unit 和服务登记，保留配置、账本、候选及备份。客户端仍指向该端口时拒绝：先对照 doctor 返回的私有设置备份，仅撤销自有路由字段，保留部署后新增的 hooks/权限。为避免覆盖用户后续编辑，不做整文件自动恢复。活动原生会话也会阻止卸载。程序包之后按原渠道卸载，不恢复旧网关。
+
+参考 [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) 的参数转义和 [systemd/User](https://wiki.archlinux.org/title/Systemd/User) 的显式 lingering；不引入新的生命周期框架。
 
 ## 日常使用
 

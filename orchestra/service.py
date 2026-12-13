@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import getpass
 import json
 import os
 from pathlib import Path
@@ -49,14 +50,78 @@ def _regular(path):
 
 
 def _systemctl(*arguments):
-    return subprocess.run(["systemctl", "--user", *arguments], capture_output=True, text=True, timeout=20)
+    try:
+        return subprocess.run(["systemctl", "--user", *arguments], capture_output=True, text=True, timeout=20)
+    except FileNotFoundError:
+        raise RuntimeError(NO_USER_MANAGER) from None
+
+
+NO_USER_MANAGER = ("没有可用的用户级 systemd（容器、WSL、CI 或精简系统常见）；"
+                   "改用前台模式 orchestra run --port PORT，并用 orchestra health 检查")
+
+
+def user_manager():
+    """只读探测 systemd --user 是否可达；容器内缺少 systemctl 或 user bus 时返回 False。"""
+    try:
+        return _systemctl("show-environment").returncode == 0
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def manager_details(state):
+    """unit 启用/运行、drop-in 与 linger；全部只读，未知保持 None。"""
+    result = {"available": user_manager(), "unit_file_state": None, "active_state": None,
+              "drop_ins": [], "linger": None}
+    if result["available"] and state:
+        observed = _systemctl("show", state["unit"], "-p", "UnitFileState,ActiveState,DropInPaths")
+        if observed.returncode == 0:
+            values = dict(line.split("=", 1) for line in observed.stdout.splitlines() if "=" in line)
+            result["unit_file_state"] = values.get("UnitFileState") or None
+            result["active_state"] = values.get("ActiveState") or None
+            result["drop_ins"] = values.get("DropInPaths", "").split()
+    try:
+        observed = subprocess.run(["loginctl", "show-user", getpass.getuser(), "-p", "Linger", "--value"],
+                                  capture_output=True, text=True, timeout=10)
+        if observed.returncode == 0 and observed.stdout.strip() in {"yes", "no"}:
+            result["linger"] = observed.stdout.strip() == "yes"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def enable_linger():
+    """仅在用户显式 --enable-linger 时调用；让未登录时用户服务继续运行。"""
+    try:
+        result = subprocess.run(["loginctl", "enable-linger", getpass.getuser()],
+                                capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("无法执行 loginctl enable-linger；请让管理员运行 sudo loginctl enable-linger "
+                           + getpass.getuser()) from None
+    if result.returncode:
+        raise RuntimeError("loginctl enable-linger 失败（可能需要管理员授权）：" + result.stderr.strip()[:200])
+
+
+def port_in_use(port):
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def probe_health(port):
+    """前台模式与容器健康检查共用；只 GET /healthz。"""
+    try:
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/healthz", timeout=2) as response:
+            body = json.loads(response.read() or b"{}")
+            return response.status == 200 and isinstance(body, dict) and body.get("ok") is True
+    except (OSError, ValueError):
+        return False
 
 
 def _quote(value):
     text = str(value)
     if any(ord(c) < 32 for c in text):
         raise ValueError("服务路径不能包含控制字符")
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace('$', '$$') + '"'
 
 
 def _state(home):
@@ -85,8 +150,13 @@ def status(home):
     state = _state(home)
     if state is None:
         return {"status": "off", "running": False, "home": str(home), "configured": False}
-    observed = _systemctl("is-active", state["unit"])
-    active = observed.returncode == 0 and observed.stdout.strip() == "active"
+    try:
+        observed = _systemctl("is-active", state["unit"])
+        active = observed.returncode == 0 and observed.stdout.strip() == "active"
+        if observed.returncode and not observed.stdout.strip():
+            active = None  # user bus 无法连接，不把缺少输出当作停止证明。
+    except RuntimeError:
+        active = None  # 没有用户管理器：unit 状态未知，不当作已停止的证明。
     ready = False
     if active:
         try:
@@ -94,7 +164,10 @@ def status(home):
                 ready = response.status == 200
         except OSError:
             pass
-    return {"status": "ready" if ready else ("starting" if active else "off"), "running": active,
+    extra = {} if active else {"port_in_use": port_in_use(state["port"])}
+    if active is None:
+        extra["service_manager"] = "unavailable"
+    return extra | {"status": "ready" if ready else ("unknown" if active is None else "starting" if active else "off"), "running": active,
             "url": f"http://127.0.0.1:{state['port']}", "home": str(home), "unit": state["unit"],
             "config": state["config"], "ledger": state.get("ledger", str(home / "ledger.sqlite3")),
             "configured": None, "provider_status": "not_verified"}
@@ -126,8 +199,8 @@ def configure(home, *, config, ledger):
     state = _state(home)
     if state is None:
         raise ValueError("尚未登记实例；先运行 orchestra on")
-    if status(home)["running"]:
-        raise ValueError("请先运行 orchestra off，停止写入后再迁移配置和账本")
+    if status(home)["running"] is not False:
+        raise ValueError("服务仍在运行或状态未知；请先运行 orchestra off，确认停止写入后再迁移配置和账本")
     configuration = Path(config).expanduser().absolute()
     ledger = Path(ledger).expanduser().absolute()
     _regular(configuration)
@@ -168,6 +241,8 @@ def on(home, *, config=None, port=0, ledger=None):
             stream.write("settings:\n  env_file: ''\nproviders: {}\nmodel_aliases: {}\n")
         configuration.chmod(0o600)
     if state is None:
+        if not user_manager():
+            raise RuntimeError(NO_USER_MANAGER)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", port))
             selected_port = listener.getsockname()[1]
@@ -220,8 +295,8 @@ def off(home):
     if result.returncode:
         raise RuntimeError("服务停止未确认；检查 systemctl --user status " + state["unit"])
     observed = status(home)
-    if observed["running"]:
-        raise RuntimeError("服务仍在运行；不能把请求已发送当作停止成功")
+    if observed["running"] is not False:
+        raise RuntimeError("服务仍在运行或停止状态未知；不能把请求已发送当作停止成功")
     return observed | {"changed": True}
 
 
@@ -291,7 +366,7 @@ def publish(home):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Orchestra 常驻服务；部署就绪后自动绑定 Claude Code，不接管既有网关")
-    parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor"))
+    parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor", "run", "health", "uninstall"))
     parser.add_argument("--home", type=Path, default=default_home())
     parser.add_argument("--config", type=Path)
     parser.add_argument("--ledger", type=Path, help="显式复用既有账本；不复制或重置额度数据")
@@ -300,9 +375,29 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("local", "service-only"), help="deploy：持久保存本机接入或仅服务模式；SSH 首次部署默认仅服务")
     parser.add_argument("--check", action="store_true", help="deploy：只读检查，不创建目录、发布、重启或修改设置")
     parser.add_argument("--restart", action="store_true", help="deploy：重载已升级的服务代码；存在活动原生会话时拒绝")
+    parser.add_argument('--enable-linger', action='store_true', help='显式允许注销后常驻，仅与 deploy/on 同用')
     args = parser.parse_args(argv)
     home = args.home.expanduser().absolute()
     try:
+        if args.enable_linger and args.action not in {'deploy', 'on'}:
+            raise ValueError('--enable-linger 仅用于 deploy/on')
+        if args.action == 'health':
+            state = _state(home)
+            port = args.port or (state['port'] if state else 0)
+            healthy = 1 <= port <= 65535 and probe_health(port)
+            print(json.dumps({'status': 'healthy' if healthy else 'unhealthy', 'port': port, 'generation_verified': False}))
+            return 0 if healthy else 1
+        if args.action == 'run':
+            state = _state(home)
+            configuration = args.config or (Path(state['config']) if state else home / 'providers.yaml')
+            ledger = args.ledger or (Path(state.get('ledger', home / 'ledger.sqlite3')) if state else home / 'ledger.sqlite3')
+            port = args.port or (state['port'] if state else 0)
+            if not 1 <= port <= 65535:
+                raise ValueError('前台运行需显式 --port 1–65535（或使用已登记端口）')
+            if state and status(home)['running'] is not False:
+                raise ValueError('已登记服务正在运行或状态未知；先确认 off，避免并发写入同一账本')
+            from .service_runner import main as run_service
+            return run_service(['--config', str(configuration), '--ledger', str(ledger), '--port', str(port), '--setup-mode'])
         if args.action == "doctor" or (args.action == "deploy" and args.check):
             from .deployment import describe, runtime_snapshot
 
@@ -338,6 +433,26 @@ def main(argv=None):
                                 ledger=args.ledger, restart=args.restart)
             elif args.action == "on":
                 result = on(home, config=args.config, port=args.port, ledger=args.ledger)
+            elif args.action == "uninstall":
+                state = _state(home)
+                if state is None:
+                    result = {'status': 'uninstalled', 'changed': False, 'data_preserved': True}
+                else:
+                    from .deployment import ensure_restart_safe
+                    from .client_settings import settings_path
+                    path = settings_path(state)
+                    if path.is_file():
+                        settings = json.loads(path.read_text())
+                        if settings.get('env', {}).get('ANTHROPIC_BASE_URL') == f"http://127.0.0.1:{state['port']}":
+                            raise ValueError('客户端仍指向本实例；先按 doctor 的私有设置备份撤销接入字段，保留之后新增的 hooks/权限，再卸载')
+                    ensure_restart_safe(home)
+                    off(home)
+                    Path(state['unit_path']).unlink()
+                    reloaded = _systemctl('daemon-reload')
+                    if reloaded.returncode:
+                        raise RuntimeError('unit 已移除但 daemon-reload 失败；保留登记便于恢复')
+                    (home / 'service.json').unlink()
+                    result = {'status': 'uninstalled', 'changed': True, 'data_preserved': True, 'home': str(home)}
             elif args.action == "off":
                 result = off(home)
             elif args.action == "restart":
@@ -372,6 +487,9 @@ def main(argv=None):
                         raise RuntimeError("服务已就绪，但 Claude Code 设置同步失败：" + str(exc)) from None
                 else:
                     result["client_settings"] = {"status": "skipped", "reason": "service_not_ready", "changed": False}
+        if args.enable_linger:
+            enable_linger()
+            result['linger_enabled'] = True
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

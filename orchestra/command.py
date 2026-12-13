@@ -6,7 +6,7 @@ import sys
 
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments and arguments[0] in {"on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor"}:
+    if arguments and arguments[0] in {"on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor", "run", "health", "uninstall"}:
         # 旧账本看板仍可显式使用 orchestra status --config PATH。
         if arguments[0] != "status" or "--config" not in arguments:
             from .service import main as service_main

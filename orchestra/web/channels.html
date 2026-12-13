@@ -389,7 +389,7 @@ load();loadExecutionDirectory();loadQuota();
 <script>
 (()=>{
   let deployment=null,scenarioChosen=false;
-  const labels={ready:'已通过本机健康检查',starting:'启动中，尚未就绪',off:'已停止',unmanaged:'未登记或登记不匹配',configured:'已载入运行配置',setup:'首次设置，尚无模型配置',invalid:'配置检查未通过',bound:'接入字段与本实例一致',drifted:'接入字段已漂移',missing:'尚无客户端设置文件',skipped:'未接管客户端',error:'设置无法读取或格式无效'};
+  const labels={foreground:'前台运行（未安装常驻 unit）',ready:'已通过本机健康检查',starting:'启动中，尚未就绪',off:'已停止',unmanaged:'未登记或登记不匹配',configured:'已载入运行配置',setup:'首次设置，尚无模型配置',invalid:'配置检查未通过',bound:'接入字段与本实例一致',drifted:'接入字段已漂移',missing:'尚无客户端设置文件',skipped:'未接管客户端',error:'设置无法读取或格式无效'};
   function drawDeployment(){
     const scenario=$('deployment-scenario').value,local=scenario==='local';
     $('deployment-scenario-help').textContent=local?'部署就绪后自动合并本机 Claude Code 的接入字段，保留 hooks、权限与插件。':'仅部署当前实例，不修改 Claude Code。'+(scenario==='remote'?'浏览器不能修改访问者电脑；服务器上的 127.0.0.1 也不是访问者电脑的端点。需按实际网络环境使用 SSH 隧道。':'旁路实例不会抢占默认客户端；命令绑定所选实例，端口来自其登记。');
@@ -405,6 +405,15 @@ load();loadExecutionDirectory();loadQuota();
     $('deployment-generation').textContent=runtime.generation_verified===true?'此接口不提供生成验收，请核对独立任务证据':'未验证；服务就绪、已绑定或已登录都不代表真实模型任务成功';
     const details=$('deployment-details');details.replaceChildren();
     for(const [label,value]of [['本实例端点（服务主机）',instance.url],['实例目录',instance.home],['运行配置',instance.config],['Claude Code 设置（服务主机）',client.path],['私有设置备份',client.backup],['只读检查命令',deployment.commands?.check],['已安装版本',instance.version],['运行进程版本',instance.running_version]])if(typeof value==='string'&&value){details.append(textElement('dt',label),textElement('dd',value));}
+    const manager=deployment.system?.service_manager??{};
+    for(const [label,value]of [['服务管理器',manager.available===true?'systemd --user':manager.available===false?'不可用；使用前台运行':'未知'],['自启',manager.unit_file_state??'未知'],['服务状态',manager.active_state??'未知'],['注销后常驻',manager.linger===true?'已启用':manager.linger===false?'未启用':'未知']])details.append(textElement('dt',label),textElement('dd',value));
+    const commandLabels={ssh_tunnel:'SSH 隧道（在本地电脑执行）',remote_client:'隧道后的客户端（本地电脑）',foreground:'无 systemd 前台运行',health:'健康检查',upgrade:'升级',rollback:'回滚',uninstall:'卸载服务（保留配置、账本和备份）',linger:'显式启用常驻'};
+    for(const [key,label]of Object.entries(commandLabels)){
+      const value=deployment.commands?.[key];if(typeof value!=='string')continue;
+      const entry=textElement('dd',''),pre=textElement('pre',value),button=textElement('button','复制');pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';
+      button.type='button';button.onclick=async()=>{try{await navigator.clipboard.writeText(value);note('命令已复制，未执行。');}catch{note('复制失败，请手动选择命令。',true);}};
+      entry.append(pre,button);details.append(textElement('dt',label),entry);
+    }
     const warnings=Array.isArray(deployment.warnings)?deployment.warnings.filter(value=>typeof value==='string'):[];
     if(runtime.restart_safe===false||runtime.active_native_sessions>0)warnings.unshift('活动原生会话尚未结束。不要重启服务，否则会中断工具续接；等待当前任务结束后再升级。');
     if(runtime.restart_safe===null||runtime.restart_safe===undefined)warnings.push('重启安全状态未知；升级前先确认没有在途原生任务。');

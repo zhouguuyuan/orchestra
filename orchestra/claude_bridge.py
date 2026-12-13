@@ -58,7 +58,7 @@ def _clip_tool_result(block):
     return {**block, "content": content} if content != block.get("content") else block
 
 
-def _omit_historical_tool_image(block):
+def _omit_tool_image(block):
     content = block.get("content")
     if block.get("type") != "tool_result" or not isinstance(content, list):
         return block
@@ -69,6 +69,19 @@ def _omit_historical_tool_image(block):
         if isinstance(part, dict) and part.get("type") == "image" else part
         for part in content
     ]}
+
+
+def completed_tool_recovery(body):
+    """Start a reply from caller-supplied results without offering tools."""
+    messages = list(body["messages"])
+    last_assistant = max(i for i, message in enumerate(messages) if message.get("role") == "assistant")
+    for index in range(last_assistant + 1, len(messages)):
+        message = messages[index]
+        if message.get("role") == "user" and isinstance(message.get("content"), list):
+            messages[index] = {**message, "content": [
+                _omit_tool_image(block) if isinstance(block, dict) else block for block in message["content"]
+            ]}
+    return {**body, "messages": messages, "tools": [], "tool_choice": {"type": "none"}}
 
 
 def _native_history(body):
@@ -95,7 +108,7 @@ def _native_history(body):
         message = messages[index]
         content = message.get("content")
         if message.get("role") == "user" and isinstance(content, list):
-            visible_content = [_omit_historical_tool_image(block) if isinstance(block, dict) else block
+            visible_content = [_omit_tool_image(block) if isinstance(block, dict) else block
                                for block in content]
             if visible_content != content:
                 messages[index] = {**message, "content": visible_content}

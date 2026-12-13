@@ -446,6 +446,38 @@ class NativeMessages:
         result.stream = NativeResponseStream(stream(), abort)
         return result
 
+    async def recover_on_plan(self, target, body, headers, query, request_id, request_context):
+        from .claude_bridge import completed_tool_http_prompt
+        from .engine import GatewayError
+
+        # Send prior calls as text so the HTTP provider has neither callable tools
+        # nor protocol-level pending calls. Validate the full reply before exposing it.
+        recovery = {key: body[key] for key in ("system", "max_tokens", "metadata") if key in body}
+        recovery.update(model=target.alias, stream=False,
+                        messages=[{"role": "user", "content": completed_tool_http_prompt(body)}])
+        result = await self.gateway.handle("anthropic", recovery, headers, query,
+            request_id=request_id, request_context=request_context)
+        reply = self.codec.read_response(result.body or {})
+        if not reply.text().strip() or reply.tool_calls() or reply.stop_raw == "tool_use":
+            raise GatewayError(502, "native_recovery_invalid_response", "Plan 后继未完成纯文本工具续接")
+        reply.parts = [part for part in reply.parts if part.kind == "text"]
+        result.decision_reason = "canonical-plan-history:" + target.id
+        if not body.get("stream"):
+            result.body = self.codec.render(reply, body["model"])
+            return result
+
+        async def stream():
+            usage = reply.usage if reply.saw_usage else None
+            events = [Event("start", id=reply.id, model=reply.model, usage=usage),
+                      *(Event("text", text=part.as_text()) for part in reply.parts),
+                      Event("usage", usage=usage), Event("stop", stop=reply.stop, text=reply.stop_raw)]
+            for frame in self.codec.render_stream(events, body["model"]):
+                yield frame
+
+        result.body = None
+        result.stream = stream()
+        return result
+
     def bridge_failure(self, target_id, event, request_id):
         from .engine import GatewayError
 
@@ -554,12 +586,17 @@ class NativeMessages:
             return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
         if session is None:
             order = self.gateway.cfg.model_pools[body["model"]]
+            recovery_limit = None
             for target_id in order:
                 target = self.gateway.cfg.execution_targets[target_id]
                 from .claude_bridge import ClaudeBridgeSession, bridges
 
                 if bridges(self.gateway.cfg, target):
-                    if self.cooldowns.get(target_id, 0) > time.time():
+                    cooldown = self.cooldowns.get(target_id, 0) - time.time()
+                    if cooldown > 0:
+                        if recover_completed_tools:
+                            recovery_limit = GatewayError(429, "rate_limit", "Claude 原生通道正在额度冷却",
+                                                          retry_after_s=cooldown)
                         continue
                     try:
                         session = ClaudeBridgeSession(target)
@@ -583,11 +620,16 @@ class NativeMessages:
                     if first.get("safe_fallback") is True:
                         self.note_bridge_limit(target_id, first, request_id)
                         if recover_completed_tools:
-                            raise self.bridge_failure(target_id, first, request_id)
+                            recovery_limit = self.bridge_failure(target_id, first, request_id)
                         session = None
                         continue
                     raise self.bridge_failure(target_id, first, request_id)
                 if recover_completed_tools:
+                    spec = self.gateway.cfg.providers.get(target.provider)
+                    if spec is not None and spec.is_plan:
+                        eligible, _ = self.gateway.router.task_admission(spec, spec.models[target.model], time.time())
+                        if eligible:
+                            return await self.recover_on_plan(target, body, headers, query, request_id, request_context)
                     continue
                 if target.native_session_only:
                     # 仅原生会话的可选渠道不冒充 ACP/HTTP，也不借用 SeatMux 认证。
@@ -660,6 +702,8 @@ class NativeMessages:
                         raise GatewayError(502, "native_start_failed", f"SeatMux模型会话启动失败：{exc}") from exc
                     raise
             if session is None:
+                if recovery_limit is not None:
+                    raise recovery_limit
                 raise GatewayError(503, "no_target_available", "完整池没有可准入目标")
         else:
             if session.lock.locked():

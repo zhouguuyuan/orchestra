@@ -25,6 +25,25 @@ def _catalog(tools):
             for tool in sorted(tools, key=lambda item: item["name"])}
 
 
+def _tool_search_expansion(session, previous, current, results):
+    """Accept only custom tools referenced by the pending ToolSearch result."""
+    if (session.target.channel != "claude-official" or session.choice["type"] != "auto"
+            or len(results) != 1):
+        return False
+    result = results[0]
+    if (getattr(session, "pending_tool", None) != (result["tool_use_id"], "ToolSearch")
+            or result.get("is_error") or not isinstance(result.get("content"), list)):
+        return False
+    added = current.keys() - previous.keys()
+    if (not added or any(current.get(name) != tool for name, tool in previous.items())
+            or any(current[name].get("type", "custom") != "custom" for name in added)):
+        return False
+    references = {block["tool_name"] for block in result["content"]
+                  if isinstance(block, dict) and block.get("type") == "tool_reference"
+                  and isinstance(block.get("tool_name"), str)}
+    return added <= references
+
+
 class NativeResponseStream:
     """即使HTTP响应尚未开始迭代，关闭也必须释放原生会话。"""
 
@@ -346,6 +365,32 @@ class NativeMessages:
 
         handle = asyncio.get_running_loop().call_later(delay, fire)
         session.timer = handle
+
+    async def _continue_tool_search(self, key, previous, body):
+        from .claude_bridge import ClaudeBridgeSession
+        from .engine import GatewayError
+
+        try:
+            session = ClaudeBridgeSession(previous.target, previous.spec.timeout)
+        except ValueError as exc:
+            raise GatewayError(503, "native_plugin_unavailable", str(exc)) from exc
+        await session.lock.acquire()
+        # Keep the outstanding ID registered while replacing the CLI. The new
+        # process imports the completed result as history and offers the new tools.
+        session.pending.update(previous.pending)
+        self.sessions[key] = session
+        try:
+            await previous.close()
+            async with asyncio.timeout(session.spec.timeout):
+                first = await session.start(body)
+            if first.get("type") not in {"ready", "error"}:
+                raise GatewayError(502, "native_continuation_failed", "Claude 工具搜索续接没有返回有效的启动事件")
+        except BaseException:
+            session.lock.release()
+            await self.remove(key, session)
+            raise
+        session.pending.clear()
+        return session, first
 
     async def http_target(self, key, session, protocol, body, headers, query, request_id, request_context):
         """HTTP后继也固定到工具轮结束，不能下一轮重新切回SeatMux。"""
@@ -717,31 +762,35 @@ class NativeMessages:
             if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
                     or len(set(ids)) != len(ids) or set(ids) != session.pending):
                 raise GatewayError(400, "invalid_tool_result", "工具ID须为非空字符串，且结果集合须与活动会话匹配")
-            # cache_control等传输注解会随客户端缓存策略变化，不是工具身份变化。
-            if _catalog(tools) != _catalog(session.tools):
-                raise GatewayError(400, "tool_catalog_changed", "活动ACP会话的工具定义已变化；未重放任务")
-            await session.lock.acquire()
-            if session.timer:
-                session.timer.cancel()
-                session.timer = None
-            try:
-                session.tool_seen = False
-                if hasattr(session, "continuation"):
-                    session.continuation(body)
-                for result in results:
-                    content = result.get("content", "")
-                    if isinstance(content, str):
-                        content = [{"type": "text", "text": content}]
-                    await session.send({"type": "tool_result", "id": result["tool_use_id"],
-                        "content": content, "is_error": result.get("is_error", False)})
-                session.pending.clear()
-                first = await session.prefetch() if hasattr(session, "prefetch") else None
-            except BaseException as exc:
-                session.lock.release()
-                await self.remove(key, session)
-                if isinstance(exc, (OSError, ValueError, TypeError, TimeoutError)):
-                    raise GatewayError(502, "native_continuation_failed", "原生会话无法接收工具结果；未重放工具或切换目标") from exc
-                raise
+            previous_catalog, current_catalog = _catalog(session.tools), _catalog(tools)
+            if current_catalog != previous_catalog:
+                if (not _tool_search_expansion(session, previous_catalog, current_catalog, results)
+                        or not _matches_latest_tool_calls(body["messages"], set(ids))):
+                    raise GatewayError(400, "tool_catalog_changed", "活动ACP会话的工具定义已变化；未重放任务")
+                session, first = await self._continue_tool_search(key, session, body)
+            else:
+                await session.lock.acquire()
+                if session.timer:
+                    session.timer.cancel()
+                    session.timer = None
+                try:
+                    session.tool_seen = False
+                    if hasattr(session, "continuation"):
+                        session.continuation(body)
+                    for result in results:
+                        content = result.get("content", "")
+                        if isinstance(content, str):
+                            content = [{"type": "text", "text": content}]
+                        await session.send({"type": "tool_result", "id": result["tool_use_id"],
+                            "content": content, "is_error": result.get("is_error", False)})
+                    session.pending.clear()
+                    first = await session.prefetch() if hasattr(session, "prefetch") else None
+                except BaseException as exc:
+                    session.lock.release()
+                    await self.remove(key, session)
+                    if isinstance(exc, (OSError, ValueError, TypeError, TimeoutError)):
+                        raise GatewayError(502, "native_continuation_failed", "原生会话无法接收工具结果；未重放工具或切换目标") from exc
+                    raise
             if first and first.get("type") == "error":
                 target_id = session.target.id
                 session.lock.release()
@@ -812,6 +861,7 @@ class NativeMessages:
                                 "is_error": failed})
                             continue
                         session.pending.add(event["id"])
+                        session.pending_tool = (event["id"], event["name"])
                         yield Event("tool_start", id=event["id"], name=event["name"])
                         yield Event("tool_args", text=json.dumps(event["input"], ensure_ascii=False))
                         # 在发出终态前交还所有权，客户端收到工具轮后可立即续接。

@@ -12,7 +12,7 @@ from orchestra.quota.ledger import Ledger
 from orchestra.quota.manager import QuotaManager
 from orchestra.router.affinity import AffinityStore
 from orchestra.router.breaker import Breaker
-from orchestra.router.router import NoProviderAvailable, Router
+from orchestra.router.router import QUOTA_BLIND_COOLDOWN_S, NoProviderAvailable, Router
 from orchestra.types import (
     GatewayRequest,
     ModelSpec,
@@ -280,6 +280,34 @@ def test_payg_quota_exhaustion_trips_breaker(tmp_path):
     for _ in range(3):
         r.on_error(payg, "quota_exhausted", now=now)
     assert br.state("payg", now) == "open", "无窗口 PAYG 没有 QuotaManager 封禁点，必须冷却"
+
+
+@pytest.mark.parametrize("retry_after,delay", [(None, QUOTA_BLIND_COOLDOWN_S), (42.0, 42.0)])
+def test_exhausted_last_resort_waits_then_allows_one_probe(tmp_path, retry_after, delay):
+    plan = provider("plan")
+    paid = replace(provider("paid", billing="payg"), last_resort=True)
+    _, router, ledger, _, _, breaker = build(tmp_path, [plan, paid], [("plan", "m"), ("paid", "m")])
+    now = 1_000_000.0
+    try:
+        breaker.open_for(plan.id, delay + 100, now)
+        assert router.select(req(), now=now).provider.id == paid.id
+        router.on_error(paid, "quota_exhausted", retry_after, now=now)
+
+        with pytest.raises(NoProviderAvailable) as same_request:
+            router.select(replace(req(), exclude=frozenset({paid.id})), now=now)
+        assert same_request.value.reasons.count("paid: 本次请求内已失败过") == 1
+
+        with pytest.raises(NoProviderAvailable) as new_request:
+            router.select(req("new"), now=now + delay - 1)
+        assert new_request.value.reasons.count("paid: 额度耗尽（1s 后重新探测）") == 1
+
+        assert router.select(req("probe"), now=now + delay).provider.id == paid.id
+        with pytest.raises(NoProviderAvailable):
+            router.select(req("parallel"), now=now + delay)
+        router.on_success(paid, 0.1)
+        assert router.select(req("after-probe"), now=now + delay + 1).provider.id == paid.id
+    finally:
+        ledger.close()
 
 
 def test_half_open_failure_backs_off_exponentially(tmp_path):

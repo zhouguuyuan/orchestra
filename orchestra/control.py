@@ -220,13 +220,14 @@ class ControlPlane:
         # 只剩一个可用渠道（含兜底）⇒ 单点故障。比「已进兜底」更该提醒：
         # 进兜底说明还有得用，只剩一个是「再坏一个就全停」。
         total_usable = cap.usable_plans + cap.payg_usable
-        solo = total_usable <= 1
+        # 没有配置 HTTP 渠道的原生池，不属于这个 HTTP 容量告警的观测范围。
+        solo = bool(specs) and total_usable <= 1
         if solo and not self._last_provider:
             ev = self._fire(
                 LAST_PROVIDER,
                 CRITICAL,
-                f"全系统只剩 {total_usable} 个可用渠道（Plan 可用 {cap.usable_plans}，"
-                f"兜底可用 {cap.payg_usable}）。它一旦余额/网络出问题，Agent 立刻完全不可用",
+                f"HTTP 池只剩 {total_usable} 个可用渠道（Plan 可用 {cap.usable_plans}，"
+                f"兜底可用 {cap.payg_usable}）。HTTP 请求缺少冗余或已不可用；原生目标状态需独立检查",
                 None,
                 {"usable_plans": cap.usable_plans, "payg_usable": cap.payg_usable},
             )

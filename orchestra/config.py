@@ -204,10 +204,10 @@ class GatewayConfig:
 
     def validate(self) -> None:
         native_only = bool(self.execution_targets) and all(
-            target.native_session_only for target in self.execution_targets.values()
+            target.provider is None for target in self.execution_targets.values()
         )
         if not self.providers and not native_only:
-            raise ConfigError("至少需要一个 provider 或官方原生会话目标")
+            raise ConfigError("至少需要一个 provider 或原生执行目标")
         for pid, spec in self.providers.items():
             if spec.tier < 1:
                 raise ConfigError(f"{pid}: tier 必须是正整数")
@@ -216,7 +216,7 @@ class GatewayConfig:
                 if len(set(names)) != len(names):
                     raise ConfigError(f"{pid}: 窗口名重复 {names}")
         if not self.aliases and not self.groups and not native_only:
-            raise ConfigError("至少需要一个 model_aliases 条目、groups 条目或官方原生会话目标")
+            raise ConfigError("至少需要一个 model_aliases 条目、groups 条目或原生执行目标")
         for alias, a in self.aliases.items():
             if not a.targets:
                 raise ConfigError(f"alias {alias}: 目标为空")

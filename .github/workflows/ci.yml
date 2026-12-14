@@ -37,10 +37,14 @@ jobs:
         run: python -m pytest tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py -q
       - name: Check continuation identity, concurrency and cancellation
         run: python -m pytest tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py -q
-      - name: Check read-only side questions cannot consume main-session tools
-        run: python -m pytest tests/test_btw_isolation.py -q
+      - name: Check read-only side questions and native-only configuration
+        run: python -m pytest tests/test_btw_isolation.py tests/test_native_only_config.py tests/test_control.py -q
+      - name: Check passthrough terminal events, protocol translation and error diagnostics
+        run: python -m pytest tests/test_stream_terminal.py tests/test_gateway_translation.py tests/test_request_error_diagnostics.py -q
       - name: Check native usage and stream cleanup boundaries
         run: python -m pytest tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py -q
+      - name: Check bounded stream memory and incomplete-stream accounting
+        run: python -m pytest tests/test_stream_usage_memory.py -q
       - name: Check billing configuration and paid fallback safety
         run: python -m pytest tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py -q
       - name: Check deployment evidence and owned restart boundaries

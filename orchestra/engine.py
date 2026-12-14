@@ -1686,9 +1686,10 @@ class Gateway:
         splitter = SSESplitter()
         responses_state = ResponsesStreamState() if adapter.protocol == PROTOCOL_RESPONSES else None
         saw_events = False
+        saw_terminal = False
 
         def consume(chunk: bytes) -> list[bytes]:
-            nonlocal saw_events
+            nonlocal saw_events, saw_terminal
             if translator is not None:
                 frames = translator.feed(chunk)
                 saw_events = translator.saw_events
@@ -1698,6 +1699,7 @@ class Gateway:
                 if usage_collector is not None:
                     usage_collector.add(data)
                 event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
+                saw_terminal = saw_terminal or _stream_terminal(adapter.protocol, data)
                 if event is not None:
                     observer.add(event)
             return [chunk]
@@ -1757,7 +1759,7 @@ class Gateway:
         settled = False
 
         async def gen() -> AsyncIterator[bytes]:
-            nonlocal settled
+            nonlocal settled, saw_terminal
             status, eclass = 200, "ok"
             try:
                 # 内部启动哨兵：提前步进生成器，使消费者尚未开始时调用 aclose 也能触发 finally 释放额度
@@ -1784,10 +1786,14 @@ class Gateway:
                         if usage_collector is not None:
                             usage_collector.add(data)
                         event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
+                        saw_terminal = saw_terminal or _stream_terminal(adapter.protocol, data)
                         if event is not None:
                             observer.add(event)
                     if responses_state is not None and not responses_state.terminal and observer.error is None:
                         raise RuntimeError("Responses SSE 缺少终态；不重放请求")
+                    if (adapter.protocol in {PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI}
+                            and not saw_terminal and observer.error is None):
+                        raise RuntimeError("上游 SSE 缺少终态；不重放请求")
                 if observer.error is not None:
                     status, eclass = _stream_error_status(observer.error)
                     raise RuntimeError(f"上游流内错误：{observer.error.text}")
@@ -2184,6 +2190,16 @@ def _ir_thinking_only(result) -> bool:
     has_tool = any(p.kind == "tool_call" for p in result.parts)
     has_thinking = any(p.kind == "thinking" for p in result.parts)
     return has_thinking and not has_text and not has_tool
+
+
+def _stream_terminal(protocol: str, data: str) -> bool:
+    """只观察协议终态，不经语义 codec，也不改写直通字节。"""
+    if protocol == PROTOCOL_OPENAI:
+        return data.strip() == "[DONE]"
+    if protocol == PROTOCOL_ANTHROPIC:
+        payload = _safe_json(data.encode("utf-8"))
+        return isinstance(payload, dict) and payload.get("type") == "message_stop"
+    return False
 
 
 def _stream_error_event(data: str) -> Event | None:

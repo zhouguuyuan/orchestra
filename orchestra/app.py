@@ -1,7 +1,7 @@
 """FastAPI 门面。
 
-Agent 只认识 http://127.0.0.1:8000/v1 —— 后面有几个渠道、几个 key、怎么切，
-它一概不知道，也**不需要改它的 settings.json**。
+客户端连接本实例登记的 Messages/Responses 入口；实际地址由 orchestra url 提供。
+渠道和会话路由留在网关，不能从旧端口或客户端设置反推部署目标。
 """
 from __future__ import annotations
 
@@ -120,7 +120,13 @@ def _request_error(
     headers: dict[str, str] | None = None,
     diagnostics: dict[str, Any] | None = None,
 ) -> JSONResponse:
-    """所有请求级错误都带上本次网关生成的 request id，异常也能对账。"""
+    """错误响应和服务日志共用网关 request id；日志不收集请求/错误正文。"""
+    diagnostic_code = (code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", code)
+                       else "unclassified_error")
+    logging.getLogger(__name__).warning(
+        "gateway_request_failed request_id=%s protocol=%s status=%s code=%s",
+        request_id, protocol, status, diagnostic_code,
+    )
     out = {"x-gateway-request-id": request_id}
     if headers:
         out.update(headers)

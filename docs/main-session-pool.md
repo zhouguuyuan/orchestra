@@ -59,7 +59,8 @@ settings:
 - ToolSearch 引用的目录新增会在同一目标上从已完成结果继续；重建 CLI 的 I/O、内容格式或超时异常返回 `502 native_continuation_failed`，清理新旧会话，不重放工具、不换目标。取消仍保持取消语义。
 - 代码发布使用新的包版本，不覆盖同版本 wheel 后只凭安装器的“已安装”判定更新成功。先在隔离环境验证发布 wheel，再升级已有工具环境；`orchestra deploy --restart` 仍须通过活动会话检查。失败时保留原包用于代码回退，不覆盖账号、配置或账本。
 - 官方 CLI 的结构化错误保留类别：额度/限速为 `429 rate_limit`，认证为 `401 authentication_failed`，权限为 `403 permission_denied`，账单为 `402 billing_error`，过载为 `529 overloaded`；未知协议或内部错误才按 `502` 处理。日志 `native_bridge_failed` 带 request ID、target 和 code，不记录账号正文或凭据。分类不扩大顺流条件，已输出内容或工具后仍不自动重放。
-- HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。
+- HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。同协议直通也检查真实协议终态：Anthropic 的 `message_stop` 或 OpenAI 的 `[DONE]`。缺失终态的干净 EOF 仍按失败记录；保留已转发字节、结算已观测用量，但不记成功、不跨目标重放。
+- 请求级错误以 `gateway_request_failed` 记录网关生成的 request ID、协议、状态码和机器错误码，可与响应 `x-gateway-request-id` 对账。日志不记录提示词、工具结果、凭据或错误正文；不合法的错误码只记 `unclassified_error`，不能注入日志行。
 - 无效或非有限原生用量读数按未知处理，不把它变成实测零，也不让计数转换异常打断有效回复。
 - `invalid_tool_result` 仍可能代表结果集合不完整、外来 ID、会话已过期或原生进程因升级丢失。这些情况不以重启原任务来“恢复”。升级前须确认没有正在等待前端结果的原生子进程；代码回退使用保留的上一版安装包，仅重启本实例，不改账号、权限或模型池。
 
@@ -69,7 +70,9 @@ settings:
 python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py
 python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py
 python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
-python -m pytest -o addopts= -q tests/test_btw_isolation.py
+python -m pytest -o addopts= -q tests/test_btw_isolation.py tests/test_native_only_config.py
+python -m pytest -o addopts= -q tests/test_stream_terminal.py tests/test_gateway_translation.py tests/test_request_error_diagnostics.py
+python scripts/verify_btw.py
 python -m pytest -o addopts= -q tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py
 python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py
 ```

@@ -1,0 +1,25 @@
+name: Feature idea / 功能建议
+description: Describe an execution or delegation workflow Orchestra could improve.
+body:
+  - type: markdown
+    attributes:
+      value: "English and 简体中文 are welcome. Describe the user outcome before an implementation; proposals remain open for discussion."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow and need / 使用场景与需求
+      description: What task, target-selection, or configuration workflow are you trying to complete? What currently blocks it?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Observable result / 可验证的结果
+      description: Describe the smallest useful outcome and a check for it. Include resource, spending, native-permission, and retry constraints where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and contribution / 现有替代与参与方式
+      description: Optional existing approaches, public references, or help you would like to offer. Do not include personal account data, secrets, or live configurations.

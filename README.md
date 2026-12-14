@@ -99,11 +99,11 @@ Official clients retain their login, hooks, sandbox, and approval systems. Nativ
 
 Quota displays distinguish official readings, local estimates, stale data, and unavailable values. Configuration validity, authentication, HTTP health, and task completion are separate facts. Model IDs identify requests unless the backend supplies evidence of the served model.
 
-The [Chinese operations reference](README.zh-CN.md) includes configuration publication, ledger migration, and historical migration notes. Archived scripts are historical references, not current release gates.
+The [Chinese operations reference](docs/usage.zh-CN.md) includes configuration publication, ledger migration, and historical migration notes. Archived scripts are historical references, not current release gates.
 
 ## Contribute
 
-Help with a reproducible execution case, a clearer configuration example, or a synthetic native-event fixture. [Contributing](CONTRIBUTING.md) gives a local setup and targeted checks; the [community guide](docs/community.md) lists small starting points. [Open an issue](https://github.com/zhouguuyuan/orchestra/issues) with sanitized versions, steps, and actual errors. Never include provider configuration secrets or private ledgers.
+Help with a reproducible execution case, a clearer configuration example, or a synthetic native-event fixture. [Contributing](CONTRIBUTING.md) gives a local setup and targeted checks; the [community guide](docs/community.md) lists small starting points. [Open an issue](https://github.com/zhouguuyuan/orchestra/issues/new/choose) with sanitized versions, steps, and actual errors. Never include provider configuration secrets or private ledgers.
 
 ## License
 

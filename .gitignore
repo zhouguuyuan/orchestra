@@ -1,4 +1,4 @@
-# 本地运行资料与生成物；公开文件由源仓白名单显式导入。
+# Local runtime data and generated output; public files are imported explicitly via the source repository allowlist.
 __pycache__/
 *.py[cod]
 *.egg-info/

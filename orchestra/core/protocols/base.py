@@ -1,14 +1,14 @@
-"""协议 codec 的公共契约。
+"""Shared protocol codec contract.
 
-一个 codec 只做四件事，且**只碰自己的协议**：
+A codec performs four operations, touching only its own protocol:
 
-1. `read(body)`    —— 入站 JSON → IR
-2. `build(req, m)` —— IR → 出站 JSON（上游要的形状）
-3. `read_response(payload)` / `decode_sse(data)` —— 上游回复 → IR（Result / 事件）
-4. `render(result, m)` / `render_stream(events, m)` —— IR → 客户端要的形状
+1. `read(body)`    -- inbound JSON -> IR
+2. `build(req, m)` -- IR -> outbound JSON in the upstream format
+3. `read_response(payload)` / `decode_sse(data)` -- upstream response -> IR Result/events
+4. `render(result, m)` / `render_stream(events, m)` -- IR -> client format
 
-⛔ codec 里不许出现路由、额度、重试、日志。它们全是纯函数式转换，
-   这样才能被单测直接喂 JSON 断言，而不用起进程。
+Codecs contain no routing, quota, retries or logging. Keep conversions pure
+so tests can feed JSON and assert results without starting processes.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from ..ir import Request, Result
 class Codec:
     protocol: str = ""
 
-    # ------------------------------------------------------------------ 入站
+    # ------------------------------------------------------------------ Inbound
 
     def read(self, body: dict) -> Request:
         raise NotImplementedError
@@ -29,13 +29,13 @@ class Codec:
     def build(self, req: Request, model: str) -> dict:
         raise NotImplementedError
 
-    # ------------------------------------------------------------------ 出站
+    # ------------------------------------------------------------------ Outbound
 
     def read_response(self, payload: dict) -> Result:
         raise NotImplementedError
 
     def decode_sse(self, data: str) -> list:
-        """一条 SSE 的 data 载荷 → IR 事件列表。`[DONE]` 返回空列表。"""
+        """One SSE data payload to a list of IR events. `[DONE]` returns an empty list."""
         raise NotImplementedError
 
     def render(self, result: Result, model: str) -> dict:
@@ -46,7 +46,7 @@ class Codec:
 
 
 def sse_frame(obj: dict, event: str | None = None) -> bytes:
-    """拼一条 SSE 帧。OpenAI 不带 event 名，Anthropic 带。"""
+    """Build one SSE frame. OpenAI omits event names; Anthropic includes them."""
     head = f"event: {event}\n" if event else ""
     return f"{head}data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8")
 
@@ -56,7 +56,7 @@ def sse_done() -> bytes:
 
 
 def stop_to_ir(raw: str | None) -> str:
-    """各家的结束词 → IR 的 `StopReason`。认不出就原样放 `stop_raw`。"""
+    """Vendor finish markers to IR `StopReason`. Preserve unrecognized values in `stop_raw`."""
     if raw in (None, ""):
         return "end_turn"
     return {

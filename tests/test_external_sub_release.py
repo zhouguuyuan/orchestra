@@ -1,4 +1,4 @@
-"""SeatMux / Gemini 4 Hydrogen 外部 Sub 独立发布范围契约测试（全部使用 synthetic 夹具与 tmp_path）。"""
+"""Independent external Sub release scope for SeatMux/Gemini 4 Hydrogen; synthetic fixtures/tmp_path only."""
 from __future__ import annotations
 
 import importlib.util
@@ -174,7 +174,7 @@ def test_verify_calls_run_external_sub_once_and_writes_proof(
     }
     assert payload["result"]["served_model"] is None
 
-    # 产出的 proof 必须能通过 check_evidence 复核
+    # Produced proof must pass check_evidence.
     release_mod.check_evidence(candidate, live, evidence, cand_sha, code_sha)
 
 

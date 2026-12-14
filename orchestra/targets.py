@@ -1,9 +1,9 @@
-"""统一执行目标：一个对象只有 agent / gateway / model / account 四个身份属性。
+"""Unified execution target with agent/gateway/model/account identity attributes.
 
-agent 是实际执行器（Claude Code 或 agy），不是 Super/Sub 角色名；gateway 是
-真实接入方（WorkBuddy、CPA、SeatMux），不从模型名或 provider 名猜测；account
-只描述账号选择策略与稳定引用，不复制凭据。HTTP provider 绑定只是后端连接细节，
-原生目标不绑定虚构 HTTP provider；完整池的 Messages 由 SeatMux ACP/MCP 桥接。
+agent is the actual executor (Claude Code/agy), not a Super/Sub Role; gateway is
+the actual integration (WorkBuddy/CPA/SeatMux), never inferred from names. account
+records selection policy/stable reference, not credentials. HTTP provider binding is backend detail;
+native targets have no fabricated HTTP provider; SeatMux ACP/MCP bridges complete-pool Messages.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _CAPABILITIES = {
 
 
 class TargetError(ValueError):
-    """配置中的执行目标不合法；调用方应作为 ConfigError 报出。"""
+    """Invalid configured execution target; callers should expose ConfigError."""
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,7 @@ class ExecutionTarget:
 
     @property
     def account(self) -> dict[str, str | None]:
-        """配置选择策略，不代表某次实际选中的账号。"""
+        """Configured account-selection policy, not an actually selected account."""
         return {"mode": self.account_mode, "ref": self.account_ref}
 
     @property
@@ -64,7 +64,7 @@ class ExecutionTarget:
         return self.gateway if self.native_session_only else ("gateway" if self.provider else "seatmux")
 
     def to_dict(self) -> dict[str, Any]:
-        """只返回公开身份与派生连接信息，不含 URL、认证头或凭据。"""
+        """Expose public identity/derived connectivity only, never URLs/authentication headers/credentials."""
         return {
             "id": self.id,
             "agent": self.agent,
@@ -79,34 +79,34 @@ class ExecutionTarget:
 
 
 def target_alias(target_id: str) -> str:
-    """每个 HTTP 目标一个从同一目录派生的单目标 alias，避免 FORCE 选错池成员。"""
+    """Derive a single-target HTTP alias per catalog target so FORCE cannot select another pool member."""
     return f"agentos-target-{target_id}"
 
 
 def _text(value: object, field: str) -> str:
     if not isinstance(value, str) or not _TEXT_RE.fullmatch(value):
-        raise TargetError(f"execution_targets.{field} 必须是非空安全标识")
+        raise TargetError(f"execution_targets.{field} must be a nonempty safe identifier")
     return value
 
 
 def _parse_account(raw: object, target_id: str) -> tuple[str, str | None]:
     if not isinstance(raw, dict) or set(raw) != _ACCOUNT_FIELDS:
         raise TargetError(
-            f"execution_targets.{target_id}.account 须恰好包含 mode 与 ref"
+            f"execution_targets.{target_id}.account must contain exactly mode and ref"
         )
     mode = raw.get("mode")
     if mode not in _ACCOUNT_MODES:
         raise TargetError(
-            f"execution_targets.{target_id}.account.mode 必须是 configured 或 auto"
+            f"execution_targets.{target_id}.account.mode must be configured or auto"
         )
     ref = raw.get("ref")
     if ref is not None and (not isinstance(ref, str) or not _TEXT_RE.fullmatch(ref)):
         raise TargetError(
-            f"execution_targets.{target_id}.account.ref 必须是非空安全标识或 null"
+            f"execution_targets.{target_id}.account.ref must be a nonempty safe identifier or null"
         )
     if mode == "configured" and ref is None:
         raise TargetError(
-            f"execution_targets.{target_id}.account.ref 在 configured 模式下不能为空"
+            f"execution_targets.{target_id}.account.ref must be nonempty in configured mode"
         )
     return str(mode), ref
 
@@ -115,18 +115,18 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
     if raw is None:
         return {}
     if not isinstance(raw, dict) or not raw:
-        raise TargetError("execution_targets 必须是非空 mapping")
+        raise TargetError("execution_targets must be a nonempty mapping")
     out: dict[str, ExecutionTarget] = {}
     for target_id, spec in raw.items():
         if not isinstance(target_id, str) or not _ID_RE.fullmatch(target_id):
-            raise TargetError(f"execution_targets 的 id {target_id!r} 不合法")
+            raise TargetError(f"execution_targets ID {target_id!r} is invalid")
         if not isinstance(spec, dict) or set(spec) != _TARGET_FIELDS:
             raise TargetError(
-                f"execution_targets.{target_id} 须恰好包含 agent/gateway/model/account/provider"
+                f"execution_targets.{target_id} must contain exactly agent/gateway/model/account/provider"
             )
         agent = spec.get("agent")
         if agent not in _AGENTS:
-            raise TargetError(f"execution_targets.{target_id}.agent 必须是 claude_code、codex、gemini_cli 或 agy")
+            raise TargetError(f"execution_targets.{target_id}.agent must be claude_code, codex, gemini_cli or agy")
         gateway = _text(spec.get("gateway"), f"{target_id}.gateway")
         model = _text(spec.get("model"), f"{target_id}.model")
         account_mode, account_ref = _parse_account(spec.get("account"), target_id)
@@ -137,45 +137,45 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
             if (agent != expected_agent or provider is not None
                     or (account_mode, account_ref) != ("configured", expected_ref)):
                 raise TargetError(
-                    f"execution_targets.{target_id}: {gateway} 须使用 {expected_agent}、"
-                    f"provider=null 和 configured/{expected_ref} 原生登录引用"
+                    f"execution_targets.{target_id}: {gateway} must use {expected_agent}、"
+                    f"provider=null with configured/{expected_ref} native login reference"
                 )
             if gateway == "claude-official" and not (
                 model.startswith("claude-") or model in {"opus", "sonnet", "haiku", "fable", "opusplan"}
             ):
-                raise TargetError(f"execution_targets.{target_id}: 官方渠道须使用 Claude 模型或原生别名")
+                raise TargetError(f"execution_targets.{target_id}: official channels require a Claude model or native alias")
             capabilities = ("native_session", "native_task") if agent in {"claude_code", "gemini_cli"} else ("native_session",)
             alias = None
         elif agent == "agy":
             if gateway != "seatmux" or (account_mode, account_ref) != ("auto", "antigravity"):
                 raise TargetError(
-                    f"execution_targets.{target_id}: agy 须使用 seatmux 与 antigravity 自动账号池"
+                    f"execution_targets.{target_id}: agy requires seatmux and the antigravity automatic account pool"
                 )
             if provider is not None:
                 raise TargetError(
-                    f"execution_targets.{target_id}: agy 目标不能绑定 HTTP provider"
+                    f"execution_targets.{target_id}: agy targets cannot bind an HTTP provider"
                 )
             if external_sub is None:
                 raise TargetError(
-                    f"execution_targets.{target_id}: 使用 agy 前必须配置 external_sub"
+                    f"execution_targets.{target_id}: configure external_sub before using agy"
                 )
             from .external_sub import MODEL as HYDROGEN_MODEL
 
             if model != HYDROGEN_MODEL:
                 raise TargetError(
-                    f"execution_targets.{target_id}.model 必须是 {HYDROGEN_MODEL}"
+                    f"execution_targets.{target_id}.model must be {HYDROGEN_MODEL}"
                 )
             alias = None
         elif agent == "gemini_cli":
-            raise TargetError(f"execution_targets.{target_id}: Gemini CLI 当前仅支持 gemini-native 原生连接")
+            raise TargetError(f"execution_targets.{target_id}: Gemini CLI currently supports gemini-native connections only")
         else:
             if not isinstance(provider, str) or provider not in providers:
                 raise TargetError(
-                    f"execution_targets.{target_id}.provider 必须是已声明的 HTTP provider"
+                    f"execution_targets.{target_id}.provider must name a declared HTTP provider"
                 )
             if gateway == "seatmux" or account_ref != provider:
                 raise TargetError(
-                    f"execution_targets.{target_id}: HTTP 目标须绑定其 provider 账号策略，不能使用 seatmux"
+                    f"execution_targets.{target_id}: HTTP targets must use their provider’s account policy, never seatmux"
                 )
             spec_provider = providers[provider]
             from .core.candidates import outbound_for
@@ -184,14 +184,14 @@ def parse_execution_targets(raw: object, providers: dict, external_sub) -> dict[
             protocol = PROTOCOL_RESPONSES if agent == "codex" else PROTOCOL_ANTHROPIC
             if outbound_for(spec_provider, protocol) is None:
                 raise TargetError(
-                    f"execution_targets.{target_id}: provider 不支持 {protocol} 原生协议"
-                    + ("（Anthropic Messages）" if protocol == PROTOCOL_ANTHROPIC else "（Responses）")
+                    f"execution_targets.{target_id}: provider does not support {protocol} native protocol"
+                    + ("(Anthropic Messages)" if protocol == PROTOCOL_ANTHROPIC else "(Responses)")
                 )
             if agent == "codex":
                 capabilities = ("responses", "native_session")
             if model not in spec_provider.models:
                 raise TargetError(
-                    f"execution_targets.{target_id}: provider {provider} 未声明模型 {model}"
+                    f"execution_targets.{target_id}: provider {provider} model not declared {model}"
                 )
             alias = target_alias(target_id)
         out[target_id] = ExecutionTarget(
@@ -214,24 +214,24 @@ def parse_model_pools(
     if raw is None:
         return {}
     if not isinstance(raw, dict) or (not raw and not all(t.native_session_only for t in targets.values())):
-        raise TargetError("model_pools 必须是非空 mapping；仅原生会话目录可为空")
+        raise TargetError("model_pools must be a nonempty mapping; native-session-only catalogs may omit members")
     out: dict[str, tuple[str, ...]] = {}
     for name, ids in raw.items():
         if not isinstance(name, str) or not _ID_RE.fullmatch(name):
-            raise TargetError(f"model_pools 的池名 {name!r} 不合法")
+            raise TargetError(f"model_pools pool name {name!r} is invalid")
         if name in aliases:
             raise TargetError(
-                f"model_pools.{name} 与 model_aliases.{name} 重复；统一池只保留一份"
+                f"model_pools.{name} conflicts with model_aliases.{name} ; unified pools keep one definition only"
             )
         if not isinstance(ids, list) or not ids:
-            raise TargetError(f"model_pools.{name} 必须是非空有序列表")
+            raise TargetError(f"model_pools.{name} must be a nonempty ordered list")
         if any(not isinstance(item, str) or item not in targets for item in ids):
-            raise TargetError(f"model_pools.{name} 只能引用 execution_targets 中的 id")
+            raise TargetError(f"model_pools.{name} may reference execution_targets IDs only")
         if name == "agentos-subordinate" and any("native_task" not in targets[item].capabilities
                                                   and "messages" not in targets[item].capabilities for item in ids):
-            raise TargetError("Sub 池不能包含尚无 native_task 执行器的目标；Codex Sub 尚未验收")
+            raise TargetError("Sub pools cannot include targets lacking native_task executors; Codex Sub remains unaccepted")
         if len(set(ids)) != len(ids):
-            raise TargetError(f"model_pools.{name} 不能包含重复目标")
+            raise TargetError(f"model_pools.{name} must not contain duplicate targets")
         out[name] = tuple(ids)
     return out
 
@@ -239,7 +239,7 @@ def parse_model_pools(
 def derive_aliases(
     targets: dict[str, ExecutionTarget], pools: dict[str, tuple[str, ...]]
 ) -> dict[str, tuple[tuple[str, str], ...]]:
-    """由统一目录派生 HTTP Messages 能力投影；CLI-only 目标不进入投影。"""
+    """Derive HTTP Messages capability projections from the unified catalog, excluding CLI-only targets."""
     out: dict[str, tuple[tuple[str, str], ...]] = {}
     for pool_name, ids in pools.items():
         projection = tuple(

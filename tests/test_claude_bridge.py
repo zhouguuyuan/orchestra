@@ -1,4 +1,4 @@
-"""主会话原生桥：合成 CLI 的流、工具往返、额度顺流及不可重放边界。"""
+"""Main-session native bridge: synthetic CLI streams, tool round trips, quota propagation and non-replayable boundaries."""
 import asyncio
 import json
 from pathlib import Path
@@ -31,8 +31,8 @@ def delta(text): emit({'type':'stream_event','event':{'type':'content_block_delt
 emit({'type':'system','subtype':'init','model':'claude-opus-5-5'})
 emit({'type':'stream_event','event':{'type':'message_start','message':{'model':'claude-opus-5-5'}}})
 if mode in ('quota','partial_quota','auth'):
- if mode=='partial_quota': delta('已经输出')
- emit({'type':'assistant','error':'authentication_failed' if mode=='auth' else 'rate_limit','message':{'content':[{'type':'text','text':'不应当作正常回复'}]}})
+ if mode=='partial_quota': delta('Already emitted')
+ emit({'type':'assistant','error':'authentication_failed' if mode=='auth' else 'rate_limit','message':{'content':[{'type':'text','text':'Must not be treated as a normal response'}]}})
  sys.exit(1)
 if mode.startswith('error_'):
  emit({'type':'assistant','error':mode[6:],'message':{'content':[{'type':'text','text':'private account detail'}]}}); sys.exit(1)
@@ -41,7 +41,7 @@ if mode=='bad_json':
 if mode=='permission':
  emit({'type':'system','subtype':'permission_denied'}); sys.exit(1)
 if mode=='empty': sys.exit(0)
-delta('准备'); delta('读取')
+delta('Prepare'); delta('Read')
 if mode!='text':
  cfg=json.loads(args[args.index('--mcp-config')+1])
  path=cfg['mcpServers']['cliweave']['args'][-1]
@@ -96,9 +96,9 @@ def make_app(tmp_path, monkeypatch, *, enabled=True, native_only=False, mode='to
 
 def body(stream=False):
     return {'model': 'agentos-superior', 'stream': stream, 'max_tokens': 256,
-            'system': [{'type': 'text', 'text': '调用方系统规则'}],
-            'messages': [{'role': 'user', 'content': '记住前文标记。读取 input.txt 并回答。'}],
-            'tools': [{'name': 'Read', 'description': '调用方读取工具', 'input_schema': {
+            'system': [{'type': 'text', 'text': 'Caller system rules'}],
+            'messages': [{'role': 'user', 'content': 'Remember the earlier marker. Read input.txt and answer.'}],
+            'tools': [{'name': 'Read', 'description': 'Caller read tool', 'input_schema': {
                 'type': 'object', 'properties': {'file_path': {'type': 'string'}},
                 'required': ['file_path'], 'additionalProperties': False}}]}
 
@@ -135,7 +135,7 @@ def test_native_history_omits_old_tool_images_before_cli_launch(tmp_path, monkey
             assert sent[1]['content'] == [old_call]
             block = sent[2]['content'][0]
             assert block['tool_use_id'] == old_call['id'] and block['is_error'] is False
-            assert block['content'][0]['type'] == 'text' and '图像保留在前端历史中' in block['content'][0]['text']
+            assert block['content'][0]['type'] == 'text' and 'Image remains in frontend history' in block['content'][0]['text']
             assert block['content'][1] == old_result['content'][1]
             assert sent[-2:] == latest
         finally:
@@ -148,7 +148,7 @@ def install_backup(app):
     async def response(request):
         calls.append(json.loads(request.content))
         return httpx.Response(200, json={'id': 'msg_backup', 'type': 'message', 'role': 'assistant',
-            'model': 'backup', 'content': [{'type': 'text', 'text': '后继保留上下文'}],
+            'model': 'backup', 'content': [{'type': 'text', 'text': 'Successor retains context'}],
             'stop_reason': 'end_turn', 'usage': {'input_tokens': 4, 'output_tokens': 3}})
     app.state.gateway._clients[None] = httpx.AsyncClient(transport=httpx.MockTransport(response))
     return calls
@@ -167,20 +167,20 @@ def test_same_frontend_tool_round_trip(tmp_path, monkeypatch, native_only):
                 assert first.headers['x-gateway-provider'] == 'claude-official'
                 payload = first.json()
                 assert payload['stop_reason'] == 'tool_use'
-                assert payload['content'][0]['text'] == '准备读取'
+                assert payload['content'][0]['text'] == 'Preparing to read'
                 call = next(b for b in payload['content'] if b['type'] == 'tool_use')
                 assert call['name'] == 'Read' and call['input'] == {'file_path': 'input.txt'}
                 session = next(iter(gw.native_messages.sessions.values()))
                 process = session.process
                 request['messages'] += [{'role': 'assistant', 'content': payload['content']},
                     {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': call['id'],
-                        'content': '调用方执行的真实结果', 'is_error': False}]},
-                    {'role': 'system', 'content': '新系统提醒也必须保留'}]
+                        'content': 'Actual result executed by caller', 'is_error': False}]},
+                    {'role': 'system', 'content': 'Retain the new system reminder too'}]
                 last = await client.post('/v1/messages', json=request)
                 assert last.status_code == 200, last.text
                 assert last.json()['stop_reason'] == 'end_turn'
                 text = json.dumps(last.json(), ensure_ascii=False)
-                assert '调用方执行的真实结果' in text and '新系统提醒也必须保留' in text
+                assert 'Actual result executed by caller' in text and 'Retain the new system reminder too' in text
                 assert not gw.native_messages.sessions
                 assert process.returncode == 0
                 assert session._closed
@@ -220,10 +220,10 @@ def test_text_stream_is_incremental_not_result_copy(tmp_path, monkeypatch):
                 async for chunk in result.stream:
                     frames.append(chunk.decode() if isinstance(chunk, bytes) else chunk)
             text = ''.join(frames)
-            assert 'text_delta' in text and '准备' in text and '读取' in text
+            assert 'text_delta' in text and 'Prepare' in text and 'Read' in text
             assert 'tool_use' in text and 'Read' in text
             session = next(iter(gw.native_messages.sessions.values()))
-            assert session.process.returncode is None, '调用方尚未交回工具结果，不能已完成后再复制输出'
+            assert session.process.returncode is None, 'Caller has not returned the tool result; do not complete first and copy output afterward'
             await result.stream.aclose()
         finally:
             await gw.aclose()
@@ -242,7 +242,7 @@ def test_explicit_limit_before_output_continues_http_pool_with_history(tmp_path,
                 response = await client.post('/v1/messages', json=request)
                 assert response.status_code == 200, response.text
                 assert response.headers['x-gateway-provider'] == 'api'
-                assert '后继保留上下文' in response.text
+                assert 'Successor retains context' in response.text
                 assert calls[0]['messages'] == request['messages']
                 assert calls[0]['system'] == request['system']
                 assert calls[0]['tools'] == request['tools']
@@ -252,7 +252,7 @@ def test_explicit_limit_before_output_continues_http_pool_with_history(tmp_path,
                 (tmp_path / 'request.json').unlink()
                 second = await client.post('/v1/messages', json=request)
                 assert second.status_code == 200
-                assert not (tmp_path / 'request.json').exists(), '冷却内不能再次提交已拒绝的原生额度请求'
+                assert not (tmp_path / 'request.json').exists(), 'Do not resubmit a rejected native quota request during cooldown'
                 assert len(calls) == 2
         finally:
             await gw.aclose()
@@ -273,7 +273,7 @@ def test_limit_on_next_model_round_preserves_executed_tool_history(tmp_path, mon
                 original = next(iter(gw.native_messages.sessions.values()))
                 request['messages'] += [{'role': 'assistant', 'content': first.json()['content']},
                     {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': call['id'],
-                        'content': '已经执行，只允许消费结果，不得重新执行'}]}]
+                        'content': 'Already executed; consume the result without reexecution'}]}]
                 second = await client.post('/v1/messages', json=request)
                 assert second.status_code == 200, second.text
                 assert second.headers['x-gateway-provider'] == 'api'
@@ -315,7 +315,7 @@ def test_partial_output_limit_is_stream_error_not_replayed(tmp_path, monkeypatch
             async with client_for(app) as client:
                 response = await client.post('/v1/messages', json=body(True))
                 assert response.status_code == 200
-                assert '已经输出' in response.text and 'event: error' in response.text
+                assert 'Already emitted' in response.text and 'event: error' in response.text
                 assert 'rate_limit' in response.text
                 assert not calls
                 assert not app.state.gateway.native_messages.sessions
@@ -340,7 +340,7 @@ def test_disconnected_tool_and_forced_next_round_cannot_report_success(tmp_path,
                 call = next(b for b in first.json()['content'] if b['type'] == 'tool_use')
                 session = next(iter(gw.native_messages.sessions.values()))
                 request['messages'] += [{'role': 'assistant', 'content': first.json()['content']},
-                    {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': call['id'], 'content': '前端已经执行成功'}]}]
+                    {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': call['id'], 'content': 'Frontend already executed successfully'}]}]
                 second = await client.post('/v1/messages', json=request)
                 assert second.status_code == 502, second.text
                 assert second.json()['error']['type'] == expected
@@ -374,7 +374,7 @@ def test_existing_frontend_tool_results_import_as_completed_history(tmp_path, mo
                 request['messages'] += [{'role': 'assistant', 'content': [{'type': 'tool_use',
                     'id': 'toolu_previous_backend', 'name': 'Read', 'input': {'file_path': 'old.txt'}}]},
                     {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_previous_backend',
-                        'content': '旧模型的工具已经执行完成，不得重执行'}]}]
+                        'content': 'Old-model tool already completed; never reexecute'}]}]
                 response = await client.post('/v1/messages', json=request)
                 assert response.status_code == 200, response.text
                 assert response.headers['x-gateway-provider'] == 'claude-official'

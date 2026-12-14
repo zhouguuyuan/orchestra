@@ -1,4 +1,4 @@
-"""staging/unified_sub_verify.py 的 ACP 完成契约测试（不 mock 被测函数）。"""
+"""ACP completion contract for staging/unified_sub_verify.py; do not mock the function under test."""
 from __future__ import annotations
 
 import importlib.util

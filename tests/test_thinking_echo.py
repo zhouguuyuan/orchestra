@@ -1,14 +1,14 @@
-"""DeepSeek `/anthropic` 端点要求回传 thinking 块 —— 网关在出站前补齐。
+"""DeepSeek `/anthropic` Endpoint requires thinking-block replay; Gateway restores it before outbound transmission.
 
-这条机制是被真实的 400 逼出来的（2026-10-29 本机 journal）：
+Historical 2026-10-29 local HTTP 400 established the need:
 
-    thinking=enabled 且**最后一轮 assistant** 含 tool_use、却没有 thinking 块 ⇒
+    thinking=enabled with tool_use in the final assistant turn but no thinking block fails.
     400 invalid_request: The `content[].thinking` in the thinking mode must be
                          passed back to the API.
 
-会话中途换过渠道时，那一轮的 thinking 块本来就不在这条腿上 ⇒ 每次切到兜底腿
-都被 400 弹回。判据因此是**上游收到了什么**：这里解析 adapter 真正发出去的
-JSON，不验内部函数的返回值（只验自己等于拿自己证明自己）。
+After a channel switch that block belongs to another leg, so each backup invocation
+returns 400. Assert the actual outbound JSON from the adapter,
+not internal return values that merely prove themselves.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def spec(**kw) -> ProviderSpec:
 
 
 def outbound(body: dict, **kw) -> dict:
-    """走真实 adapter，拿到**出站 JSON**。"""
+    """Use the actual adapter and capture outbound JSON."""
     call = AnthropicAdapter(spec(**kw), "sk_test").prepare(
         body, "deepseek-flash", False, "sess-abc"
     )
@@ -60,18 +60,18 @@ def tool_history() -> dict:
     }
 
 
-# ────────────────────────────────────────────────────────── 补块
+# ---------------------------------------------------------- Restore blocks
 
 def test_tool_use_turn_without_thinking_gets_a_placeholder():
-    """缺块的那一轮补一个空 thinking 块，tool_use 原样保留在后面。"""
+    """Insert an empty thinking block in the missing turn, preserving following tool_use unchanged."""
     sent = outbound(tool_history(), thinking_echo_required=True)
     content = sent["messages"][1]["content"]
-    assert content[0] == PLACEHOLDER, f"占位块没插到最前面：{content}"
-    assert content[1] == TOOL_USE, "tool_use 必须原样保留，否则上游看不到那次调用"
+    assert content[0] == PLACEHOLDER, f"Placeholder not inserted first: {content}"
+    assert content[1] == TOOL_USE, "Preserve tool_use unchanged so upstream receives that call"
 
 
 def test_placeholder_does_not_fabricate_reasoning():
-    """占位块的 thinking / signature 都是空串 —— 补的是「回传块」，不是推理内容。"""
+    """Placeholder thinking/signature are empty: restore a replay block, never fabricate reasoning."""
     sent = outbound(tool_history(), thinking_echo_required=True)
     block = sent["messages"][1]["content"][0]
     assert block["thinking"] == ""
@@ -85,11 +85,11 @@ def test_existing_thinking_block_is_not_duplicated():
     ]
     sent = outbound(body, thinking_echo_required=True)
     types = [b["type"] for b in sent["messages"][1]["content"]]
-    assert types == ["thinking", "tool_use"], f"多补了一个块：{types}"
+    assert types == ["thinking", "tool_use"], f"Inserted an extra block: {types}"
 
 
 def test_all_assistant_turns_with_tool_use_are_repaired():
-    """实测只要含 tool_use 且缺 thinking 块的 assistant 轮次，上游均要求回传 thinking。"""
+    """Measured upstream behavior requires thinking replay for any assistant tool_use turn missing thinking."""
     body = tool_history()
     body["messages"] += [
         {"role": "assistant", "content": [
@@ -102,10 +102,10 @@ def test_all_assistant_turns_with_tool_use_are_repaired():
     assert sent["messages"][3]["content"][0]["type"] == "thinking"
 
 
-# ────────────────────────────────────────────────────────── 不该动的
+# ---------------------------------------------------------- Preserve unaffected inputs
 
 def test_text_only_assistant_turn_is_not_touched():
-    """最后一轮只有 text（没有 tool_use）时上游接受，⛔ 不要补块。"""
+    """A text-only final turn without tool_use is accepted; do not insert a block."""
     body = tool_history()
     body["messages"][1]["content"] = [{"type": "text", "text": "OK"}]
     assert outbound(body, thinking_echo_required=True)["messages"] == body["messages"]
@@ -118,11 +118,11 @@ def test_thinking_disabled_is_not_touched():
 
 
 def test_absent_thinking_field_still_gets_a_placeholder():
-    """实测（2026-11-09 DeepSeek `/anthropic`）：请求里没有 thinking 字段时，
-    含 tool_use 的历史同样要求回传 thinking 块（400 同一句报错）。
+    """Historical 2026-11-09 DeepSeek `/anthropic`): even without a request thinking field,
+    tool_use history requires replay with the same HTTP 400 otherwise.
 
-    这正是从别的渠道切到兜底腿时的形态：客户端没带 thinking，历史里有上一轮的
-    tool_use ⇒ 旧判据（只认 enabled）一次都不补，兜底腿每次 400。
+    That is the cross-channel backup shape: no thinking field, but historical
+    tool_use; enabled-only checks never restore it and backup always returns 400.
     """
     body = tool_history()
     body.pop("thinking")
@@ -133,20 +133,20 @@ def test_absent_thinking_field_still_gets_a_placeholder():
 
 
 def test_assistant_prefill_is_not_touched():
-    """整条消息以 assistant 结尾 = 预填充续写，不是「回传上一轮」。"""
+    """A request ending with assistant is prefill continuation, not replay of a preceding turn."""
     body = tool_history()
     body["messages"] = body["messages"][:2]
     assert outbound(body, thinking_echo_required=True)["messages"] == body["messages"]
 
 
 def test_flag_off_sends_body_verbatim():
-    """没开这个开关的渠道（Anthropic 官方等）一个字节都不改 —— 它们会校验签名。"""
+    """Channels without this option, such as official Anthropic, remain byte-for-byte unchanged because signatures are verified."""
     body = tool_history()
     assert outbound(body)["messages"] == body["messages"]
 
 
 def test_inbound_body_is_not_mutated():
-    """补块是**出站副本**上的事；engine 手里那份 body 还要给别的腿用。"""
+    """Restore only on the outbound copy; engine’s body is reused by other legs."""
     body = tool_history()
     before = json.dumps(body, sort_keys=True)
     outbound(body, thinking_echo_required=True)
@@ -156,7 +156,7 @@ def test_inbound_body_is_not_mutated():
 # ────────────────────────────────────────────────────────── redacted_thinking
 
 def test_redacted_thinking_is_dropped():
-    """该端点认不出 `redacted_thinking`（实测 422 unknown variant）⇒ 出站前摘掉。"""
+    """This endpoint cannot parse `redacted_thinking`(measured 422 unknown variant); remove it before sending."""
     body = tool_history()
     body["messages"][1]["content"] = [
         {"type": "redacted_thinking", "data": "abc"}, dict(TOOL_USE),
@@ -164,10 +164,10 @@ def test_redacted_thinking_is_dropped():
     sent = outbound(body, thinking_echo_required=True)
     types = [b["type"] for b in sent["messages"][1]["content"]]
     assert "redacted_thinking" not in types
-    assert types[0] == "thinking", "摘掉不可解析块后仍然要补回传块"
+    assert types[0] == "thinking", "After removing unsupported blocks, still restore the replay block"
 
 
-# ────────────────────────────────────────────────────────── 配置
+# ---------------------------------------------------------- Configuration
 
 def test_config_reads_the_flag():
     raw = {
@@ -192,5 +192,5 @@ def test_config_rejects_non_bool_flag():
         "thinking_echo_required": "yes",
         "models": {"deepseek-flash": {}},
     }
-    with pytest.raises(ConfigError, match="thinking_echo_required 必须是布尔值"):
+    with pytest.raises(ConfigError, match="thinking_echo_required must be a boolean"):
         _parse_provider("ds", raw)

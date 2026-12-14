@@ -1,7 +1,7 @@
-"""OpenAI / OpenAI 兼容适配器（原生 /v1/chat/completions 直通）。
+"""OpenAI/OpenAI-compatible adapter with native /v1/chat/completions passthrough.
 
-openai_compatible 覆盖 DeepSeek、Moonshot、自建 one-api/new-api 等一切
-「长得像 OpenAI」的渠道 —— 换 base_url 即可，代码不变。
+openai_compatible covers DeepSeek, Moonshot, self-hosted one-api/new-api and other
+OpenAI-shaped channels by changing base_url rather than code.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ class OpenAICompatAdapter(ProviderAdapter):
 
     def auth_headers(self) -> dict[str, str]:
         if not self.api_key:
-            raise RuntimeError(f"{self.spec.id}: 环境变量 {self.spec.api_key_env} 未设置")
+            raise RuntimeError(f"{self.spec.id}: environment variable {self.spec.api_key_env} not set")
         return {"authorization": f"Bearer {self.api_key}"}
 
     def prepare(
@@ -26,7 +26,7 @@ class OpenAICompatAdapter(ProviderAdapter):
     ) -> UpstreamCall:
         payload = dict(body)
         if stream:
-            # 不打开这个开关，流式响应里根本不会带 usage ⇒ 无法按实际结算
+            # Without this flag, streamed responses omit usage and actual settlement is impossible.
             opts = dict(payload.get("stream_options") or {})
             opts.setdefault("include_usage", True)
             payload["stream_options"] = opts

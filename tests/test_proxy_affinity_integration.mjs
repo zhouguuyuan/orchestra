@@ -7,8 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const source = process.env.ANTIGRAVITY_PROXY_SOURCE;
-test('patched real proxy manager and both request handlers carry session identity', {timeout: 15000, skip: !source && '需显式设置 ANTIGRAVITY_PROXY_SOURCE 指向已审阅的依赖源码'}, async (t) => {
-    // 导入的旧代理有模块级清理 interval；只在测试中接管，避免断言通过后永不退出。
+test('patched real proxy manager and both request handlers carry session identity', {timeout: 15000, skip: !source && 'Explicit ANTIGRAVITY_PROXY_SOURCE pointing to reviewed dependency source is required'}, async (t) => {
+    // The imported legacy proxy owns a module-level cleanup interval; control it only in tests so passing assertions can exit.
     t.mock.timers.enable({apis: ['setInterval']});
     const pendingSaves = [];
     const root = mkdtempSync(join(tmpdir(), 'gw-proxy-test-'));

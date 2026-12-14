@@ -1,4 +1,4 @@
-"""验收器自有 CLI 进程组回归；可执行文件全为本次合成 Python 脚本。"""
+"""Verifier-owned CLI process-group regression; executables are newly generated synthetic Python scripts."""
 from __future__ import annotations
 
 import ctypes
@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from staging import verify_native_messages as native  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="回收本次 Linux 孤儿后代")
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Reap this test’s Linux orphan descendants")
 
 
 @pytest.fixture
@@ -83,7 +83,7 @@ print(json.dumps({{"subtype":"success","is_error":False,"permission_denials":[],
                     pass
             for thread in reapers:
                 thread.join(3)
-                assert not thread.is_alive(), "本次合成后代未回收"
+                assert not thread.is_alive(), "Synthetic test descendant not reaped"
         finally:
             assert libc.prctl(36, previous.value, 0, 0, 0) == 0
 
@@ -97,22 +97,22 @@ def test_native_verifier_does_not_accept_or_leave_cli_descendants(
     monkeypatch.setattr(native.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200))
 
     def synthetic_contract(receipt):
-        # 路由/模型由其他测试覆盖；此处只观察真实 CLI 生命周期与实际合成文件。
+        # Other tests cover routing/models; observe only real CLI lifecycle and actual synthetic files here.
         assert receipt["exit_code"] == 0 and receipt["file_exact_match"] is True
         assert receipt["permission_denials"] == [] and receipt["is_error"] is False
     monkeypatch.setattr(native, "_check_result", synthetic_contract)
     output = tmp_path / "receipt.json"
     if background:
-        with pytest.raises(RuntimeError, match="同组后代"):
+        with pytest.raises(RuntimeError, match="descendants of the same group"):
             native.run(tmp_path / "unused", output, "http://127.0.0.1:1")
     else:
         assert native.run(tmp_path / "unused", output, "http://127.0.0.1:1")["status"] == "success"
     receipt = json.loads(output.read_text())
     assert receipt["status"] == ("error" if background else "success")
-    assert receipt["exit_code"] == 0, "不把组长零退出码伪造成非零"
+    assert receipt["exit_code"] == 0, "Do not fabricate a nonzero leader exit"
     if background:
         assert receipt["descendants_at_exit"] is True
-        assert done.wait(1), "正常返回前必须完成同组后代的回收"
+        assert done.wait(1), "Reap same-group descendants before normal return"
 
 
 def test_client_timeout_cleans_owned_group_and_preserves_real_exit(synthetic_cli, tmp_path):
@@ -121,7 +121,7 @@ def test_client_timeout_cleans_owned_group_and_preserves_real_exit(synthetic_cli
     with pytest.raises(subprocess.TimeoutExpired):
         native._run_client([str(cli)], cwd=tmp_path, env={"PATH": os.defpath},
                            timeout=1.0, receipt=receipt)
-    assert ready.exists(), "超时反例必须真的产生合成后代"
-    assert done.wait(1), "超时后仍有本次同组后台进程"
+    assert ready.exists(), "Timeout control must actually create a synthetic descendant"
+    assert done.wait(1), "Owned same-group background process remains after timeout"
     assert receipt["exit_code"] == -signal.SIGTERM
-    assert "descendants_at_exit" not in receipt, "未正常返回的进程不能伪造正常退出观测"
+    assert "descendants_at_exit" not in receipt, "A process without normal return must not fabricate a normal-exit observation"

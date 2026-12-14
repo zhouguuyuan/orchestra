@@ -1,4 +1,4 @@
-"""四属性引用和真实协议能力在派工前检查，不猜测 provider 名字。"""
+"""Check four-attribute references and actual protocol capabilities before dispatch; never guess provider names."""
 from types import SimpleNamespace
 
 import pytest
@@ -35,7 +35,7 @@ def test_http_target_accepts_explicit_translation():
     {"gateway": "seatmux"},
 ])
 def test_http_target_account_must_bind_its_provider(changes):
-    with pytest.raises(TargetError, match="账号策略"):
+    with pytest.raises(TargetError, match="account policy"):
         parse_execution_targets({"wk": native_spec(**changes)}, {"wk": provider()}, None)
 
 

@@ -1,4 +1,4 @@
-"""CPA 被动观测为空时，复用官方只读额度查询恢复，不制造推理或满额读数。"""
+"""Empty CPA passive readings reuse the official read-only quota query, never inference or fabricated full quota."""
 import asyncio
 import json
 from copy import deepcopy
@@ -65,7 +65,7 @@ def test_missing_passive_observation_uses_real_read_only_account_availability():
     assert result.availability_confirmed
     assert result.windows["primary"].percent == 22
     assert result.windows["primary"].observed_at == NOW
-    assert "secondary" not in result.windows  # 不把官方 null 伪造为 0%。
+    assert "secondary" not in result.windows  # Never turn official null into 0%.
 
 
 def test_cached_exhaustion_is_rechecked_before_old_reset_time():

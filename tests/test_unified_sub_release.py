@@ -1,4 +1,4 @@
-"""严格迁移允许目录替换，但拒绝凭据/保留路由/控制策略的任何附带变化。"""
+"""Strict migration permits directory replacement but rejects incidental credential/retained-route/control-policy changes."""
 import copy
 import importlib.util
 from pathlib import Path
@@ -80,5 +80,5 @@ def test_scope_rejects_unrelated_changes(migration, defect):
 
 def test_scope_is_not_a_general_release_bypass(migration):
     candidate, _, _ = migration
-    with pytest.raises(ValueError, match="迁移一次"):
+    with pytest.raises(ValueError, match="single migration"):
         release.assert_scope(candidate, candidate)

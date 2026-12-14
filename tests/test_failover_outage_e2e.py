@@ -1,4 +1,4 @@
-"""通过真实本地 HTTP 上游验证：全灭后不必清绑定即可回到恢复的前级。"""
+"""Real local HTTP upstream proves recovery to an earlier leg after total outage without clearing affinity."""
 from orchestra.config import AliasSpec
 from test_gateway_e2e import Harness, anthropic_body, run
 
@@ -20,7 +20,7 @@ def test_full_outage_then_preferred_recovers_with_dwell_still_enabled(tmp_path, 
             "agentos-superior",
             (("plan_a", "claude-opus-4-6"), ("plan_b", "claude-opus-4-6")),
         )
-        # 单圈即可观察全灭，避免达到 provider 熔断阈值后另需等待冷却。
+        # One round exposes total outage without hitting breaker thresholds and waiting for another cooldown.
         h.gw.max_attempts = 1
         h.gw.retry_backoff_s = 0
         payload = dict(anthropic_body("full-outage-recovery"), model="agentos-superior")
@@ -30,7 +30,7 @@ def test_full_outage_then_preferred_recovers_with_dwell_still_enabled(tmp_path, 
             health = (await h.client.get("/admin/health")).json()
             assert health["sessions"][0]["provider"] == "plan_b"
             assert health["sessions"][0]["routing_state"] == "reselect"
-            # 不清 affinity、不改池顺序、不手动关闭 breaker；只恢复假上游。
+            # Do not clear affinity, reorder pools or manually disable breakers; recover only the fake upstream.
             farm.mocks["plan_a"].set_fail_mode("none")
             farm.mocks["plan_b"].set_fail_mode("none")
             recovered = await h.post(payload)

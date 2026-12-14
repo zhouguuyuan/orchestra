@@ -1,4 +1,4 @@
-"""响应头与重试时长的非有限值不得成为可信读数。"""
+"""Nonfinite response-header/retry values must not become trusted readings."""
 from __future__ import annotations
 
 import math

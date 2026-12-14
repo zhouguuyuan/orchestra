@@ -1,11 +1,11 @@
-"""隔离验收的清理必须有界，不让上游残留请求阻止失败回执落盘。"""
+"""Isolated-verification cleanup must be bounded so residual upstream requests cannot block failure receipts."""
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
 
-# 历史清理算法的离线回归；当前发布入口不执行旧协议。
+# Offline regression for historical cleanup; current publisher does not run the old protocol.
 STAGE = Path(__file__).resolve().parents[1] / "docs/archive/legacy-stage.sh.txt"
 
 
@@ -29,7 +29,7 @@ def test_cleanup_terminates_an_unresponsive_owned_probe():
             capture_output=True, text=True, timeout=8,
         )
         assert result.returncode == 0, result.stderr
-        assert "退出超时" in result.stderr
+        assert "exit timed out" in result.stderr
         assert child.wait(timeout=2) == -signal.SIGKILL
     finally:
         if child.poll() is None:

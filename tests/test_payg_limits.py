@@ -1,4 +1,4 @@
-"""付费上限的配置边界；只用合成 YAML 与纯数据，不发送请求。"""
+"""Paid spending-limit configuration boundaries; synthetic YAML and pure data only, no requests."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ _INVALID = (math.nan, math.inf, -math.inf, -1.0)
 @pytest.mark.parametrize("field", _FIELDS)
 @pytest.mark.parametrize("value", _INVALID)
 def test_invalid_limit_cannot_enter_money_gate(field, value):
-    with pytest.raises(ValueError, match="有限非负"):
+    with pytest.raises(ValueError, match="finite and nonnegative"):
         PaygLimits(mode="cost_first", **{field: value})
 
 
@@ -35,7 +35,7 @@ def test_yaml_rejects_invalid_limit_as_config_error(tmp_path, field, value):
         }},
         "model_aliases": {"synthetic": ["synthetic/synthetic-model"]},
     }), encoding="utf-8")
-    with pytest.raises(ConfigError, match="有限非负"):
+    with pytest.raises(ConfigError, match="finite and nonnegative"):
         GatewayConfig.load(source)
 
 

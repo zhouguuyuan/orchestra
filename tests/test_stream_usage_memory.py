@@ -1,4 +1,4 @@
-"""原生流式回复与增量用量统计的回归测试。"""
+"""Native streaming response and incremental usage memory regression."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,7 @@ from orchestra.types import ProviderSpec, Usage
 
 
 class GeneratedByteStream(httpx.AsyncByteStream):
-    """逐块生成，不提前构造或保留完整回复。"""
+    """Generate chunks incrementally without preconstructing/retaining the complete response."""
 
     def __init__(self, frames, chunk_size: int = 4096) -> None:
         self._frames = iter(frames)
@@ -194,7 +194,7 @@ def test_native_stream_bytes_are_passthrough_and_usage_is_incremental(
 
 
 def test_long_native_stream_keeps_usage_after_eight_mib(tmp_path, monkeypatch):
-    """用量事件位于旧版 8 MiB 捕获窗口之后。"""
+    """Usage event occurs beyond the old 8 MiB capture window."""
     monkeypatch.setenv("TEST_KEY", "sk-test")
     filler = b'data: {"choices":[{"delta":{"content":"' + (b"x" * 4090) + b'"}}]}\n\n'
     final = b'data: {"choices":[],"usage":{"prompt_tokens":101,"completion_tokens":202}}\n\ndata: [DONE]\n\n'

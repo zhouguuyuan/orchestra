@@ -1,4 +1,4 @@
-"""只读侧问使用历史快照，不能消费或删除主会话的待处理调用。"""
+"""Read-only side questions use historical snapshots, never consume/delete the main session’s pending calls."""
 import asyncio
 import copy
 

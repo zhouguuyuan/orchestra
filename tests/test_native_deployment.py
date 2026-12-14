@@ -1,4 +1,4 @@
-"""平台原生模式元数据必须能被独立CLI消费，不暗中依赖Gateway配置。"""
+"""Independent CLI must consume platform-native metadata without hidden Gateway configuration dependencies."""
 import json
 from pathlib import Path
 
@@ -16,7 +16,7 @@ def test_native_manifest_contract_consumes_cli_plan_and_unconfigured_discovery(t
     assert raw['runtime']['arguments'][0] == 'sub'
     assert native['module'] == raw['runtime']['module'] == 'orchestra.cli'
     assert native['channels'] == ['claude-native', 'claude-official']
-    assert 'gemini-native' not in native['channels']  # 平台尚未接入该渠道，不用加法schema冒充兼容。
+    assert 'gemini-native' not in native['channels']  # Platform has no adapter for this channel; additive schema does not prove compatibility.
     assert native['discovery_arguments'] == ['targets']
     assert not any('config' in arg or 'gateway' in arg for arg in native['arguments'])
     monkeypatch.setattr('shutil.which', lambda _: '/bin/true')

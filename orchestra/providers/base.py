@@ -1,9 +1,9 @@
-"""Provider 适配器基类。
+"""Provider adapter base class.
 
-本层只做**同协议直通**；显式启用的跨协议转换由网关 Core IR／codec 承担，
-引擎将转换后的请求交给相应上游适配器，不要求另接 LiteLLM。
+This layer handles same-protocol passthrough only. Explicit cross-protocol translation belongs to gateway Core IR/codecs;
+the engine passes converted requests to upstream adapters without requiring LiteLLM.
 
-适配器只干三件事：换 model、换鉴权、把 usage 解析出来。
+Adapters change model and authentication, then parse usage.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ PROTOCOL_ANTHROPIC = "anthropic"
 PROTOCOL_OPENAI = "openai"
 PROTOCOL_RESPONSES = "responses"
 
-# 进来时必须被替掉的鉴权头 —— 否则 Agent 的本地假 key 会漏到上游
+# Replace incoming authentication headers so the Agent’s local placeholder key never leaks upstream.
 STRIP_HEADERS = frozenset(
     {
         "authorization",
@@ -45,15 +45,15 @@ class ProviderAdapter:
         self.spec = spec
         self.api_key = api_key
 
-    # ------------------------------------------------------------------ 出站
+    # ------------------------------------------------------------------ Outbound
 
     def endpoint(self, query: str = "") -> str:
-        """上游 URL。`query` ＝**入站请求的 query string，原样带上**。
+        """Upstream URL. `query` means the incoming request query string, passed through unchanged.
 
-        ⛔ 不能不传：客户端会拿 query 开上游的 beta 功能 —— Claude Code 发的就是
-        `POST /v1/messages?beta=true`。只拼 `base_url + path` 时这一截会被**静默**
-        吃掉（实测：全仓没有一处读 `request.url.query`），表现是「某个功能悄悄没了」，
-        而不是报错。空 query ⇒ 不加 `?`（发一个光秃秃的 `?` 是另一件事）。
+        Clients use query parameters for upstream beta features; Claude Code sends
+        `POST /v1/messages?beta=true`. Constructing only `base_url + path` silently
+        loses those parameters. Observed: no code read `request.url.query`, causing silent feature loss
+        rather than errors. An empty query adds no `?`; a bare `?` has different semantics.
         """
         url = self.spec.base_url + self.path
         return f"{url}?{query}" if query else url
@@ -62,11 +62,11 @@ class ProviderAdapter:
         raise NotImplementedError
 
     def session_headers(self, session_id: str | None) -> dict[str, str]:
-        """按渠道声明的额外出站头，把 `{session_id}` 换成本次会话 id。
+        """Apply channel-declared extra outbound headers, replacing `{session_id}` with the current session ID.
 
-        OpenCode Go 靠 `x-opencode-session` 做路由与 prompt 缓存优化，缺了直接 400。
-        替换后为空值的头**丢掉而不是发空串**：发空串等于声称「这是一个会话」，
-        上游会当成非法值；不发则退回它自己的报错，更好查。
+        OpenCode Go requires `x-opencode-session` for routing and prompt-cache optimization, returning400 when absent.
+        Omit headers whose replacement is empty rather than sending empty strings, which falsely claim a session
+        and may be rejected; omission preserves upstream’s own diagnostic error.
         """
         out: dict[str, str] = {}
         for key, value in (self.spec.headers or {}).items():
@@ -92,27 +92,27 @@ class ProviderAdapter:
             body=json.dumps(payload).encode("utf-8"),
         )
 
-    # ------------------------------------------------------------------ 入站
+    # ------------------------------------------------------------------ Inbound
 
     def parse_usage(self, payload: Any) -> Usage | None:
-        """从非流式响应体里取 usage。"""
+        """Extract usage from a nonstreaming response body."""
         return None
 
     def usage_from_stream(self, sse_bytes: bytes) -> Usage | None:
-        """从整段 SSE 文本里取 usage（保留给既有调用方/自定义适配器）。"""
+        """Extract usage from complete SSE text for existing callers/custom adapters."""
         return _scan_sse_usage(self, sse_bytes)
 
     def stream_usage_collector(self) -> StreamUsageAccumulator | None:
-        """默认增量结算；重写整流解析的旧适配器保留原来的有界兼容路径。"""
+        """Use incremental settlement by default; legacy adapters overriding whole-stream parsing retain bounded compatibility."""
         if getattr(self.usage_from_stream, "__func__", None) is not ProviderAdapter.usage_from_stream:
             return None
         return StreamUsageAccumulator(self)
 
 
-# --------------------------------------------------------------------------- 工具
+# --------------------------------------------------------------------------- Helpers
 
 def iter_sse_events(raw: bytes):
-    """把 SSE 文本切成 (event_name, data_str)。"""
+    """Split SSE text into (event_name, data_str)."""
 
     def _gen():
         for block in raw.split(b"\n\n"):
@@ -132,7 +132,7 @@ def iter_sse_events(raw: bytes):
 
 
 class StreamUsageAccumulator:
-    """逐事件合并用量，只持有计数，不保留回复正文或已解析事件。"""
+    """Merge usage event by event, retaining counters only, not response text or parsed events."""
 
     def __init__(self, adapter: ProviderAdapter) -> None:
         self.adapter = adapter
@@ -153,7 +153,7 @@ class StreamUsageAccumulator:
         try:
             self.adapter.merge_stream_usage(obj, self.acc)
         except (TypeError, ValueError, OverflowError):
-            # 一部分计数已合并也不能冒充完整实测；后续帧不恢复这份不完整读数。
+            # Partial merged counters are not complete measured usage; later frames cannot restore an incomplete reading.
             self.acc.clear()
             self._invalid_usage = True
 
@@ -170,7 +170,7 @@ class StreamUsageAccumulator:
 
 
 def _scan_sse_usage(adapter: ProviderAdapter, raw: bytes) -> Usage | None:
-    """整流兼容入口与增量路径共用同一份厂商合并规则。"""
+    """Whole-stream compatibility and incremental paths share vendor merging rules."""
     collector = StreamUsageAccumulator(adapter)
     for _name, data in iter_sse_events(raw):
         collector.add(data)
@@ -180,11 +180,11 @@ def _scan_sse_usage(adapter: ProviderAdapter, raw: bytes) -> Usage | None:
 
 
 def _merge_max(acc: dict[str, int], key: str, value: Any) -> None:
-    """流式里同一个字段会反复上报 —— 累计量取 max，增量累加由子类决定。"""
+    """Repeated streaming fields are cumulative; use max, with subclass-specific handling for incremental counts."""
     if value is None:
         return
     try:
         v = int(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("上游用量计数无法解析") from exc
+        raise ValueError("Cannot parse upstream usage counters") from exc
     acc[key] = max(acc.get(key, 0), v)

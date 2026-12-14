@@ -1,11 +1,11 @@
-"""会话身份聚合：粘滞、用量、路由共用**同一个** id。
+"""Shared session identity for affinity, usage and routing.
 
-magpie 的判据：先看客户端自己带来的原生会话头，再退回「稳定前缀哈希」。
-本模块把这条判据收在一处 —— 旧基础里它长在 `engine.Gateway.derive_session_id`，
-于是任何新入口（Responses / Gemini / 管理面）都得复制一遍。
+Follow magpie: prefer client-provided native session headers, then a stable prefix hash.
+Centralize this rule, formerly embedded in `engine.Gateway.derive_session_id`,
+so new Responses/Gemini/admin entry points need not copy it.
 
-⛔ 前缀哈希必须是**稳定的**：同一会话的多轮请求要落到同一个 id，否则粘滞失效、
-prompt 缓存全废。用第一条 user 消息 + system + tools 的组合，不做任何截断取样。
+Prefix hashes must be stable across turns or affinity/prompt caching fail;
+use the complete first user message plus system/tools without truncated sampling.
 """
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ import hashlib
 
 from .ir import text_of
 
-# 客户端带来的原生会话头。顺序即优先级：越靠前越「权威」。
-# - x-session-id          本网关客户端约定
-# - x-conversation-id     WorkBuddy / CodeBuddy Code 的原生会话头（magpie 同样认）
-# - x-opencode-session    OpenCode 的原生会话头
+# Client native-session headers in descending precedence.
+# - x-session-id          Gateway-client convention.
+# - x-conversation-id     WorkBuddy / CodeBuddy Code native header, also recognized by magpie.
+# - x-opencode-session    OpenCode native session header.
 SESSION_HEADERS: tuple[str, ...] = (
     "x-session-id",
     "x-conversation-id",
@@ -36,7 +36,7 @@ def derive(
     protocol: str,
     headers: dict[str, str] | None = None,
 ) -> str:
-    """会话 id：显式头 > Anthropic metadata.user_id > 稳定前缀哈希。"""
+    """Session ID: explicit header > Anthropic metadata.user_id > stable prefix hash."""
     headers = {k.lower(): v for k, v in (headers or {}).items()}
     for name in SESSION_HEADERS:
         value = headers.get(name)

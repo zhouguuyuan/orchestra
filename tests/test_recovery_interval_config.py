@@ -1,4 +1,4 @@
-"""控制面恢复检查间隔的配置契约。"""
+"""Control-plane recovery-check interval configuration contract."""
 from __future__ import annotations
 
 import math
@@ -21,7 +21,7 @@ def test_lifecycle_reports_effective_recovery_schedule(tmp_path):
         cfg.control, recovery_min_dwell_s=7200, recovery_check_interval_s=300
     )
     app = create_app(cfg, tmp_path / "ledger.db")
-    # 不启动 lifespan，避免测试触发任何后台额度查询。
+    # Skip lifespan to avoid any background official quota query.
     response = TestClient(app).get("/admin/lifecycle")
     assert response.status_code == 200
     control = response.json()["control"]

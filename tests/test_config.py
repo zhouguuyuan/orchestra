@@ -1,8 +1,8 @@
-"""配置层测试：凭据文件载入 + 按渠道代理的三态解析。
+"""Configuration tests: credential-file loading and three-state per-provider proxy parsing.
 
-这两件都是被真实环境逼出来的，不是设计出来的：
-  - 凭据文件：为了让「key 不进配置文件」这条不变量在**使用上**也成立。
-  - 按渠道代理：同一台机器上 OpenAI 必须走代理、DeepSeek 和本地假上游必须直连。
+Both behaviors address requirements observed in real deployments:
+  - Credential files make the no-keys-in-config invariant practical for users.
+  - On one host, OpenAI requires a proxy while DeepSeek and local mock upstreams require direct access.
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def test_provider_tier_is_loaded_and_must_be_positive(tmp_path):
     assert cfg.providers["p"].tier == 2
 
     config.write_text(config.read_text(encoding="utf-8").replace("tier: 2", "tier: 0"), encoding="utf-8")
-    with pytest.raises(ConfigError, match="tier 必须是正整数"):
+    with pytest.raises(ConfigError, match="tier must be a positive integer"):
         GatewayConfig.load(config)
 
 
@@ -52,7 +52,7 @@ def test_env_file_loads_and_strips_export_and_quotes(tmp_path, monkeypatch):
     monkeypatch.delenv("LG_T_C", raising=False)
     f = tmp_path / "creds.env"
     f.write_text(
-        "# 注释行\n"
+        "# Comment line\n"
         "\n"
         "export LG_T_A=plain\n"
         "LG_T_B='single quoted'\n"
@@ -66,18 +66,18 @@ def test_env_file_loads_and_strips_export_and_quotes(tmp_path, monkeypatch):
 
 
 def test_env_file_does_not_override_real_environment(tmp_path, monkeypatch):
-    """真实环境优先于文件 —— dotenv 的标准语义，也是 `K=v cmd` 临时覆盖的前提。"""
+    """The environment takes precedence over the file, following dotenv semantics and supporting `K=v cmd`."""
     monkeypatch.setenv("LG_T_KEEP", "from_shell")
     f = tmp_path / "creds.env"
     f.write_text("LG_T_KEEP=from_file\n", encoding="utf-8")
-    assert load_env_file(f) == 0                      # 一个都没载入
+    assert load_env_file(f) == 0                      # No variables were loaded.
     assert __import__("os").environ["LG_T_KEEP"] == "from_shell"
 
 
 def test_env_file_missing_path_raises_instead_of_silently_skipping(tmp_path):
-    """文件不存在必须报错。静默跳过会让「key 全都没载入」表现成「调用时才 401」，
-    那是排查成本最高的一种失败。"""
-    with pytest.raises(ConfigError, match="不存在"):
+    """A missing file must raise an error; silently skipping it delays missing-key errors until an HTTP 401,
+    which is much harder to diagnose."""
+    with pytest.raises(ConfigError, match="does not exist"):
         load_env_file(tmp_path / "nope.env")
 
 
@@ -101,8 +101,8 @@ def test_proxy_unset_falls_back_to_global():
 
 @pytest.mark.parametrize("raw", ["none", "NONE", "off", "direct", "false", "", "  "])
 def test_proxy_can_be_explicitly_forced_direct(raw):
-    """中间这一档不能省：全局配了代理时，本地假上游和国内渠道必须能明确说
-    「我不要代理」，否则调本地 mock 会被推去撞代理。"""
+    """When a global proxy is configured, local mock upstreams and domestic providers must be able
+    to choose direct access explicitly, rather than having local requests sent through the proxy."""
     assert _resolve_proxy(raw, "http://global:1") is None
 
 
@@ -121,8 +121,8 @@ def test_headers_absent_is_empty_mapping():
 
 
 def test_headers_accepts_scalars_and_stringifies_them():
-    """YAML 里 `x-retry: 3` 会读成 int。载入时统一成字符串，
-    免得出站才炸 —— httpx 对非字符串头是直接抛的。"""
+    """YAML reads `x-retry: 3` as an int. Convert values to strings during loading,
+    rather than letting httpx reject non-string headers at outbound send time."""
     assert _parse_headers("p", {"x-a": "v", "x-b": 3, "x-c": 1.5}) == {
         "x-a": "v",
         "x-b": "3",
@@ -137,13 +137,13 @@ def test_headers_rejects_non_mapping():
 
 @pytest.mark.parametrize("bad", [True, None, ["v"], {"k": "v"}])
 def test_headers_rejects_non_scalar_values(bad):
-    """值写成 mapping/list 是**配置写错了**，不是「顺便支持一下」。
-    bool 要单独拦：它虽是 int 的子类，但 `x-flag: true` 几乎总是写错了键。"""
-    with pytest.raises(ConfigError, match="标量"):
+    """Mapping/list header values are configuration errors, not supported alternatives.
+    Reject bool separately: it subclasses int, but `x-flag: true` usually indicates a mistyped key."""
+    with pytest.raises(ConfigError, match="scalar"):
         _parse_headers("p", {"x-a": bad})
 
 
-# ────────────────────────────────────────────────────────── 端到端：一份配置解析出按渠道的代理
+# ---------------------------------------------------------- End to end: parse per-provider proxies from one config.
 
 CONFIG_TMPL = """
 settings:
@@ -195,14 +195,14 @@ def test_per_provider_proxy_resolution_end_to_end(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     cfg = GatewayConfig.load(cfg_path)
-    assert cfg.providers["needs_proxy"].proxy == "http://127.0.0.1:7890"   # 自己声明
-    assert cfg.providers["forced_direct"].proxy is None                    # 显式直连，压过全局
-    assert cfg.providers["inherits_global"].proxy == "http://global:1"     # 继承全局
+    assert cfg.providers["needs_proxy"].proxy == "http://127.0.0.1:7890"   # Provider-specific value.
+    assert cfg.providers["forced_direct"].proxy is None                    # Explicit direct access overrides global.
+    assert cfg.providers["inherits_global"].proxy == "http://global:1"     # Inherited global value.
 
 
 def test_base_url_keeps_host_root_without_trailing_slash(tmp_path, monkeypatch):
-    """适配器用 base_url + '/v1/chat/completions' 拼 URL ⇒ base_url 必须停在主机根。
-    写成 'https://api.openai.com/' 会拼出双斜杠；写成 '.../v1' 会拼出 /v1/v1/...。"""
+    """Adapters concatenate base_url + '/v1/chat/completions', so base_url must stop at the host root.
+    A trailing slash creates a double slash; a trailing /v1 creates /v1/v1/... ."""
     monkeypatch.setenv("LG_T_KEY", "sk-test")
     cfg_path = tmp_path / "p.yaml"
     cfg_path.write_text(
@@ -216,8 +216,8 @@ def test_base_url_keeps_host_root_without_trailing_slash(tmp_path, monkeypatch):
 
 
 def test_env_file_is_wired_through_settings(tmp_path, monkeypatch):
-    """settings.env_file 必须真的把变量载进 os.environ，否则 check 会报「key OK」
-    而 serve/probe 报未设置 —— 两边读数不一致是最难查的一类假绿。"""
+    """settings.env_file must actually populate os.environ; otherwise check reports keys as present
+    while serve/probe reports them missing, producing inconsistent and misleading green checks."""
     monkeypatch.delenv("LG_T_FROMFILE", raising=False)
     creds = tmp_path / "creds.env"
     creds.write_text("LG_T_FROMFILE=sk-from-file\n", encoding="utf-8")
@@ -253,7 +253,7 @@ def test_env_files_loads_multiple_service_files(tmp_path, monkeypatch):
     assert cfg.api_key(cfg.providers["needs_proxy"]) == "sk-opencodego"
 
 
-# ────────────────────────────────────────────────────────── 控制面：量化调度与到期
+# ---------------------------------------------------------- Control plane: quantized scheduling and expiry.
 
 MIN_TMPL = """
 providers:
@@ -281,10 +281,10 @@ def load_min(tmp_path, monkeypatch, *, a_extra="", control=""):
 
 
 def test_control_block_parses_the_quantization_knobs(tmp_path, monkeypatch):
-    """control 段的量化旋钮 + provider 级覆盖。
+    """Control-level quantization settings and provider-level overrides.
 
-    ⛔ 缺省必须是**关**（0.0）：这两条一旦有非零默认值，所有既有部署的选择行为
-    会在升级那一刻整体换掉，而且没有任何一处会报错。
+    Defaults must disable quantization (0.0). Nonzero defaults would change routing for every
+    existing deployment on upgrade without producing any error.
     """
     cfg = load_min(
         tmp_path, monkeypatch,
@@ -292,7 +292,7 @@ def test_control_block_parses_the_quantization_knobs(tmp_path, monkeypatch):
         control="\ncontrol:\n  activation_quantum: 0.2\n  fragment_floor: 0.5\n",
     )
     assert (cfg.control.activation_quantum, cfg.control.fragment_floor) == (0.2, 0.5)
-    # 渠道自己声明的压过全局
+    # Provider-specific values override global settings.
     assert cfg.providers["a"].activation_quantum == 0.25
     assert cfg.providers["a"].fragment_floor == 0.4
 
@@ -304,34 +304,34 @@ def test_control_block_parses_the_quantization_knobs(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "control, a_extra, match",
     [
-        # 量子 > 1 ⇒ 一个块比最大窗口还大 ⇒ 谁都凑不出完整块 ⇒ 池子静默全废
+        # A quantum > 1 exceeds the largest window: no account can supply a full block, silently disabling the pool.
         ("\ncontrol:\n  activation_quantum: 1.5\n", "", "activation_quantum"),
         ("\ncontrol:\n  activation_quantum: -0.1\n", "", "activation_quantum"),
         ("\ncontrol:\n  fragment_floor: 0\n", "", "fragment_floor"),
         ("\ncontrol:\n  fragment_floor: 1.5\n", "", "fragment_floor"),
-        # 渠道级走的是**同一对**谓词，不是各写一份
+        # Provider-level settings use the same two predicates, not separate implementations.
         ("", "    activation_quantum: 2\n", "provider a: activation_quantum"),
         ("", "    fragment_floor: 0\n", "provider a: fragment_floor"),
     ],
 )
 def test_out_of_range_quantization_knobs_are_rejected(tmp_path, monkeypatch, control, a_extra, match):
-    """越界值必须在**载入时**炸，不能等到「为什么一直在用兜底」。"""
+    """Reject out-of-range values during loading, not after every request falls through to a fallback."""
     with pytest.raises(ConfigError, match=match):
         load_min(tmp_path, monkeypatch, a_extra=a_extra, control=control)
 
 
 def test_a_typo_in_a_quantization_key_is_not_silently_dropped(tmp_path, monkeypatch):
-    """`activation_quantium` 被静默丢掉 ⇒ 行为与配置看起来不一致，最难查的那一类。"""
-    with pytest.raises(ConfigError, match="未知键"):
+    """Silently dropping activation_quantium would make behavior inconsistent with configuration."""
+    with pytest.raises(ConfigError, match="unknown keys"):
         load_min(tmp_path, monkeypatch, control="\ncontrol:\n  activation_quantium: 0.2\n")
 
 
 def test_provider_expires_at_accepts_iso_and_epoch(tmp_path, monkeypatch):
-    """到期时刻只认一个解析器（types.parse_moment），两种写法都要落到同一刻。
+    """Expiry uses one parser, types.parse_moment; both formats must resolve to the same instant.
 
-    ⚠️ "Z" 是手写处理的：`datetime.fromisoformat` 要到 3.11 才认它，而本仓
-    requires-python >= 3.10 ⇒ 在开发机的 3.14 上恰好能跑，只在别人的 3.10 上炸。
-    这里把两种写法钉在同一刻上，正是为了让那个洞无法再溜过去。
+    Handle "Z" explicitly: datetime.fromisoformat supports it only from 3.11, but this project
+    supports >= 3.10. A value working on the development host's 3.14 must also work on a user's 3.10.
+    Assert that both representations match so this compatibility gap cannot return.
     """
     iso = load_min(tmp_path, monkeypatch, a_extra="    expires_at: 2026-11-01T00:00:00Z\n")
     epoch = load_min(tmp_path, monkeypatch, a_extra="    expires_at: 1793491200\n")
@@ -344,4 +344,4 @@ def test_provider_expires_at_accepts_iso_and_epoch(tmp_path, monkeypatch):
 
 def test_provider_expires_at_rejects_a_non_moment(tmp_path, monkeypatch):
     with pytest.raises(ConfigError, match="expires_at"):
-        load_min(tmp_path, monkeypatch, a_extra="    expires_at: 下个月\n")
+        load_min(tmp_path, monkeypatch, a_extra="    expires_at: next-month\n")

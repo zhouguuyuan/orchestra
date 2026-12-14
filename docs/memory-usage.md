@@ -1,17 +1,14 @@
-# 网关内存优化与本地复现
+# Gateway memory usage
 
-## 本轮改动
+Native SSE passthrough now merges usage incrementally with the existing frame splitter instead of retaining, copying and scanning the first 8 MiB of each response for settlement. Clients still receive original bytes. Usage arriving after 8 MiB can settle correctly; absent readings remain unknown.
 
-- 原生直通 SSE 使用已有切帧器逐事件合并 usage，不再为了结算保留前 8 MiB 回复并在结束时复制、扫描。转发给客户端的仍是原始字节。
-- 超过 8 MiB 后出现的 usage 也能参与结算；未知 usage 不伪造为已测量值。
-- 非流式 HTTP 200 分类不再为了取前 500 字符而完整解码响应文本。非 200 的错误分类保持原路径。
-- 重写 `usage_from_stream()` 的旧自定义适配器默认保留原有 8 MiB 有界兼容捕获；可以实现 `stream_usage_collector()` 选择增量统计。默认收集器调用已有 `merge_stream_usage()`，不重写厂商的计数规则。
+Successful nonstreaming HTTP 200 classification no longer decodes the whole response merely to inspect its first 500 characters. Non-200 classification retains its existing path. Legacy custom adapters overriding `usage_from_stream()` keep bounded 8 MiB compatibility capture by default; implementing `stream_usage_collector()` selects incremental accounting. The default collector reuses `merge_stream_usage()` and vendor counter rules.
 
-这不是对生产进程约 2 GiB Swap 的完整归因，也不会改变已运行进程。不要用重启后占用降低来证明不存在持续增长。
+These changes neither fully explain the historical production process’s approximately 2 GiB swap usage nor alter running processes. Lower memory after a restart does not establish absence of continued growth.
 
-## 零外网复现
+## Reproduce without external networking
 
-在仓库根目录运行，先检查 CPU、内存、Swap、负载和磁盘配额；一次只运行一个基准或测试批次。先单并发，通过后再按本机资源提高并发。
+From the repository root, measure CPU, available memory, swap, load and disk first. Run one benchmark/test batch at a time, starting at concurrency one before considering additional load.
 
 ```bash
 work=$(mktemp -d "$PWD/tmp/gateway-memory.XXXXXX")
@@ -19,38 +16,47 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python scripts/bench_stream_memory.py \
   --work-dir "$work" --mib 12 --concurrency 1
 ```
 
-`work` 必须是调用方自己的已存在目录。脚本只在该目录创建并清理自己生成的临时配置和账本；不读取生产密钥，不连接网络，不接触生产账本。上游逐块生成流，下游逐块消费，不保存完整回复。对照改前的本地源码快照可增加 `--engine-source /绝对路径/engine.before.py`；该文件作为 Python 源码执行，只能使用自己保存的可信快照。
+`work` must be an existing caller-owned directory. The script creates/cleans only its own temporary configuration and ledger there. It reads no production keys, accesses no network and touches no production ledger. The upstream generates chunks and the downstream consumes them without retaining complete responses.
 
-输出为 JSON，包含转发字节数、每条请求的 usage、连接关闭及活跃/预占状态，以及：
-- `before_kib`、`after_gc_kib`、`sampled_peak_kib`：可读取的 Linux RSS/PSS/Swap/HWM，单位 KiB。采样 RSS 不一定捕获短时峰值，HWM 是进程启动后的历史峰值。
-- `python_traced_peak_bytes`：该段运行中 Python 分配的追踪峰值，不等于整个进程或 native 分配的总量。
-- `tracemalloc_overhead_bytes`：追踪器自身存储开销，单列而非隐去。
-- `duration_s`：开启追踪、包含本地内存采样的耗时，不是生产吞吐基准。
+For comparison, `--engine-source /absolute/path/engine.before.py` executes a saved Python snapshot. Use only your own trusted source, never an untrusted download.
 
-脚本打印读数不代表自动通过：应同时检查所有请求成功、usage 正确、连接全部关闭、`active_calls=0`、`open_reservations=0`，并比较同等工作量的峰值与完成后占用。配额错误或被杀的运行不计作成功。
+JSON output contains forwarded bytes, per-request usage, closed connections, active/reserved state and:
 
-## 本次单并发对照
+| Field | Interpretation |
+| --- | --- |
+| `before_kib`, `after_gc_kib`, `sampled_peak_kib` | Available Linux RSS/PSS/Swap/HWM in KiB. Sampling may miss brief peaks; HWM is the process-lifetime high-water mark. |
+| `python_traced_peak_bytes` | Traced Python allocations during the run, not total process/native allocation |
+| `tracemalloc_overhead_bytes` | Tracker storage overhead, reported separately |
+| `duration_s` | Time including tracing and local memory sampling, not production throughput |
 
-2026-11-25，本机 Python 3.14.4 / httpx 0.28.1，内存假上游，单条约 12 MiB 回复，用量信息只在末尾出现：
+Readings alone do not pass acceptance. Verify successful requests, correct usage, all connections closed, `active_calls=0`, `open_reservations=0`, and comparable peak/postcompletion memory at equal workloads. Quota failures and killed runs are not successful measurements.
 
-| 指标 | 改前 | 改后 |
-|---|---:|---:|
-| 收到的字节数 | 12,579,169 | 12,579,169 |
-| Python 追踪分配峰值 | 24.49 MiB | 0.17 MiB |
-| 输入/输出用量 | 未正确取得末尾真实用量，记录为 0/0 | 7/11 |
-| 活跃请求 / 未释放预占 | 0 / 0 | 0 / 0 |
-| 上游全部关闭 | 是 | 是 |
+## Historical comparison: 2026-11-25
 
-再以 6 条并发、每条约 12 MiB 的同等负载对照：Python 追踪峰值从 **66.45 MiB 降至 0.30 MiB**，进程 RSS 历史峰值（HWM）从 **103.57 MiB 降至 41.59 MiB**；6 条流收到的字节数均一致，用量均为 7/11，连接均关闭，活跃/预占均为零。改后单条扩大到约 32 MiB，Python 追踪峰值为 **0.18 MiB**，不随完整回复长度线性增长。
+Local Python 3.14.4/httpx 0.28.1, in-memory upstream, one approximately 12 MiB response with usage only at the end:
 
-本次原始 JSON 和测试日志保存在 `tmp/gateway-memory-mf9024m_/`。独立进程的导入基线、分配器与测量开销会有差别；该对照证明此工作负载下的临时分配下降，不证明生产 Swap 会等量下降。改前最近请求记录中的 0/0 不是已测量的零消耗；持久审计对缺失用量仍保持未知语义。
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Received bytes | 12,579,169 | 12,579,169 |
+| Peak traced Python allocation | 24.49 MiB | 0.17 MiB |
+| Input/output usage | Final usage missed, recorded as 0/0 | 7/11 |
+| Active calls/open reservations | 0/0 | 0/0 |
+| All upstreams closed | Yes | Yes |
 
-## 回归验证
+At six concurrent approximately 12 MiB responses, traced peak dropped from **66.45 MiB to 0.30 MiB**, and process RSS HWM from **103.57 MiB to 41.59 MiB**. All six streams matched byte counts and usage 7/11, closed connections and left zero active calls/reservations. A single approximately 32 MiB response after the change traced **0.18 MiB**, without linear growth with complete response length.
 
-本轮将 8 份相关测试模块分三批运行，每批最多 3 份，均通过；流式测试补充了无终止空行和自定义整流解析兼容路径后，连同跨协议及鉴权兜底重新验证，最后一批为 57 passed。另用仅撤销本轮引擎修改的可信快照作负控：长流末尾用量与成功回复全文解码两条新回归均按预期失败，分别为 `0 != 101` 和访问 `Response.text`，不是导入或环境错误。负控日志明确保留了这两条预期失败。
+Original local JSON/logs were stored at `tmp/gateway-memory-mf9024m_/`; they are historical development evidence, not bundled/current measurements. Import baselines, allocators and measurement overhead differ across processes. The comparison demonstrates reduced temporary allocation for that workload, not an equal production-swap reduction. Historical 0/0 readings were not measured zero consumption; persistent audit retains unknown semantics for missing usage.
 
-未执行整仓测试、收费真实 verify 或生产发布；这些不属于本轮隔离验证的通过声明。
+## Historical regression evidence
 
-## 发布与回滚
+Eight related modules passed in three batches of at most three. After adding unterminated-final-frame and custom whole-stream compatibility cases, streaming, translation and authentication fallback were rechecked; the final batch reported 57 passed.
 
-这些改动不会自行重启生产。上线仍须走既有 `staging/stage.sh`：accept、verify 与代码/候选一致性、CPA 必需证据均须满足。真实 verify 有模型费用，promote 涉及生产切换，均须明确授权。生产回滚使用项目已有 rollback 流程；不要直接覆盖生产 YAML 或以 swapoff、定时强制 GC/内存裁剪、硬内存上限替代修复。
+A trusted snapshot reverting only that engine change served as a negative control. The late-usage and full-text-decoding regressions failed as expected with `0 != 101` and access to `Response.text`, rather than import/environment failures. Both expected failures were retained.
+
+That round ran no whole-repository suite, paid live verification or production publication; none is included in its acceptance claim.
+
+## Release and rollback
+
+Source changes do not restart production. The original implementation used historical `staging/stage.sh` accept/verify/promote gates with matching code/candidates and required CPA evidence. Those paths document the old deployment, not authorization to revive retired services or bypass the current release process. Live model verification can incur costs; production switching requires applicable authorization.
+
+Use the existing intended target’s current release/rollback process. Never overwrite production YAML directly or substitute swapoff, scheduled forced GC, allocator trimming or hard memory caps for a root-cause repair.

@@ -1,4 +1,4 @@
-"""CLI 按次工具授权接线；不调用真实模型、不授予全局权限。"""
+"""CLI per-task tool grants: no real model calls and no global permission grants."""
 import io
 import json
 from types import SimpleNamespace
@@ -29,7 +29,7 @@ def test_cli_tool_grants_are_task_local_and_reach_seatmux(tmp_path, monkeypatch,
         return {"status": "success", "response": "done", "account": "test-account", "native_exit_code": 0}, 0, ""
 
     monkeypatch.setattr(cli, "_load", lambda _: cfg)
-    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("独立测试任务"))
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("Independent test task"))
     monkeypatch.setattr(external_sub, "run_external_sub", run)
     monkeypatch.setattr(sub_executor, "run_external_sub", run)
     argv = ["sub", "--cwd", str(workspace), "--timeout", "30"]
@@ -41,7 +41,7 @@ def test_cli_tool_grants_are_task_local_and_reach_seatmux(tmp_path, monkeypatch,
     assert cli.cmd_sub(args) == 0
     assert len(calls) == 1
     assert calls[0][0].allowed_tools == tuple(grants)
-    assert calls[0][1:] == ("独立测试任务", str(workspace))
+    assert calls[0][1:] == ("Independent test task", str(workspace))
     assert cfg.external_sub is original and original.allowed_tools == ()
     assert config_path.read_text() == original_text
     assert json.loads(capsys.readouterr().out)["status"] == "success"
@@ -72,7 +72,7 @@ def test_default_dispatch_consumes_persistent_grants(tmp_path, monkeypatch, caps
         return {"status": "success", "response": "done", "account": "test-account"}, 0, ""
 
     monkeypatch.setattr(cli, "_load", lambda _: cfg)
-    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("新任务：搜索源码"))
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("New task: search the source"))
     monkeypatch.setattr(external_sub, "run_external_sub", run)
     monkeypatch.setattr(sub_executor, "run_external_sub", run)
     argv = ["sub", "--cwd", str(workspace)]
@@ -93,12 +93,12 @@ def test_cli_invalid_tool_grant_is_rejected_before_execution(tmp_path, monkeypat
     monkeypatch.setattr(cli, "_load", lambda _: cfg)
 
     def forbidden(*args, **kwargs):
-        pytest.fail("非法授权不得启动任务")
+        pytest.fail("Invalid grants must not start a task")
 
     monkeypatch.setattr(external_sub, "run_external_sub", forbidden)
     args = SimpleNamespace(status=False, model=None, allow_tool=[name])
     assert cli.cmd_sub(args) == 2
-    assert "工具" in capsys.readouterr().err
+    assert "Tool grants" in capsys.readouterr().err
 
 
 def test_cli_unconfigured_seatmux_does_not_ignore_explicit_grants(tmp_path, monkeypatch, capsys):
@@ -113,11 +113,11 @@ def test_cli_unconfigured_seatmux_does_not_ignore_explicit_grants(tmp_path, monk
 def test_fixed_http_target_rejects_seatmux_grants_before_start(tmp_path, monkeypatch, capsys):
     cfg = GatewayConfig.load(_write(tmp_path))
     monkeypatch.setattr(cli, "_load", lambda _: cfg)
-    prompt = io.StringIO("不能在忽略授权参数后执行此任务")
+    prompt = io.StringIO("Do not run this task by ignoring authorization arguments")
     monkeypatch.setattr(cli.sys, "stdin", prompt)
 
     def forbidden(*args, **kwargs):
-        pytest.fail("非SeatMux目标不得静默忽略授权参数后启动")
+        pytest.fail("A non-SeatMux target must not launch by silently ignoring authorization arguments")
 
     monkeypatch.setattr(sub_executor, "run_target", forbidden)
     args = SimpleNamespace(status=False, model="cpa-luna", allow_tool=["run_command"],

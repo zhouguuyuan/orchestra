@@ -1,4 +1,4 @@
-"""Gemini 的执行目标适配；原生进程和 JSON 契约统一由 CliWeave 实现。"""
+"""Gemini execution-target adapter; CliWeave owns native processes and JSON contracts."""
 import shutil
 
 from .gemini_session import gemini_arguments, prepare_gemini_session
@@ -7,7 +7,7 @@ from .sub_executor import NativeAgentExecutor, SubResult, _failure
 
 class GeminiAgentExecutor(NativeAgentExecutor):
     def __init__(self):
-        # 只复用进程执行契约；原生 Gemini 不需要也不能隐式解析 HTTP 网关。
+        # Reuse only process execution; native Gemini neither needs nor implicitly parses an HTTP gateway.
         pass
 
     def status(self, target):

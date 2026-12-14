@@ -1,4 +1,4 @@
-"""池编辑的 provider 预校验与隔离 loader 同样不得回显候选异常原文。"""
+"""Pool-edit provider prevalidation and isolated loader must not echo raw candidate exceptions."""
 from __future__ import annotations
 
 import asyncio
@@ -47,7 +47,7 @@ def test_pool_prevalidation_has_private_422_and_preserves_files(tmp_path, pool, 
         app = create_app(cfg, tmp_path / "ledger.db", model_candidate_path=candidate)
         gateway = app.state.gateway
         try:
-            # 不进入 lifespan；这里校验失败不应派发生成或发布候选。
+            # Do not enter lifespan; validation failure must not dispatch generation or publish candidates.
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
                 base_url="http://local.test",
@@ -58,7 +58,7 @@ def test_pool_prevalidation_has_private_422_and_preserves_files(tmp_path, pool, 
                 })
             assert response.status_code == 422
             assert MARKER not in response.text
-            assert "请检查" in response.json()["detail"]
+            assert "check" in response.json()["detail"]
             assert "saved" not in response.json()
             assert candidate.read_bytes() == original_candidate
             assert source.read_bytes() == original_source

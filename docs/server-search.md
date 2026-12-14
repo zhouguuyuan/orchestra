@@ -1,77 +1,88 @@
-# 原生 Web Search：能力检查与故障处理
+# Native web search
 
-## 保护什么
+Native `WebSearch` requires server-side search capability, not merely a local function named `web_search`. Inspection of installed Claude Code 2.1.322 on 2026-11-10 found typed `web_search_20250305` declarations. Later API versions include `web_search_20260209` and `web_search_20260318`, the latter adding response-inclusion controls for agentic workflows. Admission recognizes typed `web_search_*` names rather than assuming two fixed date versions.
 
-Claude Code 的 `WebSearch` 不是普通名为 `web_search` 的本地函数。2026-11-10 检查已安装的 2.1.322 客户端，发现它向推理 API 声明 `web_search_20250305` 服务端工具，并要求服务端执行搜索；新版 Anthropic API 还有 `web_search_20260209`。
+Ordinary `tool_calling` does not imply native search. Renaming a model alias cannot make an incompatible upstream execute it.
 
-普通 `tool_calling` 不等于服务端原生搜索。把这类请求发送给不提供该能力的兼容上游，不能靠改模型别名使搜索成立。官方页面本轮还列出 `web_search_20260318`（为 agentic 工作流增加响应包含控制）；检查按 typed `web_search_*` 类型处理，不把支持范围写死在两个日期版本。
+## Client MCP integration: historical 2026-11-10 result
 
-## 已接通的客户端搜索（2026-11-10）
+The user-level `web-search` MCP was registered through the official CLI using Exa’s anonymous interface, exposing `web_search_exa` without an API key or changes to model pools/production services. The main session consumed actual user configuration and received HTTP 200, isError=false and three source links for the original research query. Local evidence: `staging/results/web-search-client-z4ki8m98/summary.json`.
 
-用户级 `web-search` MCP 已通过官方 CLI 注册，使用官方 Exa 匿名接口，只暴露 `web_search_exa`，无需 API key、不改模型池或生产服务。主会话从真实用户配置消费接口，用用户原始 Qlib 查询实际得到 HTTP200、isError=false 和3条来源链接；证据：`staging/results/web-search-client-z4ki8m98/summary.json`。
+This established client-side search, not native WebSearch compatibility or success disguised as a diagnostic 400. Compatible model clients should prefer their configured search MCP from the outset, never switch tools to bypass an actual refusal. Existing sessions may require `/mcp` reconnection or a fresh session; historical registration does not establish hot loading into another session’s tool registry.
 
-这补齐的是**客户端真实搜索能力**，不是把下面的400诊断伪装成搜索成功，也不是修补闭源原生 WebSearch。通用规则要求兼容模型入口优先直接使用已配置的搜索 MCP，而非在真实拒绝后切换工具重试。旧会话需要通过 `/mcp` 连接新服务器或使用 fresh 会话；当前会话工具注册表尚未加载该工具，不能声称已热切换。
+User configuration owns MCP installation/rollback. Search services requiring keys have a credential boundary; not all public search services require keys. Historical success does not prove a new installation is connected. Timeouts, permission denials and missing terminal evidence remain unknown/failure.
 
-搜索 MCP 的安装与回退由用户实际配置负责，不随本源码仓接管。下文“缺少搜索服务凭据”的外部边界仅适用于需要 key 的服务，不表示所有网页搜索都需要 key。历史客户端测试结果不等于新安装已接通；推理超时、权限拒绝或未取得模型终态时应保留未知/失败状态。
+## Native full-pool bridge: historical 2026-12-04 result
 
-## 原生完整池搜索桥接（2026-12-04）
+The original 400 diagnostic requiring unique tool names and input_schema came from `native_messages.py` validating schema-free server tools as ordinary functions. The repair distinguishes those categories and bridges basic search to registered Exa MCP inside the gateway. It changes no Claude Code binary and does not claim Hydrogen itself implements Anthropic-native search.
 
-截图中的 `400 工具目录须包含唯一名称与input_schema` 来自 `native_messages.py`：它把不带 schema 的服务端工具当成普通函数校验。本轮修复区分两类工具，并在网关内部使用已注册的 Exa MCP 执行 basic 搜索；不修改 Claude Code 二进制，不声称 Hydrogen 自身提供 Anthropic 原生搜索。
+The legal end-to-end path is:
 
-调用入口仍是 Claude Code 的 **WebSearch**。合法链路为：typed 声明 → SeatMux 内部搜索调用 → 网关 Exa MCP → 同一模型完成回答 → CLI 消费 `server_tool_use` / `web_search_tool_result` 和真实来源 URL。直接调用 Exa 成功不能替代此闭环验收。
+**Claude Code WebSearch declaration → SeatMux internal search call → gateway Exa MCP → same model’s completed answer → client consumption of `server_tool_use`/`web_search_tool_result` and actual source URLs.**
 
-支持边界：
-- 当前完整池的 SeatMux 路径支持 `web_search_20250305`、`max_uses`（1–100，未提供时 5）、`allowed_domains` 或 `blocked_domains`（不可同时设置；匹配子域及可选路径）、`allowed_callers: ["direct"]` 和传输 `cache_control`。
-- 域名约束先写入检索目标，再对真实来源执行确定性结果过滤；不能保证所有允许域名都有搜索命中，过滤后可以为空。
-- `user_location`、动态过滤版本、code execution 和未知参数明确返回 `unsupported_server_tool`，不静默忽略。HTTP 后继当前不提供此桥接；不跳过 Hydrogen 或重放已启动任务。
-- 无需新增搜索 key；端点从 `~/.claude.json` 中已有 `web-search` HTTP MCP 读取，只发送 query/检索目标，不发送模型认证头或会话历史。本机通过既有代理出网。
-- MCP 契约、网络、限流、响应格式错误记录为搜索失败，结果块标为 `unavailable`；超出次数为 `max_uses_exceeded`。不会编造加密内容或加密 citation；真实来源以标题、URL 和文本回答返回。
+A direct successful Exa call cannot substitute for this acceptance path.
 
-本轮实测：已安装 CLI 2.1.336 经隔离实例调用原生 WebSearch，命中 `canonical-native:hydrogen4`，收到五条公开来源；`exit_code=0`、`subtype=success`、无权限拒绝且实际客户端收到来源。证据：`tmp/websearch-fix-20261204-2216/native-search-real-2.json`。首次验收器遗漏 SSE 的失败证据保留在同目录 `native-search-real.json` / `.log`，没有改写成通过。该隔离证据本身不是可用于晋升的配置/代码绑定证据。
+### Supported contract
 
-上线结果：用户批准后，`accept-20261204-223247.txt` 与 `verify-20261204-223624.txt` 均为 PASS，已通过 `promote --native-messages` 同配置晋升，仅重启网关。生产网关 `http://127.0.0.1:8000` 的真实 CLI WebSearch 也已通过，返回五条来源，`client_received_sources=true`、无流内错误、无权限拒绝；证据为 `tmp/websearch-fix-20261204-2216/native-search-production.json`。CPA 两个进程 PID 与发布前相同，生产配置与候选保持逐字一致。
+- The full-pool SeatMux path supports `web_search_20250305`, `max_uses` from 1–100 with default 5, either `allowed_domains` or `blocked_domains`, `allowed_callers: ["direct"]` and transport `cache_control`.
+- Domain constraints enter the search objective and deterministically filter actual sources, including subdomains/optional paths. Allowed domains need not produce hits; filtered results may be empty.
+- `user_location`, dynamic-filtering versions, code execution and unknown parameters explicitly return `unsupported_server_tool`. HTTP successors do not currently provide this bridge. It neither skips Hydrogen nor replays started tasks.
+- Read the existing HTTPS `web-search` HTTP MCP endpoint from `~/.claude.json`; send query/objective only, never model authentication headers or conversation history. Local egress uses the configured proxy. No new search key is required.
+- MCP contract, network, rate-limit and response-format failures remain search failures with `unavailable` result blocks. Exceeded calls report `max_uses_exceeded`. Return actual titles, URLs and text, never fabricated encrypted content/citations.
 
-复现与使用：
+Historical isolated verification used installed CLI 2.1.336 and selected `canonical-native:hydrogen4`. The client received five public sources with exit_code=0, subtype=success and no permission denial. Evidence: `tmp/websearch-fix-20261204-2216/native-search-real-2.json`. The first verifier’s omitted-SSE failure remains in `native-search-real.json`/`.log`; it was not rewritten as success. Isolated evidence alone did not establish release-bound configuration/code acceptance.
+
+After user approval, historical `accept-20261204-223247.txt` and `verify-20261204-223624.txt` both passed, followed by same-configuration `promote --native-messages` and gateway-only restart. A real CLI search against the then-production gateway at `http://127.0.0.1:8000` received five sources, client_received_sources=true and no stream errors/permission denials; evidence: `tmp/websearch-fix-20261204-2216/native-search-production.json`. Both CPA process PIDs were unchanged and production/candidate configuration matched byte for byte.
+
+**These are dated deployment records, not the current instance address, current health, bundled evidence or permission to revive retired staging services.** Discover the actual selected instance through its established entry point.
+
+### Reproduction boundaries
+
+Offline contract tests:
+
 ```bash
 .venv/bin/python -m pytest tests/test_native_messages.py tests/test_server_search_bridge.py tests/test_server_search_capability.py
-# 真实 CLI + 临时隔离网关；使用现有套餐额度，不接管生产：
+```
+
+The historical live verifier and release commands were:
+
+```bash
+# Requires explicit live model/cost authorization and the intended isolated instance.
 .venv/bin/python staging/verify_native_messages.py --search --output tmp/native-search-check.json
-# 正式发布仍走既有流程，须有上线授权及当前配置/代码绑定的 accept/verify：
+# Historical release entries, not instructions to bypass the current release process.
 staging/stage.sh verify --native-messages --cpa-manifest staging/cpa-v8.manifest.json
 staging/stage.sh promote --native-messages
 ```
 
-搜索验收已接入现有 native-messages verify/promote：缺失、失败、过期或没有客户端来源消费的证据均拒绝晋升。普通文件工具的原有验收仍须通过。回退须恢复本任务修改文件的已备份版本并通过原发布入口，不回退其他会话修改、不删除失败证据；只回退配置不能回退此次代码。
+The native-messages release gate requires present, passing, current evidence that the client consumed sources, alongside existing file-tool acceptance. Rollback restores only this task’s backed-up source through the applicable release process, preserving other sessions’ work and failure evidence. Configuration-only rollback cannot undo code changes.
 
-## HTTP 网关契约（不使用上述原生桥接的路径）
+## HTTP gateway paths without the bridge
 
-- typed `web_search_*` 请求需要目标模型显式声明 `web_search` capability，继续受原有协议和其他能力约束。
-- 当前请求别名没有任何声明该能力的候选时，发送上游前返回 HTTP 400、`unsupported_server_tool`，错误消息给出下一步。
-- 普通自定义函数只叫 `web_search`、但没有原生 typed tool 类型时，不受此检查影响。
-- 不更换模型池，不自动启用付费渠道，不为了兼容而删除安全策略，不把真实 `refusal` 改成成功或自动重试。
-- **不能只补一个 capability 标签来消除报错。** 声明必须来自真实上游支持和实际返回搜索结果的证据；标签自身不能生产结果。
-
-## 一步复现（不耗模型额度）
+- Typed `web_search_*` requires an explicitly declared `web_search` capability and existing protocol/other-capability admission.
+- If no candidate under the requested alias declares it, return HTTP 400 `unsupported_server_tool` before contacting upstream, with an actionable message.
+- An ordinary custom function named `web_search` without a typed server-tool declaration is unaffected.
+- Do not change pools, enable paid routes, remove safety policy or rewrite/retry genuine refusals as success.
+- **Capability labels require actual upstream support and returned-search evidence.** A label alone produces no search results.
 
 ```bash
+# No model quota consumed.
 .venv/bin/python -m pytest tests/test_server_search_capability.py
 ```
 
-测试使用临时配置和假上游，分别检查拒绝时上游调用为零、普通同名函数不误判，以及候选选择不能落到缺能力的模型。它验证路由契约，不宣称真实互联网搜索已可用。
+Temporary configuration and mock upstreams verify zero calls on denial, ordinary-function handling and routing only to capable candidates. This proves the routing contract, not actual public-web availability.
 
-## 出错后 AI 做什么
+## Failure handling
 
-| 读数 | 下一步 |
-|---|---|
-| HTTP 400 `unsupported_server_tool` | 查该别名真实上游是否提供原生搜索；有支持证据才通过既有配置/验收路径声明能力。没有则接入客户端受支持的搜索服务，先确认已有凭据与用户费用边界。不要擅自升级角色或模型。 |
-| CLI 显示 `can't help with this ... legal/aup` | 保留 message ID 和上游 `stop_reason` / `stop_details`。已安装 CLI 对 `refusal` 使用此文案；单靠文案不能判断用户请求违规，也不能证明只是兼容问题。不要绕过真实拒绝。 |
-| 缺少搜索服务凭据 | 这是外部输入边界。由 AI 准备接线与验证，凭据授权留给用户，不要求用户填写任务表、签名或搬运哈希。不要把未恢复搜索结果报告为已恢复。 |
+| Observation | Action |
+| --- | --- |
+| HTTP 400 `unsupported_server_tool` | Check actual upstream support. Declare capability through existing configuration/acceptance paths only with evidence. Otherwise integrate a supported client search service within existing credential/cost authorization; never silently upgrade roles/models. |
+| CLI `can't help with this ... legal/aup` | Preserve message ID and upstream `stop_reason`/`stop_details`. Installed clients use this wording for refusal; wording alone proves neither user-policy violation nor mere incompatibility. Do not bypass genuine refusal. |
+| Missing search-service credentials | Prepare integration/verification while leaving credential authorization to the user. Do not demand task forms, signatures or manual hash transfer, and do not claim restored results before obtaining them. |
 
-2026-11-10 本轮观察：当前生产配置没有任何声明 `web_search` 的模型，当前会话环境也没有 `BRAVE_API_KEY`、`EXA_API_KEY`、`TAVILY_API_KEY`；这个环境读数不表示用户在其他位置一定没有凭据。未修改生产配置或全局 settings。
+On 2026-11-10, the observed production configuration had no declared web_search models, and that session lacked BRAVE_API_KEY, EXA_API_KEY and TAVILY_API_KEY. This did not prove the user had no credentials elsewhere. No production/global settings were modified in that investigation.
 
-## 来源与回退
+## References and rollback
 
-- Anthropic 官方服务端搜索文档：<https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool>
-- 本机已安装 CLI 2.1.322 的只读代码证据：实际搜索声明 `web_search_20250305`，调用源为 `web_search_tool`；拒绝文案生成函数只在 `stop_reason == refusal` 时进入。未修改 CLI 二进制。
+See the [official server-side web search documentation](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool). Read-only inspection of CLI 2.1.322 found `web_search_20250305`, source `web_search_tool`, and refusal wording emitted only for stop_reason=refusal. The binary was unchanged.
 
-回退仅撤销本次网关 capability 检查及对应测试；不得伪造搜索结果、改写真实拒绝、删除原始错误证据或悄悄改变费用/角色边界。
+Rollback removes only the applicable gateway capability check/tests. Never fabricate results, rewrite genuine refusals, delete original failure evidence or silently alter cost/role boundaries.

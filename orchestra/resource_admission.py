@@ -1,4 +1,4 @@
-"""可选 Linux 本机准入：只管理参与 task/sub 的所有者生命周期，不是资源沙箱。"""
+"""Optional local Linux admission manages participating task/sub owner lifetimes, not a resource sandbox."""
 from __future__ import annotations
 
 import errno
@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 def default_home():
-    # 未启用时不导入依赖 fcntl 的 Linux 服务模块，不改变其他平台原生入口。
+    # Disabled mode imports no fcntl-dependent Linux service module and leaves other native platforms unchanged.
     from .service import default_home as service_home
     return service_home()
 
@@ -27,7 +27,7 @@ class ResourceDenied(Exception):
 
 
 def measure_resources():
-    """缺失测量保持未知；不查询认证、账号或外部服务。"""
+    """Missing resource measurements remain unknown; no authentication/account/external-service queries."""
     memory = None
     try:
         for line in Path('/proc/meminfo').read_text().splitlines():
@@ -51,7 +51,7 @@ def _open(path):
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
         os.close(fd)
-        raise ValueError('资源锁必须是当前用户的普通文件')
+        raise ValueError('Resource lock must be a current-user regular file')
     return fd
 
 
@@ -69,20 +69,20 @@ def _lock(fd):
 def _acquire(policy):
     evidence = {'status': 'checking', 'limits': policy.resource_limits()}
     if not sys.platform.startswith('linux'):
-        raise ResourceDenied('resource_unavailable', '本机资源准入目前只支持 Linux；未启动任务', evidence)
+        raise ResourceDenied('resource_unavailable', 'Local resource admission currently requires Linux; task not started', evidence)
     root = default_home() / 'admission'
     gate = lease = None
     lease_path = None
     try:
         if any(path.is_symlink() for path in (root, *root.parents)):
-            raise ValueError('资源状态路径不能包含符号链接')
+            raise ValueError('Resource state paths must not contain symbolic links')
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         info = root.stat()
         if info.st_uid != os.getuid() or info.st_mode & 0o022:
-            raise ValueError('资源状态目录须归当前用户所有且不可被其他用户写入')
+            raise ValueError('Resource state directory must be current-user-owned and not writable by other users')
         gate = _open(root / 'gate.lock')
         if not _lock(gate):
-            raise ResourceDenied('resource_busy', '另一个准入检查正在进行；未排队或启动任务', evidence)
+            raise ResourceDenied('resource_busy', 'Another admission check is active; no queue or task start', evidence)
         evidence.update(measure_resources())
         for field, limit, code, comparison in (
             ('available_memory_mb', policy.min_available_memory_mb, 'memory_pressure', lambda x, y: x < y),
@@ -91,26 +91,26 @@ def _acquire(policy):
             if limit is not None:
                 value = evidence[field]
                 if value is None:
-                    raise ResourceDenied('resource_unavailable', '无法测量已要求的资源指标；未启动任务', evidence)
+                    raise ResourceDenied('resource_unavailable', 'Required resource metrics cannot be measured; task not started', evidence)
                 if comparison(value, limit):
-                    raise ResourceDenied(code, '本机资源未满足执行策略；请释放资源或明确调整策略，未启动任务', evidence)
+                    raise ResourceDenied(code, 'Local resources violate execution policy; release resources or explicitly adjust policy, task not started', evidence)
         limits = [policy.max_concurrent_tasks] if policy.max_concurrent_tasks is not None else []
         active = 0
         records = list(root.glob('*.lease'))
         if len(records) > 512:
-            raise ValueError('资源登记超过单次检查预算；请检查自有状态目录')
+            raise ValueError('Resource registration exceeds one-check budget; inspect owned state')
         for path in records:
             if not re.fullmatch(r'[0-9a-f]{32}\.lease', path.name):
-                raise ValueError('资源目录包含未知登记；不会删除或接管')
+                raise ValueError('Resource directory contains unknown registration; no deletion or takeover')
             fd = _open(path)
             try:
                 if _lock(fd):
-                    path.unlink(missing_ok=True)  # 仅回收本模块命名空间内已不持锁的登记。
+                    path.unlink(missing_ok=True)  # Reclaim only unlocked records within this module’s namespace.
                     continue
                 data = json.loads(os.read(fd, 1025))
                 limit = data['max_concurrent_tasks']
                 if limit is not None and (type(limit) is not int or not 1 <= limit <= 64):
-                    raise ValueError('活动资源登记限制无效')
+                    raise ValueError('Invalid active resource-registration limits')
                 if limit is not None:
                     limits.append(limit)
                 active += 1
@@ -119,18 +119,18 @@ def _acquire(policy):
         effective = min(limits) if limits else None
         evidence.update(active_tasks_before=active, effective_max_concurrent_tasks=effective)
         if effective is not None and active >= effective:
-            raise ResourceDenied('concurrency_limit', '参与准入的本机任务已达并发上限；未排队、启动或重放', evidence)
+            raise ResourceDenied('concurrency_limit', 'Participating local tasks reached concurrency limit; no queue, start or replay', evidence)
         lease_path = root / (uuid.uuid4().hex + '.lease')
         lease = _open(lease_path)
         if not _lock(lease):
-            raise ValueError('无法持有本次资源登记')
+            raise ValueError('Cannot retain this resource registration')
         os.write(lease, json.dumps({'max_concurrent_tasks': policy.max_concurrent_tasks}).encode())
         evidence['status'] = 'admitted'
         result = (lease, lease_path, evidence)
         lease = lease_path = None
         return result
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ResourceDenied('resource_unavailable', '资源准入不可用：' + str(exc), evidence) from exc
+        raise ResourceDenied('resource_unavailable', 'Resource admission unavailable:' + str(exc), evidence) from exc
     finally:
         if lease is not None:
             os.close(lease)
@@ -154,7 +154,7 @@ def resource_admission(policy):
 
 
 def run_admitted(policy, execute):
-    """只将申请阶段的拒绝标为未执行；回调开始后的异常原样传播，不重放。"""
+    """Only admission-phase denials mean not executed; propagate post-callback errors without replay."""
     stack = ExitStack()
     try:
         admission = stack.enter_context(resource_admission(policy))

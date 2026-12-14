@@ -1,4 +1,4 @@
-"""非流式回复内存副本的回归测试。"""
+"""Regression for non-streaming response memory copies."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ from orchestra.engine import Gateway, GatewayError
 
 
 class TextAccessProbeResponse(httpx.Response):
-    """成功路径若经由 .text 完整解码回复则立即失败。"""
+    """Fail immediately if the success path fully decodes the response through .text."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

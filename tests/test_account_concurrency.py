@@ -1,4 +1,4 @@
-"""同账号并发与额度方向回归；只用 MockTransport，不证明真实缓存命中。"""
+"""Same-account concurrency and quota-direction regression; MockTransport only, not proof of real cache hits."""
 from __future__ import annotations
 
 import asyncio
@@ -43,8 +43,8 @@ async def _call(
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("same_session", [False, True])
 def test_same_account_requests_overlap_at_upstream(tmp_path, monkeypatch, legacy, same_session):
-    """屏障要求两条请求都进入上游后才能返回，串行实现会超时。"""
-    # 旧配置即使仍存在也不能读取/迁移/写入；故意放入非 SQLite 内容。
+    """The barrier requires both requests upstream before returning; serial execution times out."""
+    # Legacy configuration must not be read, migrated or written even when present; deliberately use non-SQLite contents.
     retired = tmp_path / "retired.sqlite3"
     retired.write_bytes(b"retired occupancy evidence")
     monkeypatch.setenv("LLM_GATEWAY_ACCOUNT_RESERVATIONS_PATH", str(retired))
@@ -107,7 +107,7 @@ def test_open_sse_does_not_block_same_account(tmp_path, monkeypatch, separate_ga
     fake.push("alpha", httpx.Response(
         200, headers={"content-type": "text/event-stream"}, stream=held,
     ))
-    # 第二实例复用同一配置/粘滞库，不能因第一个实例持有流而受阻。
+    # A second instance shares config/affinity storage and must not block behind the first instance’s open stream.
     other, other_client = (_gateway(gateway.cfg, tmp_path, fake, retry_backoff_s=0)
                            if separate_gateway else (gateway, client))
 
@@ -123,7 +123,7 @@ def test_open_sse_does_not_block_same_account(tmp_path, monkeypatch, separate_ga
             ), timeout=2)
             assert result.status == 200
             assert result.account == "alpha"
-            assert not held.closed, "第二条请求应在第一条流关闭之前完成"
+            assert not held.closed, "Second request must finish before the first stream closes"
             assert len(fake.inference_calls) == 2
             await streaming.stream.aclose()
             assert held.closed
@@ -149,13 +149,13 @@ def test_super_takes_rich_account_and_sub_takes_thin_one(tmp_path):
         }
         assert affinity.select("super", "google", "m", states).prefix == "rich"
         assert affinity.select("sub", "google", "m", states, prefer_low_quota=True).prefix == "thin"
-        # 角色方向不能把已有健康绑定搬家。
+        # Role direction must not move an existing healthy binding.
         assert affinity.select("super", "google", "m", states, prefer_low_quota=True).prefix == "rich"
 
 
 @pytest.mark.parametrize("explicit_role", [True, False])
 def test_gateway_preserves_quota_direction(tmp_path, monkeypatch, explicit_role):
-    """真实 _cpa_states 路径：90% 余量给 super，10% 余量给 sub。"""
+    """Real _cpa_states path: 90% remaining goes to super, 10% to sub."""
     gateway, client, _fake = _setup(
         tmp_path, monkeypatch, accounts={"alpha": "alpha.json", "beta": "beta.json"},
     )

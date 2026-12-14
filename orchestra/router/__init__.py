@@ -1,4 +1,4 @@
-"""路由子包。"""
+"""Routing package."""
 from .affinity import AffinityStore
 from .breaker import Breaker
 from .router import NoProviderAvailable, Router

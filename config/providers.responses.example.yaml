@@ -1,6 +1,6 @@
-# Codex / API Responses 网关；仅示例，不包含凭据，不代表账号具有模型资格。
-# 将 URL、环境变量名和模型占位值替换为你实际授权的服务。
-# billing 按真实计费性质填写；示例 payg 不绕过现有付费准入，未获允许时应拒绝。
+# Codex / API Responses gateway; example only. Contains no credentials and does not imply the account is entitled to the models.
+# Replace the URL, environment variable names, and model placeholders with services you are actually authorized to use.
+# Set billing to the real billing type; the example payg does not bypass existing paid admission and should be rejected unless allowed.
 settings:
   env_file: null
 providers:
@@ -23,4 +23,4 @@ execution_targets:
     provider: responses-api
 model_pools:
   agentos-superior: [codex-api]
-# Codex Sub 结果解析保留权限阻塞，不能放入 agentos-subordinate。
+# Codex Sub result parsing keeps the permission block; do not put it in agentos-subordinate.

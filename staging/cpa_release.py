@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""CPA 发布链的**绑定判据**：让 `stage.sh verify` 与 `stage.sh promote` 消费同一份证据。
+"""CPA release binding criteria: make `stage.sh verify` and `stage.sh promote` consume the same evidence.
 
-本模块只回答一个问题：*这份 `cpa_verify.py run` 的 JSON 证据，是否仍然绑定
-当前候选配置、当前 CPA binary/config、当前 manifest，且每个必需用例都真实
-PASS？* 它不启动服务、不连 CPA/账号、不读 `settings.env_files`、不输出配置
-正文或 key，也不复制 `cpa_verify.py` 的协议解析。
+This module answers one question: does this `cpa_verify.py run` JSON evidence still bind
+the current candidate configuration, CPA binary/configuration and manifest, with every required case actually
+PASS? It never starts services, connects to CPA/accounts, reads `settings.env_files`, outputs configuration
+contents or keys, or duplicates `cpa_verify.py` the protocol parser in that module.
 
-判据来源（全部是本地 owner 产物）：
+Criteria inputs, all produced by local owners:
 
-* verify receipt（`staging/results/verify-*.txt`）里的
-  `cpa_manifest` / `cpa_manifest_sha256` / `cpa_evidence` / `cpa_evidence_sha256`；
-* `cpa_verify.py run --cpa-manifest` 生成的 JSON 证据（`result` / `required` /
-  `cases` / `cpa_manifest`）；
-* runtime 公开 manifest（`binary_path`、`binary_sha256`、`config_path`、
-  `config_sha256`、`port`、`google.accounts`、`auth_identity_sha256`、`created_at`）；
-* 当前候选 YAML 的 `provider.cliproxy` 段。
+* verify receipt(`staging/results/verify-*.txt`) containing
+  `cpa_manifest` / `cpa_manifest_sha256` / `cpa_evidence` / `cpa_evidence_sha256`;
+* `cpa_verify.py run --cpa-manifest` -generated JSON evidence (`result` / `required` /
+  `cases` / `cpa_manifest`);
+* Public runtime manifest (`binary_path`、`binary_sha256`、`config_path`、
+  `config_sha256`、`port`、`google.accounts`、`auth_identity_sha256`、`created_at`);
+* The current candidate YAML `provider.cliproxy` section.
 
-异常只携带**稳定机器类别**与下一步，不携带文件内容。CLI 退出码：0 = 通过，
-1 = 绑定/读取不成立，2 = 参数错误；`needs-cpa` 用 0 = 需要 CPA 证据，
-3 = 普通候选（无 cliproxy）。
+Errors contain only stable machine categories and next actions, never file contents. CLI exits: 0 = passed,
+1 = binding/read failure, 2 = usage error; `needs-cpa` uses 0 = CPA evidence required,
+3 = ordinary candidate without cliproxy.
 """
 from __future__ import annotations
 
@@ -40,65 +40,65 @@ except ImportError:  # pragma: no cover - direct staging/ import fallback
     import cpa_ops as _cpa_ops  # type: ignore[no-redef]
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
-#: 生产网关 / Antigravity / 旧 CPA 入口：manifest 不允许声明这些端口。
+#: Production gateway, Antigravity and legacy CPA ports are forbidden in manifests.
 FORBIDDEN_PORTS = frozenset({8000, 8080, 8317})
 
-#: 默认下一步：只给类别与动作，不复述任何文件内容。
+#: Default next actions expose categories/actions only, never file contents.
 _NEXT = {
-    "candidate_missing": "确认 --candidate 路径存在后重跑。",
-    "candidate_unreadable": "检查候选文件读取权限后重跑。",
-    "candidate_invalid": "修正候选 YAML（providers/cliproxy 形状）后重跑 verify。",
-    "manifest_missing": "用 runtime checkpoint 生成的公开 manifest 绝对路径重跑 verify --cpa-manifest。",
-    "manifest_unreadable": "检查 manifest 读取权限后重跑 verify --cpa-manifest。",
-    "manifest_invalid": "manifest 必须是 JSON mapping；重跑 runtime checkpoint。",
-    "manifest_field_missing": "manifest 缺少 binary_path/binary_sha256/config_path/config_sha256/port；重跑 runtime checkpoint。",
-    "manifest_field_invalid": "manifest 字段类型/格式不合法；重跑 runtime checkpoint。",
-    "manifest_port_invalid": "manifest.port 必须是 1-65535 的普通端口。",
-    "manifest_port_forbidden": "manifest.port 指向生产/旧入口；使用隔离 runtime 端口并重跑 checkpoint。",
-    "manifest_google_missing": "候选含 google cliproxy，但 manifest 缺少 google.accounts；重跑 checkpoint。",
-    "manifest_codex_missing": "候选含 codex cliproxy，但 manifest 缺少 codex.accounts；重跑 checkpoint。",
-    "binary_missing": "manifest.binary_path 不存在；先 materialize runtime 再重跑 verify。",
-    "binary_unreadable": "检查 CPA binary 读取权限后重跑。",
-    "binary_sha_mismatch": "CPA binary 已被替换；重跑 runtime checkpoint 与 verify。",
-    "config_missing": "manifest.config_path 不存在；先 materialize runtime 再重跑 verify。",
-    "config_unreadable": "检查 runtime config 读取权限后重跑。",
-    "config_sha_mismatch": "runtime config 已被启动改写/替换；先 checkpoint 固定新 hash，再重跑 verify。",
-    "evidence_missing": "先跑 verify --cpa-manifest 生成 JSON 证据。",
-    "evidence_unreadable": "检查证据文件读取权限后重跑 verify。",
-    "evidence_invalid": "证据不是合法 JSON mapping / 含重复用例；重跑 cpa_verify run。",
-    "evidence_sha_mismatch": "证据文件与 receipt 记录的 SHA 不一致；重跑 verify。",
-    "evidence_result_not_pass": "cpa_verify 结果为 FAIL；修复失败腿后重跑 verify。",
-    "evidence_candidate_mismatch": "证据属于旧候选；对当前候选重跑 verify --cpa-manifest。",
-    "evidence_manifest_missing": "证据未绑定 manifest；重跑 verify --cpa-manifest。",
-    "evidence_manifest_mismatch": "证据绑定的 manifest/binary/config/port 与当前不一致；重跑 verify。",
-    "evidence_required_missing": "证据 required 缺少当前候选的 plan 腿；重跑完整 cpa_verify run。",
-    "evidence_required_not_pass": "必需用例未 PASS（或身份不符）；修复后重跑 verify。",
-    "evidence_not_run": "必需用例 not_run（deadline/未执行）；重跑 verify。",
-    "evidence_identity_mismatch": "用例观测 provider/model 与目标不符；修复路由后重跑 verify。",
-    "receipt_missing": "先跑 verify --cpa-manifest。",
-    "receipt_unreadable": "检查 receipt 读取权限。",
-    "receipt_invalid": "receipt 格式损坏；重跑 verify。",
-    "receipt_result_not_pass": "最近 verify 未 PASS；修复后重跑 verify。",
-    "receipt_legacy": "最近 verify 是旧聚合 receipt，不能用于 CPA 迁移；重跑 verify --cpa-manifest。",
-    "receipt_path_not_absolute": "receipt 必须记录 manifest/evidence 绝对路径；重跑 verify。",
-    "receipt_sha_mismatch": "receipt 记录的 manifest/evidence SHA 与文件不符；重跑 verify。",
-    "receipt_candidate_mismatch": "receipt 属于旧候选；对当前候选重跑 verify。",
-    "receipt_ambiguous": "receipt 含重复绑定字段；重跑 verify 生成干净 receipt。",
-    "cliproxy_base_url_mismatch": "cliproxy provider 的 base_url 必须指向 manifest 的 loopback 端口；修正候选后重跑 verify。",
-    "cliproxy_accounts_mismatch": "候选 google cliproxy.accounts 必须等于 manifest enabled accounts 中未排除该腿模型的账号；修正后重跑 verify。",
-    "usage": "按 --help 给出 --candidate 与 --receipt 或 --manifest/--evidence。",
+    "candidate_missing": "Confirm that --candidate exists and retry.",
+    "candidate_unreadable": "Check candidate read permissions and retry.",
+    "candidate_invalid": "Correct the candidate YAML providers/cliproxy shape and rerun verify.",
+    "manifest_missing": "Rerun verify --cpa-manifest with the absolute public manifest path produced by runtime checkpoint.",
+    "manifest_unreadable": "Check manifest read permissions and rerun verify --cpa-manifest.",
+    "manifest_invalid": "Manifest must be a JSON mapping; rerun runtime checkpoint.",
+    "manifest_field_missing": "Manifest requires binary_path/binary_sha256/config_path/config_sha256/port; rerun runtime checkpoint.",
+    "manifest_field_invalid": "Manifest field types/formats are invalid; rerun runtime checkpoint.",
+    "manifest_port_invalid": "manifest.port must be an ordinary port from 1 to 65535.",
+    "manifest_port_forbidden": "manifest.port points to a production/legacy entrypoint; use an isolated runtime port and rerun checkpoint.",
+    "manifest_google_missing": "Candidate contains google cliproxy but manifest lacks google.accounts; rerun checkpoint.",
+    "manifest_codex_missing": "Candidate contains codex cliproxy but manifest lacks codex.accounts; rerun checkpoint.",
+    "binary_missing": "manifest.binary_path does not exist; materialize the runtime before rerunning verify.",
+    "binary_unreadable": "Check CPA binary read permissions and retry.",
+    "binary_sha_mismatch": "CPA binary was replaced; rerun runtime checkpoint and verify.",
+    "config_missing": "manifest.config_path does not exist; materialize the runtime before rerunning verify.",
+    "config_unreadable": "Check runtime configuration read permissions and retry.",
+    "config_sha_mismatch": "Runtime configuration was rewritten/replaced at startup; checkpoint its new hash before rerunning verify.",
+    "evidence_missing": "Run verify --cpa-manifest first to produce JSON evidence.",
+    "evidence_unreadable": "Check evidence read permissions and rerun verify.",
+    "evidence_invalid": "Evidence must be a valid JSON mapping without duplicate cases; rerun cpa_verify run.",
+    "evidence_sha_mismatch": "Evidence file SHA differs from the receipt; rerun verify.",
+    "evidence_result_not_pass": "cpa_verify returned FAIL; repair the failing leg and rerun verify.",
+    "evidence_candidate_mismatch": "Evidence belongs to an old candidate; rerun verify --cpa-manifest for the current candidate.",
+    "evidence_manifest_missing": "Evidence is not bound to the manifest; rerun verify --cpa-manifest.",
+    "evidence_manifest_mismatch": "Evidence manifest/binary/config/port bindings differ from current values; rerun verify.",
+    "evidence_required_missing": "Evidence required cases omit current candidate plan legs; rerun the full cpa_verify run.",
+    "evidence_required_not_pass": "A required case did not PASS or has an identity mismatch; repair and rerun verify.",
+    "evidence_not_run": "A required case is not_run due to deadline/nonexecution; rerun verify.",
+    "evidence_identity_mismatch": "Observed provider/model differs from the target; repair routing and rerun verify.",
+    "receipt_missing": "Run verify --cpa-manifest first.",
+    "receipt_unreadable": "Check receipt read permissions.",
+    "receipt_invalid": "Receipt format is corrupt; rerun verify.",
+    "receipt_result_not_pass": "Latest verify did not PASS; repair and rerun verify.",
+    "receipt_legacy": "Latest verify is an old aggregate receipt unsuitable for CPA migration; rerun verify --cpa-manifest.",
+    "receipt_path_not_absolute": "Receipt must record absolute manifest/evidence paths; rerun verify.",
+    "receipt_sha_mismatch": "Receipt manifest/evidence SHA differs from the files; rerun verify.",
+    "receipt_candidate_mismatch": "Receipt belongs to an old candidate; rerun verify for the current candidate.",
+    "receipt_ambiguous": "Receipt contains duplicate binding fields; rerun verify to produce a clean receipt.",
+    "cliproxy_base_url_mismatch": "cliproxy provider base_url must use the manifest loopback port; correct the candidate and rerun verify.",
+    "cliproxy_accounts_mismatch": "Candidate google cliproxy.accounts must equal enabled manifest accounts not excluding the leg model; correct and rerun verify.",
+    "usage": "Use --help to provide --candidate and --receipt or --manifest/--evidence.",
 }
 
 
 class BindingError(Exception):
-    """绑定判据不成立；只暴露稳定类别与下一步。"""
+    """Binding criteria failed; expose only a stable category and next action."""
 
     def __init__(self, category: str, next_step: str | None = None) -> None:
         self.category = category
-        self.next_step = next_step or _NEXT.get(category, "重跑 verify --cpa-manifest。")
+        self.next_step = next_step or _NEXT.get(category, "Rerun verify --cpa-manifest.")
         super().__init__(category)
 
-    def __str__(self) -> str:  # noqa: D105 - 固定格式，绝不夹带文件正文
+    def __str__(self) -> str:  # noqa: D105 - Fixed format; never include file contents.
         return f"category={self.category} next={self.next_step}"
 
 
@@ -107,7 +107,7 @@ class UsageError(BindingError):
         super().__init__("usage", _NEXT["usage"] + (f" {detail}" if detail else ""))
 
 
-# --------------------------------------------------------------------------- 读取
+# --------------------------------------------------------------------------- Reading
 
 
 def _sha256_file(path: Path, *, missing: str, unreadable: str) -> str:
@@ -183,7 +183,7 @@ def _manifest_field(manifest: dict[str, Any], name: str) -> Any:
 
 
 def _coerce_port(value: Any) -> int | None:
-    """manifest/e证据里的 port 允许 JSON 数字或纯数字字符串。"""
+    """Allow JSON numbers or decimal strings for manifest/evidence ports."""
 
     if isinstance(value, bool):
         return None
@@ -220,10 +220,10 @@ def _manifest_path(manifest: dict[str, Any], field: str, manifest_dir: Path) -> 
 def _manifest_google_eligibility(
     manifest: dict[str, Any],
 ) -> tuple[dict[str, str], dict[str, list[str]]] | None:
-    """返回 (enabled accounts, model_exclusions)；manifest 无 google 时为 None。
+    """Return (enabled accounts, model_exclusions), or None when the manifest has no google section.
 
-    ``model_exclusions`` 必须显式存在且与 enabled accounts 同键；缺失或形状
-    不符一律 ``manifest_field_invalid``，绝不把「没写」当成「没有排除」。
+    ``model_exclusions`` Must explicitly exist with the same keys as enabled accounts; missing or malformed values
+    always yield ``manifest_field_invalid``; omission never means no exclusions.
     """
     google = manifest.get("google")
     if isinstance(google, dict):
@@ -252,10 +252,10 @@ def _manifest_google_eligibility(
 
 
 def _is_google_group(group: str) -> bool:
-    """Google 腿的组：``google`` 或按模型拆分的 ``google:<model>``。
+    """Google leg group:``google`` or a model-specific ``google:<model>``.
 
-    group 只是网关本地的 affinity/额度读数命名空间，不发给上游；按模型拆组
-    是为了在两条腿可用账号集合不同时仍满足「同组映射必须一致」的 schema。
+    Groups are gateway-local affinity/quota namespaces, never sent upstream. Model-specific groups
+    allow different account sets across legs while preserving the schema requirement for identical mappings within one group.
     """
     return group.split(":", 1)[0].strip().lower() == "google"
 
@@ -277,12 +277,12 @@ def _manifest_codex_accounts(
 
 
 def _single_google_model(spec: dict[str, Any], pid: str) -> str:
-    """Google 腿必须声明唯一模型，才能确定性重算它应绑定的账号。"""
+    """A Google leg must declare exactly one model to deterministically recompute its bound accounts."""
     models = spec.get("models")
     if not isinstance(models, dict) or len(models) != 1:
         raise BindingError(
             "candidate_invalid",
-            _NEXT["candidate_invalid"] + f" provider={pid} Google 腿必须声明唯一模型",
+            _NEXT["candidate_invalid"] + f" provider={pid} Google leg must declare exactly one model",
         )
     model = next(iter(models))
     if not isinstance(model, str) or not model:
@@ -290,11 +290,11 @@ def _single_google_model(spec: dict[str, Any], pid: str) -> str:
     return model
 
 
-# --------------------------------------------------------------------------- 候选
+# --------------------------------------------------------------------------- Candidate
 
 
 def _cliproxy_providers(raw: dict[str, Any]) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
-    """返回 (provider_id, provider_spec, cliproxy_spec)；cliproxy 缺省/None 不算。"""
+    """Return (provider_id, provider_spec, cliproxy_spec); missing/None cliproxy does not count."""
 
     out: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     providers = raw.get("providers")
@@ -313,7 +313,7 @@ def _cliproxy_providers(raw: dict[str, Any]) -> list[tuple[str, dict[str, Any], 
 
 
 def needs_cpa(candidate: str | Path) -> bool:
-    """候选是否有任一 provider 声明 `cliproxy`（与 config.py 的“整段可缺”一致）。"""
+    """Check whether any candidate provider declares `cliproxy` consistent with config.py allowing the entire section to be absent."""
 
     _raw_bytes, raw = _load_candidate(candidate)
     return bool(_cliproxy_providers(raw))
@@ -322,7 +322,7 @@ def needs_cpa(candidate: str | Path) -> bool:
 def _expected_required(
     raw: dict[str, Any], disabled: frozenset[str] = frozenset(),
 ) -> set[tuple[str, str, bool]]:
-    """必需矩阵：生产实际启用的 plan 腿 × (非流式, SSE)。"""
+    """Required matrix: enabled production plan legs multiplied by (non-streaming, SSE)."""
 
     expected: set[tuple[str, str, bool]] = set()
     for pid, spec in raw["providers"].items():
@@ -350,12 +350,12 @@ def _check_cliproxy_binding(raw: dict[str, Any], manifest: dict[str, Any], port:
     if binding_scope == "codex":
         providers = [row for row in providers if _is_codex_group(str(row[2].get("group", "")))]
         if not providers:
-            raise BindingError("candidate_invalid", "Codex 依赖范围不能为空")
+            raise BindingError("candidate_invalid", "Codex dependency scope must not be empty")
     elif binding_scope != "all":
-        raise BindingError("candidate_invalid", "未知 CPA 绑定范围")
+        raise BindingError("candidate_invalid", "Unknown CPA binding scope")
     if not providers:
         return
-    # 仅消费实际依赖的资格；全渠道范围仍完整校验 Google，不能用空资格冒充健康。
+    # Consume only required qualifications; full-channel scope still validates Google completely and cannot treat empty qualifications as healthy.
     google = (_manifest_google_eligibility(manifest)
               if any(_is_google_group(str(row[2].get("group", ""))) for row in providers) else None)
     codex = _manifest_codex_accounts(manifest, allow_empty=True)
@@ -394,32 +394,32 @@ def _check_cliproxy_binding(raw: dict[str, Any], manifest: dict[str, Any], port:
                 raise BindingError(
                     "cliproxy_accounts_mismatch",
                     _NEXT["cliproxy_accounts_mismatch"]
-                    + f" provider={pid} 没有任何 manifest 账号提供 {model}；"
-                    "先补授权或换账号，再重跑 materialize/candidate/verify",
+                    + f" provider={pid} No manifest account provides {model};"
+                    "authorize or change accounts first, then rerun materialize/candidate/verify",
                 )
             for prefix, filename in accounts.items():
                 if not isinstance(prefix, str) or not prefix \
                         or not isinstance(filename, str) or not filename:
                     raise BindingError("candidate_invalid")
                 if prefix not in manifest_accounts:
-                    # disabled 账号已从 manifest.accounts 移除；再出现即不一致。
+                    # Disabled accounts are absent from manifest.accounts; their presence here is inconsistent.
                     raise BindingError(
                         "cliproxy_accounts_mismatch",
                         _NEXT["cliproxy_accounts_mismatch"]
-                        + f" provider={pid} 含 manifest enabled accounts 之外的 prefix={prefix}"
-                        "（disabled 账号不得出现）",
+                        + f" provider={pid} contains prefix outside manifest enabled accounts: {prefix}"
+                        "(disabled accounts are forbidden)",
                     )
                 if manifest_accounts[prefix] != filename:
                     raise BindingError(
                         "cliproxy_accounts_mismatch",
                         _NEXT["cliproxy_accounts_mismatch"]
-                        + f" provider={pid} prefix={prefix} 指向的 auth 文件与 manifest 不一致",
+                        + f" provider={pid} prefix={prefix} references an auth file inconsistent with the manifest",
                     )
                 if model in exclusions[prefix]:
                     raise BindingError(
                         "cliproxy_accounts_mismatch",
                         _NEXT["cliproxy_accounts_mismatch"]
-                        + f" provider={pid} 给 prefix={prefix} 配了排除 {model} 的账号",
+                        + f" provider={pid} assigns prefix {prefix} an exclusion for {model} account",
                     )
             if dict(accounts) != expected:
                 raise BindingError("cliproxy_accounts_mismatch", _NEXT["cliproxy_accounts_mismatch"] + f" provider={pid}")
@@ -438,27 +438,27 @@ def _check_cliproxy_binding(raw: dict[str, Any], manifest: dict[str, Any], port:
                 if prefix not in codex:
                     raise BindingError(
                         "cliproxy_accounts_mismatch",
-                        f"候选 codex provider={pid} 含 manifest enabled accounts 之外的 prefix={prefix}；修正后重跑 verify。",
+                        f"Candidate codex provider={pid} contains prefix outside manifest enabled accounts: {prefix}; correct and rerun verify.",
                     )
                 if codex[prefix] != filename:
                     raise BindingError(
                         "cliproxy_accounts_mismatch",
-                        f"候选 codex provider={pid} prefix={prefix} 指向的 auth 文件与 manifest 不一致；修正后重跑 verify。",
+                        f"Candidate codex provider={pid} prefix={prefix} references an auth file inconsistent with the manifest; correct and rerun verify.",
                     )
-            # 删除范围只消费候选实际引用的账号；上方仍逐项拒绝未知或错配。
-            # 普通全渠道发布保持完整相等，不能借此自动采用新增账号。
+            # Removal scope consumes only candidate-referenced accounts; unknown/mismatched entries are still rejected above.
+            # Ordinary full-channel release requires complete equality and must not automatically adopt new accounts.
             if binding_scope == "all" and accounts != codex:
                 raise BindingError(
                     "cliproxy_accounts_mismatch",
-                    f"候选 codex provider={pid} 的 cliproxy.accounts 必须与 manifest.codex.accounts 完全一致；修正后重跑 verify。",
+                    f"Candidate codex provider={pid} cliproxy.accounts must exactly equal manifest.codex.accounts; correct and rerun verify.",
                 )
 
 
-# --------------------------------------------------------------------------- 证据
+# --------------------------------------------------------------------------- Evidence
 
 
-# 与 cpa_verify 同源判据：上游额度/容量耗尽的腿记为 degraded，不阻塞晋升；
-# 其余 required 失败仍必须让门禁变红。
+# Same criteria as cpa_verify: upstream quota/capacity exhaustion is degraded and does not block promotion.
+# Other required failures must still fail the gate.
 PASS_RESULTS = frozenset({"PASS", "PASS_WITH_DEGRADED"})
 DEGRADABLE_ERRORS = frozenset({"http_429", "http_502", "http_503"})
 
@@ -504,13 +504,13 @@ def _check_evidence_cases(
         case = case_map.get(key)
         if (case is None or case.get("status") != "excluded_by_policy"
                 or case.get("error") != "provider_disabled" or case.get("ok") is not False):
-            raise BindingError("evidence_required_not_pass", "停用渠道必须保留明确排除记录；重跑 verify。")
+            raise BindingError("evidence_required_not_pass", "Disabled channels require explicit exclusion records; rerun verify.")
     if expected != required_keys:
         missing = sorted(expected - required_keys)
         if missing:
             detail = f" provider={missing[0][0]} model={missing[0][1]} stream={missing[0][2]}"
             raise BindingError("evidence_required_missing", _NEXT["evidence_required_missing"] + detail)
-        raise BindingError("evidence_required_missing", _NEXT["evidence_required_missing"] + " required 含候选之外的腿")
+        raise BindingError("evidence_required_missing", _NEXT["evidence_required_missing"] + " required contains a leg outside the candidate")
 
     for pid, model, stream in sorted(required_keys):
         case = case_map.get((pid, model, stream))
@@ -520,7 +520,7 @@ def _check_evidence_cases(
         if status == "not_run":
             raise BindingError("evidence_not_run", _NEXT["evidence_not_run"] + f" provider={pid} model={model}")
         if status == "degraded":
-            # 失败读数必须仍在场，且只能是上游额度/容量类错误；身份字段不适用。
+            # Failure readings must remain present and describe only upstream quota/capacity errors; identity fields do not apply.
             if case.get("ok") is True or case.get("error") not in DEGRADABLE_ERRORS:
                 raise BindingError(
                     "evidence_required_not_pass",
@@ -554,14 +554,14 @@ def _check_evidence_manifest(
         raise BindingError("evidence_manifest_mismatch")
 
 
-# --------------------------------------------------------------------------- 主判据
+# --------------------------------------------------------------------------- Main criteria
 
 
 def check_binding(
     candidate: str | Path, manifest_path: str | Path, evidence_path: str | Path,
     *, control_ledger: str | Path | None = None, binding_scope: str = "all",
 ) -> None:
-    """校验证据 ↔ 候选 ↔ manifest ↔ binary/config 的完整绑定；不通过即抛异常。"""
+    """Validate all evidence/candidate/manifest/binary/config bindings; raise on any failure."""
 
     raw_bytes, raw = _load_candidate(candidate)
     candidate_sha = hashlib.sha256(raw_bytes).hexdigest()
@@ -609,7 +609,7 @@ def check_binding(
                           if _is_codex_group(str(binding.get("group", ""))) and pid not in disabled}
         if any(case.get("provider") in required_codex and case.get("status") != "pass"
                for case in evidence.get("cases", [])):
-            raise BindingError("evidence_result_not_pass", "本次依赖的 Codex 非流式/SSE 用例必须实际通过")
+            raise BindingError("evidence_result_not_pass", "Required Codex non-streaming/SSE cases must actually pass")
     _check_cliproxy_binding(raw, manifest, port, binding_scope)
 
 
@@ -646,14 +646,14 @@ def check_receipt(
     candidate: str | Path, receipt_path: str | Path,
     *, control_ledger: str | Path | None = None, binding_scope: str = "all",
 ) -> None:
-    """校验 verify receipt 及其指向的 manifest/evidence。"""
+    """Validate the verify receipt and its referenced manifest/evidence."""
 
     raw_bytes, _raw = _load_candidate(candidate)
     candidate_sha = hashlib.sha256(raw_bytes).hexdigest()
     fields = _parse_receipt(Path(receipt_path).expanduser())
     if (fields.get("binding_scope", "all") != binding_scope
             or (binding_scope == "codex" and fields.get("scope") not in {"workbuddy-removal", "native-messages"})):
-        raise BindingError("receipt_invalid", "依赖范围证据不能冒充全渠道或其他范围")
+        raise BindingError("receipt_invalid", "Dependency-scope evidence cannot stand in for full-channel or other scopes")
 
     if not fields.get("cpa_manifest") or not fields.get("cpa_evidence"):
         raise BindingError("receipt_legacy")
@@ -668,9 +668,9 @@ def check_receipt(
     manifest_sha = _sha256_file(manifest, missing="manifest_missing", unreadable="manifest_unreadable")
     evidence_sha = _sha256_file(evidence, missing="evidence_missing", unreadable="evidence_unreadable")
     if not _is_sha256(fields.get("cpa_manifest_sha256", "")) or manifest_sha != fields["cpa_manifest_sha256"].lower():
-        raise BindingError("receipt_sha_mismatch", "receipt 记录的 manifest SHA 与当前文件不一致；重跑 verify。")
+        raise BindingError("receipt_sha_mismatch", "Receipt manifest SHA differs from the current file; rerun verify.")
     if not _is_sha256(fields.get("cpa_evidence_sha256", "")) or evidence_sha != fields["cpa_evidence_sha256"].lower():
-        raise BindingError("receipt_sha_mismatch", "receipt 记录的 evidence SHA 与当前文件不一致；重跑 verify。")
+        raise BindingError("receipt_sha_mismatch", "Receipt evidence SHA differs from the current file; rerun verify.")
 
     check_binding(candidate, manifest, evidence, control_ledger=control_ledger, binding_scope=binding_scope)
 
@@ -681,21 +681,21 @@ def check_receipt(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cpa_release.py",
-        description="CPA 发布链绑定判据（只读本地 manifest/receipt/evidence）",
+        description="CPA release binding criteria; read local manifests/receipts/evidence only",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    need = sub.add_parser("needs-cpa", help="候选是否含 cliproxy（0=需要，3=不需要）")
+    need = sub.add_parser("needs-cpa", help="Check whether the candidate contains cliproxy: 0 = required, 3 = not required")
     need.add_argument("--candidate", required=True)
 
-    check = sub.add_parser("check", help="校验 receipt 或 manifest+evidence 的绑定")
+    check = sub.add_parser("check", help="Validate receipt or manifest/evidence bindings")
     check.add_argument("--candidate", required=True)
-    check.add_argument("--receipt", default=None, help="verify receipt（gate 使用）")
-    check.add_argument("--manifest", default=None, help="公开 manifest（verify 内联使用）")
-    check.add_argument("--evidence", default=None, help="cpa_verify run 的 JSON 证据")
-    check.add_argument("--control-ledger", default=None, help="晋升时重新只读核对生产原生停用状态")
+    check.add_argument("--receipt", default=None, help="verify receipt consumed by the gate")
+    check.add_argument("--manifest", default=None, help="Public manifest consumed inline by verify")
+    check.add_argument("--evidence", default=None, help="JSON evidence from cpa_verify run")
+    check.add_argument("--control-ledger", default=None, help="Recheck production native disabled controls read-only during promotion")
     check.add_argument("--binding-scope", choices=["all", "codex"], default="all",
-                       help="默认全渠道；codex 仅供已验证的 WorkBuddy 移除发布范围")
+                       help="Default: all channels; codex is restricted to the verified WorkBuddy removal release scope")
     return parser
 
 
@@ -703,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     try:
         args = parser.parse_args(argv)
-    except SystemExit as exc:  # argparse 的用法错误统一映射为 2
+    except SystemExit as exc:  # Normalize argparse usage errors to exit code 2.
         return 2 if exc.code not in (0, None) else 0
 
     try:
@@ -713,12 +713,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if required else 3
         if args.receipt:
             if args.manifest or args.evidence:
-                raise UsageError("--receipt 不能与 --manifest/--evidence 混用")
+                raise UsageError("--receipt cannot be combined with --manifest/--evidence")
             check_receipt(args.candidate, args.receipt, control_ledger=args.control_ledger,
                           binding_scope=args.binding_scope)
         else:
             if not args.manifest or not args.evidence:
-                raise UsageError("需要 --receipt，或同时给出 --manifest 与 --evidence")
+                raise UsageError("Provide --receipt or both --manifest and --evidence")
             check_binding(args.candidate, args.manifest, args.evidence, control_ledger=args.control_ledger,
                           binding_scope=args.binding_scope)
         print(json.dumps({"result": "PASS"}, ensure_ascii=False))

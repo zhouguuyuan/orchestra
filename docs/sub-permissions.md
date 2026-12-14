@@ -1,6 +1,6 @@
-# Sub 原生工具权限
+# Sub Native Tool Permissions
 
-默认派工仍用 `gw.sh sub --cwd /explicit/project`，不需要为每次任务附加工具授权参数。用户已授权 agy 完成完整任务时，在现有 `external_sub` 配置中使用：
+The default dispatch is still `gw.sh sub --cwd /explicit/project`; no tool-authorization argument is needed for each task. When the user has authorized agy to complete a full task, use this in the existing `external_sub` configuration:
 
 ```yaml
 external_sub:
@@ -11,26 +11,26 @@ external_sub:
   allowed_tools: ['*']
 ```
 
-其余字段保留真实值。`'*'` 表示本任务的全部 agy 原生工具，不是新增工具注册表；无需随 `read_file`、`edit_file`、`write_file`、`run_command` 等名称变化反复申请。保留精确名称列表供主动收窄任务使用，空列表或省略仍不授予权限。只支持字面 `'*'`，不支持 `read_*` 等模糊模式。
+Keep the real values in the other fields. `'*'` means all of agy's native tools for this task; it is not a new tool registry, and there is no need to request authorization again whenever names such as `read_file`, `edit_file`, `write_file` or `run_command` change. An exact name list is kept for deliberately narrowing a task; an empty list or an omitted field still grants no permission. Only the literal `'*'` is supported, not fuzzy patterns such as `read_*`.
 
-配置经 `GatewayConfig → ExternalSub → run_external_sub → seatmux run --allow-tool '*' → ACP allow_once` 消费。默认完整池、固定 SeatMux 目标和兼容旧入口使用同一策略；不改池顺序或其他后端权限。每次请求只选择 agy 实际提供的 `allow_once`，绝不把 `reject_once/allow_always` 当允许，不写厂商永久许可、不修改 Claude 全局设置、不使用危险跳过权限开关。原生显式拒绝、OAuth/账号隔离、系统权限和用户任务范围仍有效。模型 API 的 MCP 中继不消费这份完整任务授权。
+The configuration is consumed through `GatewayConfig → ExternalSub → run_external_sub → seatmux run --allow-tool '*' → ACP allow_once`. The default full pool, the fixed SeatMux targets and the legacy-compatible entry use the same policy; the pool order and other backends' permissions are unchanged. Each request only selects the `allow_once` option agy actually offers, never treats `reject_once/allow_always` as allowing, writes no permanent vendor permission, does not modify Claude's global settings and does not use a dangerous skip-permissions switch. Explicit native denials, OAuth/account isolation, system permissions and the user's task scope still apply. The model API's MCP relay does not consume this full-task authorization.
 
-`--allow-tool NAME` 兼容显式单次替换配置列表（不是累加），只有需要收窄时才传；例如只传 `run_command` 会主动丢掉默认整任务授权，正常派工不要如此做。`run_command` 本身就是通用命令执行权限，不是只读沙箱。
+`--allow-tool NAME` is compatible with explicitly replacing the configured list for a single run (it does not add to it). Pass it only when narrowing is needed; for example, passing only `run_command` deliberately drops the default whole-task authorization, so do not do that for normal dispatch. `run_command` is itself a general command-execution permission, not a read-only sandbox.
 
-旧任务发生的权限拒绝保留原始证据；策略修复不会自动重放已开始或失败的任务，也不允许换账号、模型、通道绕过原生拒绝。只有用户明确要求继续原任务时才按已发生副作用接续，不盲目从头重跑。
+When a permission denial happened on an old task, the original evidence is kept. The policy fix does not automatically replay a task that has started or failed, and it does not allow switching account, model or channel to get around a native denial. Only when the user explicitly asks to continue the original task is it resumed as one with side effects already applied, rather than blindly rerun from the start.
 
-## 发布与回退
+## Release and Rollback
 
-配置仍经既有 staging `verify --external-sub` / `promote --external-sub` 发布，HTTP provider、模型池、账号与费用策略不能附带改变。发布前完整 accept 及真实默认入口文件闭环必须通过；不能只运行带额外手工授权的探针就声称默认派工已修复。
+The configuration is still released through the existing staging `verify --external-sub` / `promote --external-sub`; HTTP providers, model pools, accounts and cost policy must not change along with it. Before release, the full accept and the real default-entry file loop must pass; you cannot claim default dispatch is fixed by running only a probe that carries extra manual authorization.
 
-回退时通过同一流程将 `allowed_tools` 恢复原列表或 `[]`；只影响新任务，不承诺撤回已经执行的操作。保留代码与配置备份。
+To roll back, restore `allowed_tools` to its previous list or `[]` through the same process. This only affects new tasks and does not promise to undo operations already executed. Keep the code and configuration backups.
 
-## 验证
+## Verification
 
 ```bash
 python -m pytest -o addopts= -q tests/test_external_sub.py tests/test_sub_permissions.py tests/test_sub_pool.py
 ```
 
-覆盖配置到 argv、默认/固定/兼容入口、显式收窄不污染配置、非法模式启动前失败与拒绝不重放。SeatMux 的 `tests/test_native_tool_policy.py` 验证任意原生名称的一次性授权、拒绝/永久选项不被放行，以及不扩散到模型中继和未授权任务。真实验收在独立合成工作目录中，用默认入口读取未在提示词给出的内容、写入和编辑文件、执行断言，核对真实终态及产物。
+This covers configuration to argv, the default/fixed/compatible entries, explicit narrowing not polluting the configuration, an illegal pattern failing before start, and denials not being replayed. SeatMux's `tests/test_native_tool_policy.py` verifies the one-time authorization of arbitrary native names, that deny/permanent options are not allowed through, and that it does not spread to the model relay or to unauthorized tasks. Real acceptance runs in an independent synthetic working directory: through the default entry it reads content not given in the prompt, writes and edits files, runs assertions, and checks the real terminal state and artifacts.
 
-参考：[Antigravity 官方 ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)、[原生权限优先级](https://antigravity.google/docs/permissions.md)。采用官方 ACP 已有的一次性许可选项，不维护另一套工具名审批表。
+References: [Antigravity official ACP docs](https://antigravity.google/docs/ide/extensions/acp/), [native permission precedence](https://antigravity.google/docs/permissions.md). The one-time permission option already in the official ACP is adopted; no separate tool-name approval table is maintained.

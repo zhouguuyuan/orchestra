@@ -1,4 +1,4 @@
-"""注册到 HTTP 消费的真实初始化路径：空占位不是官方实测零。"""
+"""Actual registration-to-HTTP initialization: an empty placeholder is not a measured official zero."""
 from __future__ import annotations
 
 import asyncio
@@ -32,7 +32,7 @@ def test_registered_gateway_quota_api_distinguishes_unknown_from_real_zero(tmp_p
         gateway = app.state.gateway
         spec = cfg.providers["p"]
         now = time.time()
-        # 本地账已满也不能替代官方百分比；这是合成记录，不是模型消费。
+        # Full local spending cannot replace official percent; this is a synthetic record, not model usage.
         gateway.ledger.record(spec.ledger_key, 10, now=now)
         if phase != "pending":
             gateway.quota.note_official(
@@ -41,7 +41,7 @@ def test_registered_gateway_quota_api_distinguishes_unknown_from_real_zero(tmp_p
                 fetched_at=now if phase == "measured_zero" else now - cfg.control.official_stale_s - 10,
             )
         try:
-            # 不启动 lifespan，完全不采集官方额度、不生成或发布。
+            # Skip lifespan and all official quota collection, generation or publication.
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://local.test") as client:
                 response = await client.get("/admin/quota")
@@ -57,7 +57,7 @@ def test_registered_gateway_quota_api_distinguishes_unknown_from_real_zero(tmp_p
                 assert row["source"] == OFFICIAL_SOURCE
                 assert row["official_percent"] == (0 if phase == "measured_zero" else 25)
                 assert row["stale"] is (phase == "stale")
-            assert gateway.quota.can_reserve(spec, 100_000)[0], "保留缺读数/低官方用量的准入政策"
+            assert gateway.quota.can_reserve(spec, 100_000)[0], "Preserve admission policy for missing readings/low official usage"
             assert gateway.ledger.stats() == {"charges": 1, "open_reservations": 0}
         finally:
             gateway.events.close()

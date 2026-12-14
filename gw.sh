@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 仅转交独立 Orchestra；客户端接线由其部署命令管理，不启动旧网关或上游服务。
+# Only forwards to the standalone Orchestra; client wiring is managed by its deploy command. Never starts the legacy gateway or upstream services.
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "$#" -eq 0 ]; then set -- on; fi
 case "$1" in
   switch|switch-new|switch-old|new|old|ds|gemini|google-login|google-status|migrate)
-    printf '%s\n' '旧网关启动、切换和迁移入口已退役；使用 orchestra on / url / super / sub。' >&2
+    printf '%s\n' 'The legacy gateway start, switch, and migration entry points are retired; use orchestra on / url / super / sub.' >&2
     exit 2
     ;;
 esac

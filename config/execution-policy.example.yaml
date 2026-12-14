@@ -1,11 +1,11 @@
-# 示例限制，不自动应用、不写入原生权限。显式用 --policy 选择。
-# 按自己授权的渠道调整；不改变现有生产路由或费用政策。
+# Example limits; never applied automatically and never written into native permissions. Select explicitly with --policy.
+# Adjust for the channels you are authorized to use; this does not change existing production routing or spending policy.
 allowed_channels: [claude-official, codex-official, seatmux]
 allowed_methods: [interactive_cli, headless_cli, native_agent, native_teammate, seatmux_acp]
 max_task_seconds: 600
 prefer_same_harness: true
-# 可选 Linux 本机准入；取消注释前按宿主容量选择，不自动排队或预留资源。
-# 仅参与同一 ORCHESTRA_HOME 准入的 task/sub 计入并发，不限制 Super/宿主旁路。
+# Optional Linux host admission; size these to host capacity before uncommenting. Nothing is queued or reserved automatically.
+# Only task/sub runs admitted under the same ORCHESTRA_HOME count toward concurrency; Super and host bypasses are not limited.
 # max_concurrent_tasks: 2
 # min_available_memory_mb: 2048
 # max_load_per_cpu: 1.5

@@ -192,7 +192,7 @@ test('managed account pool renders exhausted account A and healthy account B wit
           model: 'claude-sonnet-4',
           managed: true,
           policy: 'sticky_prefix',
-          note: '前缀已接管',
+          note: 'Prefix is managed',
           accounts: [
             {
               id: 'acct-a',
@@ -223,7 +223,7 @@ test('managed account pool renders exhausted account A and healthy account B wit
                   stale: false,
                 },
               ],
-              note: '5h 窗已耗尽',
+              note: '5h window exhausted',
             },
             {
               id: 'acct-b',
@@ -265,31 +265,31 @@ test('managed account pool renders exhausted account A and healthy account B wit
 
   const html = app.accountPools.innerHTML;
   assert.ok(html.includes('cpa_claude'));
-  assert.ok(html.includes('已接管本地调度'));
+  assert.ok(html.includes('Local scheduling in control'));
   assert.ok(html.includes('group: cpa-ag'));
   assert.ok(html.includes('model: claude-sonnet-4'));
   assert.ok(html.includes('policy: sticky_prefix'));
-  assert.ok(html.includes('前缀已接管'));
+  assert.ok(html.includes('Prefix is managed'));
 
   // Account A exhausted
   assert.ok(html.includes('acct-a'));
-  assert.ok(html.includes('不可选'));
+  assert.ok(html.includes('Not selectable'));
   assert.ok(html.includes('exhausted'));
-  assert.ok(html.includes('0%（紧缺）'));
-  assert.ok(html.includes('冷却 2m 5s'));
-  assert.ok(html.includes('5h 窗已耗尽'));
+  assert.ok(html.includes('0% (scarce)'));
+  assert.ok(html.includes('cooldown 2m 5s'));
+  assert.ok(html.includes('5h window exhausted'));
 
   // Account B healthy
   assert.ok(html.includes('acct-b'));
-  assert.ok(html.includes('可选'));
-  assert.ok(html.includes('82%（充足）'));
+  assert.ok(html.includes('Selectable'));
+  assert.ok(html.includes('82% (ample)'));
   assert.ok(html.includes('>3<'));
 
   // Both windows rendered (not just first window)
-  assert.ok(html.includes('5h: 已用 100% · 余 0%'));
-  assert.ok(html.includes('weekly: 已用 55% · 余 45%'));
-  assert.ok(html.includes('5h: 已用 18% · 余 82%'));
-  assert.ok(html.includes('weekly: 已用 10% · 余 90%'));
+  assert.ok(html.includes('5h: used 100% · 0%'));
+  assert.ok(html.includes('weekly: used 55% · 45%'));
+  assert.ok(html.includes('5h: used 18% · 82%'));
+  assert.ok(html.includes('weekly: used 10% · 90%'));
 });
 
 test('unmanaged account pool displays CPA native scheduling message and never claims local sticky', async () => {
@@ -302,7 +302,7 @@ test('unmanaged account pool displays CPA native scheduling message and never cl
           model: 'gemini-2.5-pro',
           managed: false,
           policy: 'cpa_native',
-          note: '未配置 prefix',
+          note: 'prefix not configured',
           accounts: [
             {
               id: 'native-acct-1',
@@ -324,10 +324,10 @@ test('unmanaged account pool displays CPA native scheduling message and never cl
   await flush();
 
   const html = app.accountPools.innerHTML;
-  assert.ok(html.includes('CPA 原生调度／未接管账户绑定'));
-  assert.ok(!html.includes('已接管本地调度'));
-  assert.ok(!html.includes('Sticky 保持中'));
-  assert.ok(html.includes('未接管'));
+  assert.ok(html.includes('CPA native scheduling / account binding not taken over'));
+  assert.ok(!html.includes('Local scheduling in control'));
+  assert.ok(!html.includes('Sticky holding'));
+  assert.ok(html.includes('not taken over'));
   assert.ok(!html.includes('>5<'));
 });
 
@@ -340,7 +340,7 @@ test('unknown, unmetered, and unavailable providers/accounts do not render 100% 
           cache_domain: 'payg-domain',
           headroom: 1.0,
           metered: false,
-          note: '按量计费无额度窗',
+          note: 'Pay-as-you-go without quota windows',
           windows: [],
         },
         official_missing: {
@@ -423,21 +423,21 @@ test('unknown, unmetered, and unavailable providers/accounts do not render 100% 
   const qHtml = app.quotaCards.innerHTML;
   assert.ok(!qHtml.includes('fill-green'), 'unknown/unmetered providers must not render green bar');
   assert.ok(!qHtml.includes('width: 100%'), 'unknown/unmetered providers must not render 100% bar');
-  assert.ok(qHtml.includes('未知（未计量）'));
-  assert.ok(qHtml.includes('未知（无有效读数）'));
-  assert.ok(qHtml.includes('5h: 读数未知'));
-  assert.ok(qHtml.includes('weekly: 读数未知'));
-  assert.ok(qHtml.includes('重置 未知'));
-  assert.ok(!qHtml.includes('已重置'), 'null reset_in_s must not display 已重置');
+  assert.ok(qHtml.includes('unknown (not metered)'));
+  assert.ok(qHtml.includes('unknown (no valid reading)'));
+  assert.ok(qHtml.includes('5h: reading unknown'));
+  assert.ok(qHtml.includes('weekly: reading unknown'));
+  assert.ok(qHtml.includes('resets in unknown'));
+  assert.ok(!qHtml.includes('resets in reset'), 'null reset_in_s must not display a completed reset');
 
   const aHtml = app.accountPools.innerHTML;
   assert.ok(aHtml.includes('acct-unknown'));
-  assert.ok(aHtml.includes('未知'));
-  assert.ok(aHtml.includes('5h: 读数未知'));
-  assert.ok(aHtml.includes('monthly: 读数未知'));
-  assert.ok(aHtml.includes('重置 未知'));
+  assert.ok(aHtml.includes('unknown'));
+  assert.ok(aHtml.includes('5h: reading unknown'));
+  assert.ok(aHtml.includes('monthly: reading unknown'));
+  assert.ok(aHtml.includes('resets in unknown'));
   assert.ok(!aHtml.includes('100%'));
-  assert.ok(!aHtml.includes('已重置'));
+  assert.ok(!aHtml.includes('resets in reset'));
 });
 
 test('stale provider and stale account are explicitly marked stale and never rendered as healthy green', async () => {
@@ -496,7 +496,7 @@ test('stale provider and stale account are explicitly marked stale and never ren
                   stale: true,
                 },
               ],
-              note: '缓存读数已超期',
+              note: 'Cached reading expired',
             },
           ],
         },
@@ -508,16 +508,16 @@ test('stale provider and stale account are explicitly marked stale and never ren
   const qHtml = app.quotaCards.innerHTML;
   assert.ok(!qHtml.includes('fill-green'), 'stale provider must not render green bar');
   assert.ok(qHtml.includes('fill-stale'));
-  assert.ok(qHtml.includes('60%（已过期）'));
-  assert.ok(qHtml.includes('official_api · 已过期'));
-  assert.ok(qHtml.includes('5h: 已用 25% · 余 75%'));
-  assert.ok(qHtml.includes('weekly: 已用 40% · 余 60%'));
+  assert.ok(qHtml.includes('60% (stale)'));
+  assert.ok(qHtml.includes('official_api · stale'));
+  assert.ok(qHtml.includes('5h: used 25% · 75%'));
+  assert.ok(qHtml.includes('weekly: used 40% · 60%'));
 
   const aHtml = app.accountPools.innerHTML;
   assert.ok(aHtml.includes('acct-stale'));
-  assert.ok(aHtml.includes('已过期'));
-  assert.ok(aHtml.includes('75%（已过期）'));
-  assert.ok(!aHtml.includes('75%（充足）'));
+  assert.ok(aHtml.includes('Stale'));
+  assert.ok(aHtml.includes('75% (stale)'));
+  assert.ok(!aHtml.includes('75% (ample)'));
 });
 
 test('malicious HTML in provider, account, reason, window, and note fields is escaped', async () => {
@@ -604,7 +604,7 @@ test('refreshQuotas rejects HTTP error and partial failures without claiming suc
       if (mode === 'partial') {
         return response(200, {
           refresh: {
-            acctA: 'ok(2/2 窗)',
+            acctA: 'ok(2/2 windows)',
             acctB: 'http_502: bad gateway',
           },
         });
@@ -618,7 +618,7 @@ test('refreshQuotas rejects HTTP error and partial failures without claiming suc
       }
       return response(200, {
         refresh: {
-          acctA: 'ok(2/2 窗)',
+          acctA: 'ok(2/2 windows)',
           acctB: 'ok(live availability confirmed; unknown windows: weekly)',
         },
       });
@@ -630,32 +630,32 @@ test('refreshQuotas rejects HTTP error and partial failures without claiming suc
   // 1. HTTP 500 -> error toast, no success toast
   await app.refresh();
   assert.ok(app.toast.classList.contains('error'));
-  assert.ok(app.toast.innerText.includes('刷新失败'));
-  assert.ok(!app.toast.innerText.includes('官方额度刷新成功'));
+  assert.ok(/refresh failed/i.test(app.toast.innerText));
+  assert.ok(!app.toast.innerText.includes('Official quota refreshed'));
   assert.strictEqual(quotaLoads, initialLoads);
 
   // 2. Partial failure -> error toast mentioning partial failure and reloading data
   mode = 'partial';
   await app.refresh();
   assert.ok(app.toast.classList.contains('error'));
-  assert.ok(app.toast.innerText.includes('部分刷新失败'));
+  assert.ok(app.toast.innerText.includes('partially failed to refresh'));
   assert.ok(app.toast.innerText.includes('acctB'));
-  assert.ok(!app.toast.innerText.includes('官方额度刷新成功'));
+  assert.ok(!app.toast.innerText.includes('Official quota refreshed'));
   assert.strictEqual(quotaLoads, initialLoads + 1);
 
   // 3. All failed in 200 payload -> error toast
   mode = 'all_failed';
   await app.refresh();
   assert.ok(app.toast.classList.contains('error'));
-  assert.ok(app.toast.innerText.includes('刷新失败'));
-  assert.ok(!app.toast.innerText.includes('官方额度刷新成功'));
+  assert.ok(/refresh failed/i.test(app.toast.innerText));
+  assert.ok(!app.toast.innerText.includes('Official quota refreshed'));
   assert.strictEqual(quotaLoads, initialLoads + 2);
 
   // 4. All succeeded -> non-error success toast
   mode = 'ok';
   await app.refresh();
   assert.ok(!app.toast.classList.contains('error'));
-  assert.strictEqual(app.toast.innerText, '官方额度刷新成功');
+  assert.strictEqual(app.toast.innerText, 'Official quota refreshed');
   assert.strictEqual(quotaLoads, initialLoads + 3);
 });
 
@@ -671,7 +671,7 @@ test('quota HTTP 503 updates quota and account pools with error without erasing 
   await flush();
 
   assert.ok(app.elements.get('current-models').innerText.includes('sub → cpa / claude-sonnet-4'));
-  assert.ok(app.elements.get('sys-status-text').innerText.includes('网关在线'));
+  assert.ok(app.elements.get('sys-status-text').innerText.includes('Gateway online'));
   assert.ok(app.quotaCards.innerHTML.includes('HTTP 503'));
   assert.ok(app.accountPools.innerHTML.includes('HTTP 503'));
 });
@@ -681,7 +681,7 @@ for (const [index, unknownWindow] of [
   { window: 'weekly', source: 'unknown', official_percent: null, headroom: 1, stale: true },
   null,
 ].entries()) {
-  test(`部分窗口未知时不把已知窗口余量冒充整体余量 ${index}`, async () => {
+  test(`Unknown windows must not be represented by the remaining quota of known windows ${index}`, async () => {
     const app = boot({ quota: { providers: { partial: {
       billing: 'plan', metered: true, cache_domain: 'synthetic',
       windows: [
@@ -691,27 +691,27 @@ for (const [index, unknownWindow] of [
     } }, account_pools: {} } });
     await flush();
     const html = app.quotaCards.innerHTML;
-    assert.ok(html.includes('未知（部分窗口无读数）'));
-    assert.ok(html.includes('部分窗口读数未知'));
-    assert.ok(html.includes('5h: 已用 10% · 余 90%'), '已知逐窗读数保留');
-    assert.ok(html.includes('读数未知'));
+    assert.ok(html.includes('unknown (some windows have no reading)'));
+    assert.ok(html.includes('Some window readings unknown'));
+    assert.ok(html.includes('5h: used 10% · 90%'), 'Known per-window readings are retained');
+    assert.ok(html.includes('reading unknown'));
     assert.ok(html.includes('fill-unknown'));
     assert.ok(!html.includes('fill-green'));
     assert.ok(!html.includes('width: 90%'));
   });
 }
 
-test('空窗口项保留未知而不打断整个配额区', async () => {
+test('An empty window entry stays unknown without breaking the quota section', async () => {
   const app = boot({ quota: { providers: { unknown: {
     billing: 'plan', metered: true, windows: [null],
   } }, account_pools: {} } });
   await flush();
-  assert.ok(app.quotaCards.innerHTML.includes('未知（无有效读数）'));
-  assert.ok(app.quotaCards.innerHTML.includes('读数未知'));
+  assert.ok(app.quotaCards.innerHTML.includes('unknown (no valid reading)'));
+  assert.ok(app.quotaCards.innerHTML.includes('reading unknown'));
   assert.ok(!app.quotaCards.innerHTML.includes('fill-green'));
 });
 
-test('所有窗口有真实读数时仍按最紧窗口显示余量', async () => {
+test('When every window has a real reading, display the tightest remaining quota', async () => {
   const app = boot({ quota: { providers: { known: {
     billing: 'plan', metered: true,
     windows: [
@@ -723,6 +723,6 @@ test('所有窗口有真实读数时仍按最紧窗口显示余量', async () =>
   const html = app.quotaCards.innerHTML;
   assert.ok(html.includes('fill-green'));
   assert.ok(html.includes('width: 90%'));
-  assert.ok(html.includes('5h: 已用 0% · 余 100%'));
-  assert.ok(!html.includes('部分窗口读数未知'));
+  assert.ok(html.includes('5h: used 0% · 100%'));
+  assert.ok(!html.includes('Some window readings unknown'));
 });

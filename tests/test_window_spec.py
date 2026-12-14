@@ -1,4 +1,4 @@
-"""额度窗口数值完整性；非法窗口不能进入配额和量化路由。"""
+"""Quota-window numeric integrity; invalid windows cannot enter quota or quantized routing."""
 
 from __future__ import annotations
 

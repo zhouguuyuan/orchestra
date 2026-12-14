@@ -1,27 +1,28 @@
-"""按 provider 的熔断器。
+"""Per-provider circuit breaker.
 
-只有**该切的错**才算失败：
-  400 请求本身错   → 不计数（切了也一样错）
-  PLAN 额度耗尽    → 不计数（由 QuotaManager 管，这里再算会双重惩罚）
-  401/403 凭据坏   → 计数且冷却更长
-  429 限流 / 5xx / 超时 → 计数
+Count only errors for which switching can help:
+  400 invalid request -> not counted; another provider would receive the same bad request
+  PLAN quota exhaustion -> not counted; QuotaManager owns it, avoiding double penalties
+  401/403 invalid credentials -> counted with longer cooldown
+  429 rate limits / 5xx / timeouts -> counted
 
-⭐ **半开探针号是一张一次性的票，只有「确定要用这条腿」的人才能取**：
+Half-open probes are single-use tickets acquired only when a route is actually selected:
 
-  `allow()` 会**取号**（半开只放一个探针）；`can_probe()` **只看不取**。
+  `allow()` acquires the single half-open probe; `can_probe()` reads without acquiring.
 
-  两者必须分开用。考察一个候选（"它现在能不能用？"）要用 `can_probe()`；
-  把候选**真的选给这次请求**时才用 `allow()` 取号。混用会永久冻死这条腿：
+  Evaluate candidates with `can_probe()`, then acquire with `allow()` only for
+  the selected request. Mixing these operations can freeze a route forever.
 
-  实测（2026-10-15）—— `_admissible` 曾在考察路径上调 `allow()`，而路由一轮会把
-  **每个**候选都考察一遍、最终只用其中一个。于是一轮 select 就给三条 go 腿各取了号，
-  只有一条被选中；另外两条的号**没有任何人归还**，此后 `allow()` 恒返回 False
-  ⇒ 它们被永远判成「熔断 half_open」，不随时间恢复、看板上的 `state` 也读不出异常
-  （那是 `half_open` 而不是 `open`）。代价是每次请求都掉进 PAYG 兜底烧现金 +
-  偶发 503 `no_provider_available`。
+  Observed on 2026-10-15: `_admissible` called `allow()` on every candidate,
+  although only one candidate would run. Three Go routes acquired tickets;
+  only one ran, leaving the other two tickets held indefinitely. Subsequent
+  `allow()` calls returned False. The dashboard reported `half_open`, not `open`,
+  obscuring the fault. Consequences included repeated paid fallback spending
+  and intermittent 503 `no_provider_available` responses.
 
-  票的归还：`record_success` / `record_failure`（**任何**错误类别，包括不计数的）
-  / `probe_ttl_s` 超时。三道都留着 —— 漏一道就是一条腿的永久停摆。
+  Return tickets through `record_success` or `record_failure` for every error
+  category, including uncounted errors. Use `probe_ttl_s` to reclaim orphaned
+  tickets. Keep all three paths; omitting one can permanently disable a route.
 """
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ from ..quota.collectors import (
 )
 
 CLOSED, OPEN, HALF_OPEN = "closed", "open", "half_open"
-# 熔断只对「换一个 provider 可能就好了」的错计数
+# Count only failures that might improve by switching provider.
 RETRY_CLASSES = RETRYABLE
 
 
@@ -53,10 +54,10 @@ class Breaker:
         self.cooldown_s = cooldown_s
         self.window_s = window_s
         self.max_cooldown_s = max_cooldown_s
-        # 半开探针号的**兜底**存活期：正常路径由 record_success/record_failure 归还，
-        # 这里只接住"取了号、但那笔调用既没成功也没失败"的漏网路径（例如上游超时后
-        # 走了不计数的错误类别）。⛔ 不能省：没有它，漏一次号就是永久停摆。
-        # 取值 ≥ 上游 timeout 的量级，避免把还在飞的探针误判成死在半路。
+        # Safety TTL for half-open probes; normal success/failure returns them explicitly.
+        # Cover orphan paths where acquisition was followed by neither success nor failure, such as timeout followed by
+        # an uncounted error. Without TTL, one lost ticket permanently disables the route.
+        # Keep TTL at least comparable to upstream timeout so active probes are not prematurely reclaimed.
         self.probe_ttl_s = probe_ttl_s
         self._st: dict[str, dict] = {}
 
@@ -70,15 +71,15 @@ class Breaker:
                 "cooldown": self.cooldown_s,
                 "transient_until": 0.0,
                 "half_open_inflight": False,
-                "probe_taken_at": 0.0,   # 号是什么时候取的（见 probe_ttl_s）
+                "probe_taken_at": 0.0,   # Probe acquisition time; see probe_ttl_s.
                 "events": deque(),   # (ts, ok, latency)
             },
         )
 
-    # ------------------------------------------------------------------ 查询
+    # ------------------------------------------------------------------ Queries
 
     def allow(self, pid: str, now: float | None = None) -> bool:
-        """**取号**：这条腿现在放不放这次尝试（半开时只放一个）。有副作用。"""
+        """Acquire a ticket: may this route attempt now? Half-open allows one probe; mutates state."""
         now = time.time() if now is None else now
         s = self._state(pid)
         if s["state"] == OPEN:
@@ -89,16 +90,16 @@ class Breaker:
                 return False
         if s["state"] == HALF_OPEN:
             if self._probe_held(s, now):
-                return False          # 半开只放一个探针（号过期除外）
+                return False          # One half-open probe unless the existing ticket expired.
             s["half_open_inflight"] = True
             s["probe_taken_at"] = now
         return True
 
     def can_probe(self, pid: str, now: float | None = None) -> bool:
-        """**只看不取**：这条腿现在值不值得选它。
+        """Read without acquiring: is this route worth selecting now?
 
-        ⛔ 考察候选一律用这个，不要用 `allow()` —— 取号是有代价的（半开只放一个），
-        考察时取走又不归还 = 把这条腿冻死在 half_open（见模块 docstring 的实测）。
+        Always evaluate candidates here, never with `allow()` because ticket acquisition consumes the sole half-open slot;
+        acquiring without execution/release freezes the route, as described above.
         """
         now = time.time() if now is None else now
         s = self._state(pid)
@@ -109,11 +110,11 @@ class Breaker:
         return True
 
     def _probe_held(self, s: dict, now: float) -> bool:
-        """号被占着且还没过期 ⇒ 别人正在探这条腿。"""
+        """A held, unexpired ticket means another caller is probing this route."""
         if not s["half_open_inflight"]:
             return False
         if now - s["probe_taken_at"] >= self.probe_ttl_s:
-            self._release_probe(s)     # 兜底：号过期即作废，别让漏网路径永久占着
+            self._release_probe(s)     # Reclaim expired orphan tickets instead of freezing the route.
             return False
         return True
 
@@ -123,11 +124,10 @@ class Breaker:
         s["probe_taken_at"] = 0.0
 
     def probe_held(self, pid: str, now: float | None = None) -> bool:
-        """诊断用：这条腿的半开号是不是正被占着。
+        """Diagnostic: whether this route’s half-open ticket is currently held.
 
-        专门给"这条腿为什么一直被判熔断"这类排障留的读数 —— 号被占着时
-        `state()` 读出来是 `half_open`，只看状态词会把"正有一个探针在飞"和
-        "号被漏网路径永久占住"看成同一个东西。
+        While a ticket is held, `state()` reports `half_open`. Expose the ticket
+        reading to distinguish a live probe from an orphaned ticket.
         """
         now = time.time() if now is None else now
         return self._probe_held(self._state(pid), now)
@@ -142,7 +142,7 @@ class Breaker:
         return bad / len(s["events"])
 
     def latency_penalty(self, pid: str, now: float | None = None) -> float:
-        """归一化到 [0,1]：>5s p50 视为满罚。"""
+        """Normalize to [0, 1]: p50 latency above five seconds receives full penalty."""
         now = time.time() if now is None else now
         s = self._state(pid)
         self._trim(s, now)
@@ -161,28 +161,28 @@ class Breaker:
 
     def probe_due(self, pid: str, now: float | None = None,
                   *, every_s: float = 60.0) -> bool:
-        """半开的腿**是不是该再探一次**了（距冷却到期已过 `every_s`）。
+        """Is a half-open route at least `every_s` past its cooldown deadline?
 
-        为什么需要它：路由层现在「优先用健康的腿、半开的腿不接新会话」，而熔断器
-        **只在探针成功时才闭合**（见 record_success）⇒ 如果半开的腿再也拿不到请求，
-        上游恢复了它也永远回不来，Plus/GPT 那一格就此静默失效。
-        所以「不接新会话」必须配一个**有节奏的探针**：到期放它进池一次。
+        Routing prefers healthy routes and rejects new sessions on half-open routes,
+        but breakers close only after successful probes (record_success). Without any traffic,
+        a recovered upstream would remain excluded forever.
+        Therefore pair new-session avoidance with paced probes, readmitting a due route once.
 
-        ⚠️ 读数取 `opened_until`（冷却到期时刻）而不是「上次探针时刻」：半开态下
-        它就是「这条腿在多长时间以前就该被探了」，而这正是要限速的那个量。
+        Use `opened_until` (the cooldown deadline), not last probe time: in half-open
+        it measures how long the route has been due for probing, which is the quantity to pace.
         """
         now = time.time() if now is None else now
         s = self._state(pid)
         if s["state"] == CLOSED:
             return False
         if s["state"] == OPEN and now < s["opened_until"]:
-            return False          # 冷却还没过：连探针号都发不出去（见 allow）
-        # ⚠️ 这里必须与 `state()` 逐字同义：内部状态只有 `allow()` 被调到才会从
-        # OPEN 翻成 HALF_OPEN，而 `state()` 是**只读**视图，冷却一过就报 half_open。
-        # 拿内部状态当判据 ⇒ 没人探过的那条腿被判成「不是半开」⇒ 永远等不到探针。
+            return False          # Cooldown has not elapsed; no probe can be acquired yet (allow).
+        # This must match `state()` exactly: internal state changes only when `allow()` is called, from
+        # OPEN to HALF_OPEN, while `state()` is read-only and reports half_open as soon as cooldown expires.
+        # Checking only internal state would permanently deny probes to never-revisited routes.
         return (now - s["opened_until"]) >= every_s
 
-    # ------------------------------------------------------------------ 记录
+    # ------------------------------------------------------------------ Recording
 
     def _trim(self, s: dict, now: float) -> None:
         while s["events"] and now - s["events"][0][0] > self.window_s:
@@ -199,18 +199,18 @@ class Breaker:
         self._release_probe(s)
         self._trim(s, now)
 
-    # 上游给的 Retry-After 是「什么时候恢复」的直接读数，可信；只挡病态值。
-    # 8 天覆盖 Codex 实测的 5h 与 7d 两个窗，并留一天余量。
+    # Upstream Retry-After directly states a recovery deadline; reject only pathological values.
+    # Eight days covers observed Codex five-hour/seven-day windows with one day of margin.
     MAX_RETRY_AFTER_S = 8 * 24 * 3600.0
 
     def open_for_transient(
         self, pid: str, seconds: float, now: float | None = None
     ) -> None:
-        """短暂让路但不记失败（如有余量的实时渠道遇到容量削峰）。
+        """Briefly yield without recording failure, for example a realtime channel’s temporary capacity shedding.
 
-        `transient_until` 与普通 breaker open 明确区分：Engine 在全候选都短暂让路时
-        可等待后救援重试，而不是把「一秒冷却」误报成终态 503。成功/真正失败/普通
-        `open_for` 都会清除此标记。
+        `transient_until` distinguishes this state from ordinary open breakers: when every candidate briefly yields, Engine
+        may wait and rescue rather than incorrectly treating a one-second cooldown as terminal 503. Success, actual failure or ordinary
+        `open_for` clears the marker.
         """
         now = time.time() if now is None else now
         secs = max(0.05, float(seconds))
@@ -226,17 +226,17 @@ class Breaker:
         return s.get("transient_until", 0.0) > now
 
     def open_for(self, pid: str, seconds: float, now: float | None = None) -> None:
-        """按权威恢复时刻（Retry-After 或官方 reset-at）**精确**开闸，⛔ 不参与指数退避。
+        """Open until an authoritative Retry-After/official reset-at deadline exactly, without exponential backoff.
 
-        ⛔ 它不是 `record_failure` 的替代品，两者语义不同：`record_failure` 是
-        「出错了，我猜要等多久」（猜错就靠退避补救），`open_for` 是「上游明确说了
-        什么时候恢复」。拿后者的读数去喂前者，等于把一个已知时刻降级成一个待猜值。
+        This does not replace `record_failure` because their semantics differ: `record_failure` is
+        an estimated failure cooldown, corrected by later backoff; `open_for` is an explicit upstream statement of
+        recovery time. Feeding it into the estimate would discard known information.
 
-        实例（2026-10-15，codex）：额度是 **5h 滚动窗**，窗口耗尽时 429 自带
-        `Retry-After: 3189`（= 距窗口重置的秒数）。这条腿没有窗口，没有额度封禁点，
-        只能封在熔断器上 ⇒ 按 Retry-After 封到点，到点那一次探针正好落在重置之后，
-        **首次调用随即启动新的 5h 计时**。用退避去猜（最长 900s）则会在窗口还开着的
-        时候反复白撞 429，把上游的读数浪费掉。
+        Observed Codex case on 2026-10-15: five-hour rolling-window exhaustion returned 429 with
+        `Retry-After: 3189` (seconds until reset). This route had no quota windows or quota-ban anchor,
+        so its breaker honored Retry-After and the next due probe landed after reset,
+        starting a fresh five-hour timer. Guessing through capped 900-second backoff instead
+        would repeatedly waste requests on 429 before the window reset.
         """
         now = time.time() if now is None else now
         secs = max(1.0, min(float(seconds), self.MAX_RETRY_AFTER_S))
@@ -244,28 +244,28 @@ class Breaker:
         s["state"] = OPEN
         s["opened_until"] = now + secs
         s["transient_until"] = 0.0
-        # ⛔ 不动 `s["cooldown"]`：那是**故障退避**的基数，别把上游给的恢复时刻
-        # 混进去（混了之后半开失败会以它为基数翻倍，得到没有意义的时长）。
+        # Leave `s["cooldown"]` unchanged: it is the failure-backoff base, not the upstream recovery deadline.
+        # Mixing them would make later half-open failure double an unrelated authoritative duration.
         self._release_probe(s)
 
     def record_failure(self, pid: str, error_class: str,
                        now: float | None = None, cap_s: float | None = None) -> None:
-        """记一次失败。
+        """Record one failure.
 
-        `cap_s`：本次封禁的**上限**（秒）。只有「有实时额度读数」的渠道才该传它 ——
-        那种渠道的真闸门是下一轮读数，熔断器只负责别贴脸重试（2026-10-28：Google
-        的 5 分钟窗口让熔断器爬到 900s，把一条余量 100% 的腿停了 15 分钟）。
-        ⛔ 凭据坏 / 地区封锁不受 `cap_s` 约束：那两种错不会自己好，长冷却是对的。
+        `cap_s`: maximum cooldown seconds for this failure; only channels with realtime quota readings should supply it.
+        Their next reading is the actual gate; breakers prevent immediate retries. In the 2026-10-28 Google case,
+        a five-minute window accumulated 900-second backoff, disabling a fully available route for fifteen minutes.
+        Invalid credentials/region blocks are not constrained by `cap_s` because they do not recover spontaneously and need longer cooldown.
         """
         now = time.time() if now is None else now
         s = self._state(pid)
-        # ⭐ 归还探针号**必须在计数判定的前面**：一次真实调用已经回来了，无论它算不算
-        # 熔断失败（400 / 额度耗尽都走 NO_COUNT 的早退），那个半开号都已经用掉了。
-        # 放在后面 ⇒ 这几类错误会把号永久留在手上，这条腿从此只报 "熔断 half_open"。
+        # Release the probe before classifying whether failure counts: a real request returned,
+        # including 400/quota NO_COUNT early exits, and consumed that half-open ticket.
+        # Releasing afterward would permanently retain tickets for those errors and report only "breaker half_open".
         self._release_probe(s)
         s["transient_until"] = 0.0
         if error_class in NO_COUNT:
-            return          # 请求本身错 / 额度耗尽 —— 不归熔断器管
+            return          # Invalid request/quota exhaustion are outside breaker responsibility.
         if error_class not in RETRY_CLASSES:
             return
         state_before = s["state"]
@@ -274,7 +274,7 @@ class Breaker:
         self._trim(s, now)
 
         if state_before == HALF_OPEN:
-            # 探针又失败 ⇒ 退避翻倍，而不是回到基准
+            # Failed probes double backoff rather than resetting to base.
             s["cooldown"] = min(s["cooldown"] * 2, self.max_cooldown_s)
             cooldown = s["cooldown"]
         elif s["consecutive"] >= self.failure_threshold:
@@ -284,17 +284,17 @@ class Breaker:
             return
 
         if error_class == REGION_BLOCKED:
-            # 地区封锁**不会自己好**，只有换出口节点才会变；冷却上限优先。
+            # Region blocks require a different egress, not time; prioritize the maximum cooldown.
             cooldown = self.max_cooldown_s
             s["cooldown"] = cooldown
         elif error_class == AUTH:
-            # 普通渠道的坏凭据用长冷却，避免重复白撞；实时读数渠道有独立凭据刷新/推理
-            # 验证路径，单次 token 401 不能把整条腿扣死 15 分钟。
+            # Invalid credentials on ordinary routes need long cooldown. Realtime routes separately refresh/verify credentials,
+            # so one token 401 must not disable the entire route for fifteen minutes.
             cooldown = min(self.max_cooldown_s, cap_s) if cap_s is not None else self.max_cooldown_s
             s["cooldown"] = cooldown
         elif cap_s is not None:
             cooldown = min(cooldown, cap_s)
-            # 累计的退避也一起压回去：否则下一次翻倍会从 900 起步，cap 形同虚设
+            # Cap accumulated backoff too, or the next doubling starts at 900 and defeats the cap.
             s["cooldown"] = min(s["cooldown"], cap_s)
 
         s["state"] = OPEN

@@ -1,4 +1,4 @@
-"""纯转换及临时 Codex 目录消费，不读取真实凭据、调用 GPG 或刷新 token。"""
+"""Pure conversion and temporary Codex directories; no live credentials, GPG or token refresh."""
 from __future__ import annotations
 
 import importlib.util

@@ -1,4 +1,4 @@
-"""IR ⇄ 账本 usage 的换算与跨协议记账口径。"""
+"""IR/ledger usage conversion and cross-protocol accounting units."""
 from __future__ import annotations
 
 from orchestra.core.ir import Usage as IRUsage
@@ -14,9 +14,9 @@ def test_round_trip_identity():
 
 
 def test_openai_prompt_tokens_excludes_cached_for_ledger():
-    """OpenAI 的 prompt_tokens 含缓存读；账本的 input 不含。
+    """OpenAI prompt_tokens includes cache reads; ledger input excludes them.
 
-    prompt=100、cached=40 ⇒ input=60、cache_read=40，而不是 100/40。
+    prompt=100, cached=40 means input=60, cache_read=40, not 100/40.
     """
     payload = {
         "id": "c", "model": "m",

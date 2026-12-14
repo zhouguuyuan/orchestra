@@ -1,4 +1,4 @@
-"""staging 统一任务证据必须绑定当前目标与真正的工具消费结果。"""
+"""Staging unified-task evidence binds current targets and actual tool consumption."""
 import copy
 import importlib.util
 import json
@@ -71,7 +71,7 @@ def test_wrong_or_incomplete_task_evidence_is_rejected(fixture, defect):
 def test_pool_scope_requires_actual_default_entrypoint_evidence(fixture):
     cfg, path, evidence = fixture
     path.write_text(json.dumps(evidence))
-    with pytest.raises(ValueError, match="默认完整池"):
+    with pytest.raises(ValueError, match="default full-pool entry"):
         verify.check(Path("synthetic-candidate"), path, require_pool=True)
     evidence["cases"][0]["result"]["selection"] = {
         "pool": "agentos-subordinate", "order": list(cfg.model_pools["agentos-subordinate"]),
@@ -80,7 +80,7 @@ def test_pool_scope_requires_actual_default_entrypoint_evidence(fixture):
     verify.check(Path("synthetic-candidate"), path, require_pool=True)
     evidence["cases"][0]["result"]["selection"]["order"].reverse()
     path.write_text(json.dumps(evidence))
-    with pytest.raises(ValueError, match="默认完整池"):
+    with pytest.raises(ValueError, match="default full-pool entry"):
         verify.check(Path("synthetic-candidate"), path, require_pool=True)
 
 

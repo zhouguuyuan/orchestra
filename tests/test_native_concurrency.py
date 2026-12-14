@@ -1,4 +1,4 @@
-"""同一粘滞身份的独立执行、工具续接及流式交接回归；不调用厂商。"""
+"""Independent executions/tool continuation/stream handoff sharing one affinity identity; no vendor calls."""
 import asyncio
 import copy
 import json
@@ -70,7 +70,7 @@ def test_three_independent_requests_share_identity_without_sharing_execution(nat
             assert all(s.process.returncode is None for s in sessions)
             replies = await asyncio.gather(*(payload(result) for result in first))
             assert len({next(b["id"] for b in p["content"] if b["type"] == "tool_use") for p in replies}) == 3
-            # 乱序续接，结果只能送回产生对应调用的进程。
+            # Resume out of order; send results only to the process that created the corresponding call.
             for index in (2, 0, 1):
                 result = await gw.handle("anthropic", continuation(bodies[index], replies[index], f"result-{index}"), headers)
                 assert result.body["stop_reason"] == "end_turn"
@@ -180,14 +180,14 @@ def test_tool_stop_hands_off_before_stream_is_exhausted(native_app):
                         body["stream"] = True
                         result = await gw.handle("anthropic", body)
                         assert session.lock.locked()
-                        # 旧流尚未耗尽，关闭不能释放/删除下一轮的会话所有权。
+                        # Closing an unconsumed old stream must not release/delete the next turn’s session ownership.
                         await first.stream.aclose()
                         assert session.lock.locked()
                         assert next(iter(gw.native_messages.sessions.values())) is session
                         await payload(result)
                         assert not gw.native_messages.sessions
                         return
-            pytest.fail("没有收到工具终态")
+            pytest.fail("No terminal tool state received")
         finally:
             await gw.aclose()
     asyncio.run(check())
@@ -235,7 +235,7 @@ def test_idle_timer_firing_during_continuation_does_not_kill_active_session(nati
             assert timer is not None
             await session.lock.acquire()
             try:
-                # 模拟计时器在续接已拿到锁的同一事件循环轮次触发。
+                # Fire the timer in the same event-loop turn after continuation acquired its lock.
                 timer._callback(*timer._args)
                 await asyncio.sleep(0)
                 assert gw.native_messages.sessions
@@ -288,7 +288,7 @@ def test_idle_expiry_claims_session_before_scheduling_cleanup(native_app):
             first = await gw.handle("anthropic", request())
             session = next(iter(gw.native_messages.sessions.values()))
             timer = session.timer
-            # 回调先执行、清理任务尚未调度时，不能再接受这条已过期续接。
+            # An expired continuation must be rejected after the callback but before cleanup is scheduled.
             timer._callback(*timer._args)
             assert not gw.native_messages.sessions
             with pytest.raises(GatewayError) as error:
@@ -316,7 +316,7 @@ def test_cancelled_cleanup_task_does_not_spin_forever(monkeypatch):
         def shield(task):
             nonlocal calls
             calls += 1
-            assert calls == 1, "已取消的底层清理不能被无限重新shield"
+            assert calls == 1, "Canceled underlying cleanup must not be shielded indefinitely"
             return original(task)
 
         monkeypatch.setattr(asyncio, "shield", shield)

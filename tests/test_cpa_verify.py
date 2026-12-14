@@ -1,13 +1,13 @@
-"""`staging/cpa_verify.py` 的聚焦测试。
+"""`staging/cpa_verify.py` focused tests.
 
-全部使用**进程内假 HTTP server**：不启动真实 Gateway、不碰 CPA/账户/生产配置，
-也不发送任何真实推理请求。覆盖：
+Use only in-process fake HTTP servers: never start a real Gateway or touch CPA/accounts/production configuration,
+and never send real inference requests. Coverage:
 
-* probe 配置单腿 alias、原候选字节不变、输出 0600、路径保护；
-* 全量 plan 用例矩阵（每模型非流式 + SSE）、身份严格校验、聚合回退拒绝；
-* SSE 断流 / 只有 thinking / 缺 model 头 / 体积与总 deadline 负控；
-* paid 默认 excluded_by_policy 且不调用，显式 --with-paid 才加入；
-* CLI 参数错 2、required 失败 1、manifest 只暴露白名单身份字段。
+* Single-leg probe aliases, unchanged candidate bytes, mode 0600 output and path protection.
+* Full plan matrix: non-streaming/SSE per model, strict identity checks and rejection of aggregate fallback.
+* Negative controls for truncated SSE, thinking-only output, missing model headers, sizes and total deadline.
+* Paid legs default to excluded_by_policy without calls; only explicit --with-paid includes them.
+* CLI usage errors exit 2, required failures exit 1, and manifest fields follow the identity allowlist.
 """
 from __future__ import annotations
 
@@ -26,10 +26,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "staging"))
 
-import cpa_verify as cv  # noqa: E402  （必须在 sys.path 调整之后导入）
+import cpa_verify as cv  # noqa: E402 - Import after adjusting sys.path.
 
 
-# --------------------------------------------------------------------------- 夹具
+# --------------------------------------------------------------------------- Fixtures
 
 
 def make_candidate(tmp_path: Path, *, paid: bool = True) -> Path:
@@ -54,7 +54,7 @@ def make_candidate(tmp_path: Path, *, paid: bool = True) -> Path:
             "models": {"ds-z": {}},
         }
     raw = {
-        # 指向不存在的 env 文件：验证器绝不应该去加载它。
+        # Point to a nonexistent environment file: the verifier must never load it.
         "settings": {"env_files": ["/nonexistent/cpa-verify-test.env"]},
         "providers": providers,
         "model_aliases": {
@@ -184,7 +184,7 @@ def _openai_chunks(mode: str) -> list[bytes]:
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt: str, *args) -> None:  # noqa: A003 - 静默测试日志
+    def log_message(self, fmt: str, *args) -> None:  # noqa: A003 - Silence test logs.
         pass
 
     def do_GET(self) -> None:  # noqa: N802
@@ -326,7 +326,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
-            # 验证器在发现身份/体积错误后会主动断开，这里无需再报。
+            # The verifier disconnects deliberately after identity/size errors; no extra error report is needed.
             pass
 
 
@@ -391,7 +391,7 @@ def run_on(
     return result, state
 
 
-# --------------------------------------------------------------------------- probe 配置
+# --------------------------------------------------------------------------- Probe configuration
 
 
 def test_build_probe_config_single_leg_and_source_unchanged(tmp_path: Path) -> None:
@@ -401,15 +401,15 @@ def test_build_probe_config_single_leg_and_source_unchanged(tmp_path: Path) -> N
 
     cv.build_probe_config(candidate, out)
 
-    assert candidate.read_bytes() == before, "原候选必须一个字节都不变"
-    assert out.stat().st_mode & 0o777 == 0o600, "临时 probe 配置必须是 0600"
+    assert candidate.read_bytes() == before, "Candidate bytes must remain unchanged"
+    assert out.stat().st_mode & 0o777 == 0o600, "Temporary probe configuration must have mode 0600"
 
     original = yaml.safe_load(candidate.read_text(encoding="utf-8"))
     probe = yaml.safe_load(out.read_text(encoding="utf-8"))
     assert probe["providers"] == original["providers"]
     assert probe["settings"] == original["settings"]
     for name, targets in original["model_aliases"].items():
-        assert probe["model_aliases"][name] == targets, "原始聚合 alias 必须保留"
+        assert probe["model_aliases"][name] == targets, "Original aggregate aliases must remain present"
 
     pairs = {
         ("plan_a", "claude-x"),
@@ -449,7 +449,7 @@ def test_build_probe_config_refuses_source_and_production(tmp_path: Path) -> Non
     assert not (tmp_path / "providers.live.yaml").exists()
 
 
-# --------------------------------------------------------------------------- 全量矩阵
+# --------------------------------------------------------------------------- Full matrix
 
 
 def test_all_plan_cases_cover_every_model_and_both_protocols(tmp_path: Path) -> None:
@@ -458,8 +458,8 @@ def test_all_plan_cases_cover_every_model_and_both_protocols(tmp_path: Path) -> 
     result, state = run_on(candidate, tmp_path, aliases)
 
     assert result["result"] == "PASS"
-    assert len(result["required"]) == 4, "2 个 plan 模型 × (非流式 + SSE)"
-    assert len(result["excluded_by_policy"]) == 2, "payg 模型同样两 case 被政策排除"
+    assert len(result["required"]) == 4, "2 plan models multiplied by (non-streaming, SSE)"
+    assert len(result["excluded_by_policy"]) == 2, "Both cases for the payg model are excluded by policy"
     assert len(result["cases"]) == 6
 
     expected = {
@@ -476,11 +476,11 @@ def test_all_plan_cases_cover_every_model_and_both_protocols(tmp_path: Path) -> 
     assert all(c["visible_text"] == "OK" for c in result["cases"] if c["status"] == "pass")
     assert all(c["terminated"] for c in result["cases"] if c["status"] == "pass")
 
-    # paid 默认绝不调用。
+    # Never call paid legs by default.
     paid_alias = cv.probe_alias("paid_c", "ds-z")
     assert paid_alias not in {req["alias"] for req in state.requests}
 
-    # 只走指定的 POST 协议面；不碰 /v1/models / 健康检查。
+    # Use only the specified POST protocol surfaces, not /v1/models or health checks.
     assert state.requests
     assert {req["method"] for req in state.requests} == {"POST"}
     assert {req["path"] for req in state.requests} == {
@@ -489,9 +489,9 @@ def test_all_plan_cases_cover_every_model_and_both_protocols(tmp_path: Path) -> 
     }
     plan_requests = [req for req in state.requests if req["method"] == "POST"]
     assert len(plan_requests) == 4
-    assert len({req["session"] for req in plan_requests}) == 4, "每个 case 必须 fresh session"
+    assert len({req["session"] for req in plan_requests}) == 4, "Every case requires a fresh session"
 
-    # 落盘 JSON 白名单与候选哈希。
+    # Persisted JSON allowlist and candidate hash.
     output = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
     assert set(output) <= cv.OUTPUT_KEYS
     assert output["candidate_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
@@ -521,7 +521,7 @@ def test_paid_cases_only_run_with_explicit_flag(tmp_path: Path) -> None:
     assert paid_alias in {req["alias"] for req in paid_state.requests}
 
 
-# --------------------------------------------------------------------------- 身份负控
+# --------------------------------------------------------------------------- Identity negative controls
 
 
 def test_aggregate_fallback_identity_is_rejected(tmp_path: Path) -> None:
@@ -549,7 +549,7 @@ def test_aggregate_fallback_identity_is_rejected(tmp_path: Path) -> None:
         for case in result["cases"]
         if case["model"] == "gpt-y" and case["status"] != "excluded_by_policy"
     )
-    # 只允许 POST，未把 GET /v1/models 或健康检查当成功。
+    # Only POST is allowed; GET /v1/models and health checks do not count as success.
     assert all(req["method"] == "POST" for req in state.requests)
 
 
@@ -571,7 +571,7 @@ def test_missing_model_header_is_rejected(tmp_path: Path) -> None:
     assert all(case["error"] == "model_identity_mismatch" for case in bad)
 
 
-# --------------------------------------------------------------------------- SSE 负控
+# --------------------------------------------------------------------------- SSE negative controls
 
 
 def test_truncated_sse_is_not_patched_into_success(tmp_path: Path) -> None:
@@ -595,7 +595,7 @@ def test_truncated_sse_is_not_patched_into_success(tmp_path: Path) -> None:
     assert stream_case["status"] == "fail"
     assert stream_case["terminated"] is False
     assert stream_case["error"] == "sse_not_terminated"
-    # 同一模型的非流式仍应通过，证明失败点确实在「无终止标记」。
+    # The same model must still pass non-streaming, isolating the missing termination marker failure.
     nonstream_case = next(
         case
         for case in result["cases"]
@@ -622,8 +622,8 @@ def test_thinking_only_is_rejected(tmp_path: Path) -> None:
     ]
     assert len(bad) == 4
     assert all(case["error"] == "no_visible_text" for case in bad)
-    # 两种协议的 SSE 都正常终止（message_stop / [DONE] 存在），
-    # 失败原因是只有 thinking、没有可见 text。
+    # Both protocol streams terminate normally with message_stop / [DONE];
+    # failure is due to thinking-only content without visible text.
     stream_cases = [case for case in bad if case["stream"] is True]
     assert len(stream_cases) == 2
     assert all(case["terminated"] is True for case in stream_cases)
@@ -688,9 +688,9 @@ def test_total_deadline_keeps_unrun_cases_as_failures(tmp_path: Path) -> None:
     )
     elapsed = time.monotonic() - started
 
-    assert elapsed < 2.5, "总 deadline 必须真的生效"
+    assert elapsed < 2.5, "Total deadline must actually be enforced"
     assert result["result"] == "FAIL"
-    # 所有用例都必须在输出里，不能静默省略。
+    # Preserve every case in output; never silently omit one.
     assert len(result["cases"]) == 6
     plan_cases = [case for case in result["cases"] if case["status"] != "excluded_by_policy"]
     assert len(plan_cases) == 4
@@ -702,7 +702,7 @@ def test_total_deadline_keeps_unrun_cases_as_failures(tmp_path: Path) -> None:
         assert case["error"] == "deadline_exceeded"
 
 
-# --------------------------------------------------------------------------- 参数与 CLI
+# --------------------------------------------------------------------------- Arguments and CLI
 
 
 def test_base_url_policy_rejects_non_loopback_and_production_ports(tmp_path: Path) -> None:
@@ -758,7 +758,7 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     assert cv.main(["config", "--candidate", str(candidate), "--output", str(probe)]) == 0
     assert probe.is_file()
 
-    # 参数错 = 2。
+    # Usage error = 2.
     assert (
         cv.main(
             [
@@ -824,13 +824,13 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
         )
 
 
-# --------------------------------------------------------------------------- 上游额度耗尽
+# --------------------------------------------------------------------------- Upstream quota exhaustion
 
 def test_upstream_quota_exhaustion_is_degraded_not_hard_fail(tmp_path: Path) -> None:
-    """上游真实额度耗尽（429/503）不能阻塞同版本晋升，但失败读数必须保留。
+    """Real upstream quota exhaustion (429/503) must not block same-version promotion; retain failure readings.
 
-    实测 2026-11-09：Codex/Opus 的订阅额度耗尽，逐腿验收必然 503/429；
-    这类失败与候选代码/协议正确性无关，记为 degraded；其它错误仍须 FAIL。
+    The 2026-11-09 measurement found exhausted Codex/Opus subscriptions returning 503/429 per leg.
+    These failures do not establish candidate code/protocol defects; record degraded, while other errors remain FAIL.
     """
     candidate = make_candidate(tmp_path)
     aliases = probe_aliases(candidate, tmp_path)
@@ -851,7 +851,7 @@ def test_upstream_quota_exhaustion_is_degraded_not_hard_fail(tmp_path: Path) -> 
         if case["provider"] == "plan_a"
     }
     assert set(statuses.values()) == {"degraded"}
-    # 失败读数保留：error 仍是上游状态码，不被改写成 ok。
+    # Preserve failures: error retains its upstream status code and must not become ok.
     assert {case["error"] for case in data["cases"] if case["provider"] == "plan_a"} == {"http_503"}
 
 
@@ -861,7 +861,7 @@ def test_non_quota_failure_is_still_hard_fail(tmp_path: Path) -> None:
     alias = cv.probe_alias("plan_a", "claude-x")
     out = tmp_path / "hard.json"
     with fake_gateway(aliases, mode_by_alias={alias: "status_500"}) as (_state, base):
-        # 500 不在 DEGRADABLE_ERRORS（只豁免 429/502/503）：仍必须 FAIL。
+        # HTTP 500 is not DEGRADABLE_ERRORS (only 429/502/503 qualify) and must remain FAIL.
         assert cv.main([
             "run", "--candidate", str(candidate), "--base-url", base,
             "--output", str(out),

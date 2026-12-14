@@ -1,4 +1,4 @@
-"""真实 Router/SQLite 的免费候选与付费安全网组合；不请求任何上游。"""
+"""Real Router/SQLite free-candidate and paid-safety-net combination, without upstream requests."""
 from dataclasses import replace
 
 import pytest
@@ -30,7 +30,7 @@ def test_unusable_free_candidate_cannot_unlock_paid_during_plan_shed(tmp_path, f
         assert breaker.transiently_open(plan.id, now)
         with pytest.raises(NoProviderAvailable):
             router.select(req(caps=frozenset({"vision"})), now=now)
-        # 临时削峰结束后仍恢复原 Plan，不以修复为由长期封禁或改变正常顺序。
+        # Recover original plan after transient shedding; do not introduce lasting bans or reorder normal candidates.
         assert router.select(req(caps=frozenset({"vision"})), now=now + 1.5).provider.id == plan.id
     finally:
         ledger.close()

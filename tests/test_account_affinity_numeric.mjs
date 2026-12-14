@@ -27,7 +27,7 @@ function withAffinity(run) {
 const strategy = { isAccountUsable: () => true };
 for (const source of ['limits', 'quota']) {
     for (const value of [NaN, Infinity, -Infinity]) {
-        test(`${source} ${value} 不能压过真实健康读数`, () => {
+        test(`${source} ${value} must not outrank actual healthy readings`, () => {
             withAffinity(affinity => {
                 const accounts = [account('bad', source, value), account('healthy', source, 0.25)];
                 let fallbacks = 0;
@@ -40,7 +40,7 @@ for (const source of ['limits', 'quota']) {
                 assert.equal(fallbacks, 0);
             });
         });
-        test(`${source} 只有 ${value} 与缺失读数时保留未知回退`, () => {
+        test(`${source} with only ${value} and missing readings retains unknown fallback`, () => {
             withAffinity(affinity => {
                 const accounts = [account('bad', source, value), { email: 'unknown' }];
                 let fallbacks = 0;
@@ -56,10 +56,10 @@ for (const source of ['limits', 'quota']) {
         });
     }
     for (const value of [0, 0.5, 1]) {
-        test(`${source} 有限读数 ${value} 保留原选择口径`, () => {
+        test(`${source} finite reading ${value} preserves existing selection semantics`, () => {
             withAffinity(affinity => {
                 const accounts = [account('known', source, value), { email: 'unknown' }];
-                const choose = () => assert.fail('存在真实读数时不应走未知回退');
+                const choose = () => assert.fail('Actual readings must not use unknown fallback');
                 const result = affinity.select('new', accounts, 'm', strategy, choose);
                 assert.equal(result.account.email, 'known');
             });

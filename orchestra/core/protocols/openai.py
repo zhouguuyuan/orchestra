@@ -1,7 +1,7 @@
-"""OpenAI Chat Completions codec。
+"""OpenAI Chat Completions codec.
 
-线上形状：`messages` 数组 + `tools`，流式是一串 `chat.completion.chunk`，
-最后一帧 `data: [DONE]`。本模块只做 IR 与这种形状之间的纯转换。
+Wire shape: `messages` array plus `tools`; streaming emits a sequence of `chat.completion.chunk`,
+with a final frame `data: [DONE]`. This module performs pure conversion between IR and that wire shape.
 """
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from ..ir import Collector, Event, Message, Part, Request, Result, Tool, Usage, 
 from .base import IR_TO_OPENAI_FINISH, Codec, sse_done, sse_frame, stop_to_ir
 
 
-# ---------------------------------------------------------------- 读取工具
+# ---------------------------------------------------------------- Reading helpers
 
 
 def _split_data_uri(url: str) -> tuple[str, str] | None:
-    """`data:image/png;base64,AAAA` → ("image/png", "AAAA")；不是就返回 None。"""
+    """`data:image/png;base64,AAAA` → ("image/png", "AAAA"); otherwise return None."""
     if not url.startswith("data:"):
         return None
     head, _, data = url.partition(",")
@@ -28,7 +28,7 @@ def _split_data_uri(url: str) -> tuple[str, str] | None:
 
 
 def _image_part(url: str) -> Part:
-    """图片 URL → IR 图片块；data URI 拆成 media_type + base64。"""
+    """Image URL to IR image block; split data URIs into media_type and base64."""
     split = _split_data_uri(url)
     if split is not None:
         return Part("image", media_type=split[0], data=split[1])
@@ -36,7 +36,7 @@ def _image_part(url: str) -> Part:
 
 
 def _read_content(content: Any) -> list[Part]:
-    """OpenAI 的 `content`（字符串或部件数组）→ IR 部件列表。"""
+    """OpenAI’s `content`, a string or part array, to IR parts."""
     if content is None:
         return []
     if isinstance(content, str):
@@ -55,12 +55,12 @@ def _read_content(content: Any) -> list[Part]:
             url = image.get("url") if isinstance(image, dict) else image
             if url:
                 parts.append(_image_part(url))
-        # 其余部件（input_audio / file …）IR 暂不表达，跳过
+        # Skip input_audio / file and other parts not currently represented in IR.
     return parts
 
 
 def _read_tool_message(msg: dict) -> list[Part]:
-    """tool 消息 → 一个 tool_result 块；content 里的图片另存为 image 块。"""
+    """tool message to one tool_result block; retain content images as separate image blocks."""
     call_id = msg.get("tool_call_id") or ""
     content = msg.get("content")
     texts: list[str] = []
@@ -85,7 +85,7 @@ def _read_stop(value: Any) -> list[str]:
 
 
 def _read_tool_choice(value: Any) -> dict:
-    """OpenAI 的 tool_choice → IR 语义（auto / none / required / {"name": x}）。"""
+    """OpenAI tool_choice to IR semantics: auto / none / required / {"name": x}."""
     if isinstance(value, str):
         return {"type": value} if value in ("auto", "none", "required") else {}
     if isinstance(value, dict):
@@ -96,7 +96,7 @@ def _read_tool_choice(value: Any) -> dict:
     return {}
 
 
-# ---------------------------------------------------------------- 渲染工具
+# ---------------------------------------------------------------- Rendering helpers
 
 
 def _render_image_url(part: Part) -> str:
@@ -108,7 +108,7 @@ def _render_image_url(part: Part) -> str:
 
 
 def _render_content(parts: list[Part]) -> Any:
-    """IR 部件 → OpenAI content。纯文本压成字符串，有图片才用部件数组。"""
+    """IR parts to OpenAI content. Collapse text-only content to a string; use arrays when images are present."""
     if all(p.kind == "text" for p in parts):
         return "".join(p.text for p in parts)
     rendered: list[dict] = []
@@ -123,14 +123,14 @@ def _render_content(parts: list[Part]) -> Any:
 
 
 def _render_args(part: Part) -> str:
-    """工具参数必须还原成 JSON 字符串；解析失败时无法还原，给空串。"""
+    """Restore tool arguments as a JSON string; return an empty string when parsing prevents restoration."""
     if part.args is None:
         return ""
     return json.dumps(part.args, ensure_ascii=False)
 
 
 def _usage_payload(usage: Usage) -> dict:
-    # IR 的 input 不含缓存读/写；OpenAI 的 prompt_tokens 含整个输入 ⇒ 加回两者。
+    # IR input excludes cache reads/writes; OpenAI prompt_tokens includes total input, so add both back.
     prompt = usage.input + usage.cache_read + usage.cache_write
     return {
         "prompt_tokens": prompt,
@@ -146,7 +146,7 @@ def _usage_payload(usage: Usage) -> dict:
 class OpenAICodec(Codec):
     protocol = "openai"
 
-    # ------------------------------------------------------------ 入站
+    # ------------------------------------------------------------ Inbound
 
     def read(self, body: dict) -> Request:
         req = Request(raw=body)
@@ -159,11 +159,11 @@ class OpenAICodec(Codec):
                     if p.kind == "text"
                 )
                 if not seen_turn:
-                    # 只有开头的 system/developer 属于「系统提示」
+                    # Only leading system/developer messages belong to the top-level system prompt.
                     req.system.extend(_read_content(msg.get("content")))
                 elif text:
-                    # 会话中间的系统指令不能提升到顶部（会丢掉「就近约束」的语义）；
-                    # 与 magpie 一样折成一条 system-reminder 的 user 消息。
+                    # Never promote midconversation system instructions, which would lose their local scope;
+                    # fold them into a system-reminder user message, as magpie does.
                     req.messages.append(
                         Message("user", [Part(
                             "text",
@@ -209,7 +209,7 @@ class OpenAICodec(Codec):
             )
 
         req.tool_choice = _read_tool_choice(body.get("tool_choice"))
-        # 新客户端用 max_completion_tokens，老客户端用 max_tokens
+        # New clients use max_completion_tokens; older clients use max_tokens.
         max_tokens = body.get("max_completion_tokens")
         if max_tokens is None:
             max_tokens = body.get("max_tokens")
@@ -228,8 +228,8 @@ class OpenAICodec(Codec):
 
         if req.system:
             role = self._system_role(req.raw)
-            # Chat 兼容端（DeepSeek 等）只保证接受字符串型 system content；
-            # 多段 system 直接无分隔拼接，避免上游 400（原文不改变）。
+            # Chat-compatible services such as DeepSeek only guarantee string-valued system content.
+            # Concatenate system fragments without separators to avoid 400 while preserving original text.
             messages.append(
                 {"role": role, "content": "".join(p.text for p in req.system if p.kind == "text")}
             )
@@ -240,8 +240,8 @@ class OpenAICodec(Codec):
             elif msg.role == "tool" or any(
                 p.kind == "tool_result" for p in msg.parts
             ):
-                # Anthropic 把 tool_result 放在 **user** 消息里；判据必须是
-                # 「这条消息里有没有 tool_result」，不能只看 role。
+                # Anthropic places tool_result in user messages. Detect whether the message contains tool_result,
+                # not merely its role.
                 messages.extend(self._build_tool(msg))
             else:
                 messages.append({"role": msg.role, "content": _render_content(msg.parts)})
@@ -266,7 +266,7 @@ class OpenAICodec(Codec):
             body["tool_choice"] = choice
 
         if req.max_tokens is not None:
-            # 入站用了新字段就沿用新字段，避免客户端/上游口径漂移
+            # Retain the incoming field spelling to prevent client/upstream semantic drift.
             key = (
                 "max_completion_tokens"
                 if "max_completion_tokens" in (req.raw or {})
@@ -286,7 +286,7 @@ class OpenAICodec(Codec):
 
     @staticmethod
     def _system_role(raw: dict) -> str:
-        """入站用 developer 就沿用 developer，默认 system。"""
+        """Retain developer when supplied inbound; otherwise default to system."""
         for msg in (raw or {}).get("messages") or []:
             role = msg.get("role")
             if role == "developer":
@@ -310,12 +310,12 @@ class OpenAICodec(Codec):
         out: dict = {"role": "assistant", "content": text if text else (None if calls else "")}
         if calls:
             out["tool_calls"] = calls
-        # thinking 不是 Chat 的请求字段：跨协议时直接丢弃
+        # thinking is not a Chat request field; omit it across protocols.
         return out
 
     @staticmethod
     def _build_tool(msg: Message) -> list[dict]:
-        """每个 tool_result 单独一条 tool 消息；同一轮的文本/图片后置一条 user 消息。"""
+        """One tool message per tool_result; place same-turn text/images in a subsequent user message."""
         out: list[dict] = []
         extras: list[Part] = []
         for part in msg.parts:
@@ -323,8 +323,8 @@ class OpenAICodec(Codec):
                 out.append(
                     {"role": "tool", "tool_call_id": part.call_id, "content": part.text}
                 )
-                # Anthropic 允许 tool_result 带图片；Chat 的 tool 消息只能放文本
-                # ⇒ 图片挪到后面一条 user 消息，并用一句说明保持绑定关系。
+                # Anthropic tool_result permits images, but Chat tool messages accept text only.
+                # Move images to a subsequent user message with a note retaining their association.
                 if part.media_type or part.url or part.data:
                     extras.append(
                         Part(
@@ -343,10 +343,10 @@ class OpenAICodec(Codec):
             elif part.kind in ("image", "text"):
                 extras.append(part)
         if not out:
-            # 没有 tool_result 却有文本：当成普通 user 消息，别丢内容
+            # Text without tool_result is an ordinary user message; retain its content.
             return [{"role": "user", "content": _render_content(extras)}]
         if extras:
-            # tool 角色放不了图片/同轮文本，只能后置一条 user 消息
+            # tool cannot carry images/same-turn text; append a user message instead.
             out.append({"role": "user", "content": _render_content(extras)})
         return out
 
@@ -361,17 +361,17 @@ class OpenAICodec(Codec):
             return typ
         return None
 
-    # ------------------------------------------------------------ 出站
+    # ------------------------------------------------------------ Outbound
 
     def read_response(self, payload: dict) -> Result:
         collector = Collector()
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-            raise ValueError("OpenAI 回复缺少非空 choices 列表")
+            raise ValueError("OpenAI response requires a nonempty choices list")
         choice = choices[0]
         message = choice.get("message")
         if not isinstance(message, dict):
-            raise ValueError("OpenAI 回复缺少 message 对象")
+            raise ValueError("OpenAI response requires a message object")
 
         collector.add(
             Event("start", id=payload.get("id") or "", model=payload.get("model") or "")
@@ -397,11 +397,11 @@ class OpenAICodec(Codec):
 
     @staticmethod
     def _read_usage(usage: dict) -> Usage | None:
-        """OpenAI 的 prompt_tokens **包含** cached_tokens，IR 的 input 不包含。
+        """OpenAI prompt_tokens includes cached_tokens; IR input excludes them.
 
-        ⛔ 不减这一下就是双重记账：缓存读的 token 会按全价再算一次，翻译腿的
-        账比同协议腿贵一倍（实测口径见 providers/openai_compat.parse_usage，
-        原生直通路径早就减掉了；两条路径必须同口径）。
+        Subtract cached input to avoid double charging at full price, which makes translated usage
+        appear twice as expensive as same-protocol usage. See providers/openai_compat.parse_usage;
+        the native passthrough path already subtracts it, and both paths must agree.
         """
         if not isinstance(usage, dict):
             return None
@@ -430,8 +430,8 @@ class OpenAICodec(Codec):
         except (json.JSONDecodeError, ValueError):
             return []
         if not isinstance(payload, dict):
-            # `data: []` / 数字：合法 JSON 但不是 chunk。放过它，别让一条怪帧
-            # 把整条流打断（AttributeError 会穿出翻译器）。
+            # `data: []` / numbers: valid JSON but not a chunk. Ignore anomalous frames rather than
+            # terminating the entire stream with AttributeError escaping the translator.
             return []
 
         if payload.get("error"):
@@ -461,8 +461,8 @@ class OpenAICodec(Codec):
             for call in delta.get("tool_calls") or []:
                 fn = call.get("function") or {}
                 name = fn.get("name") or ""
-                # index 是并行调用的唯一身份：首片带 id/name，后续片只有 arguments。
-                # ⛔ 不带 index 会把两个调用的参数串到同一个块上。
+                # index uniquely identifies parallel calls: the first fragment has id/name, later fragments only arguments.
+                # Without index, arguments from separate calls would merge into one block.
                 raw_index = call.get("index")
                 idx = raw_index if isinstance(raw_index, int) else -1
                 if call.get("id") or name:
@@ -514,22 +514,22 @@ class OpenAICodec(Codec):
         }
 
     def render_stream(self, events: Iterable[Event], model: str) -> Iterator[bytes]:
-        # 有状态渲染器的薄包装：引擎实时推时用 OpenAIStreamRenderer
+        # Thin stateful-renderer wrapper; realtime engine forwarding uses OpenAIStreamRenderer.
         renderer = OpenAIStreamRenderer(model)
         for ev in events:
             yield from renderer.feed(ev)
         yield from renderer.finish()
 
     def stream_renderer(self, model: str) -> "OpenAIStreamRenderer":
-        """引擎实时翻译用：一条事件进、一批帧出。"""
+        """For realtime engine translation: one event in, a batch of frames out."""
         return OpenAIStreamRenderer(model)
 
 
 class OpenAIStreamRenderer:
-    """逐事件渲染 Chat Completions SSE。
+    """Render Chat Completions SSE one event at a time.
 
-    事件来一条推一条，不在内存里攒整段流：`feed` 返回"现在就能发"的帧，
-    `finish` 补上 usage 帧与 `[DONE]`。帧顺序与 `render_stream` 完全一致。
+    Emit frames as events arrive rather than buffering the complete stream: `feed` returns ready-to-send frames;
+    `finish` adds the usage frame and `[DONE]`. Frame order matches `render_stream` .
     """
 
     def __init__(self, model: str) -> None:
@@ -542,7 +542,7 @@ class OpenAIStreamRenderer:
         self._tool_index = -1
         self._closed = False
 
-    # ---------------------------------------------------------------- 帧构造
+    # ---------------------------------------------------------------- Frame construction
 
     def _chunk(self, delta: dict, finish: str | None = None) -> bytes:
         return sse_frame(
@@ -562,10 +562,10 @@ class OpenAIStreamRenderer:
         return [self._chunk({"role": "assistant", "content": ""})]
 
     def _merge_usage(self, value: Usage | None) -> None:
-        """流式里 usage 会分段到达（start 给输入、最后给全部）：逐字段取 max。
+        """Usage arrives in stages, input at start and totals at end; merge each field with max.
 
-        Anthropic 上游的 message_start 带输入侧读数；不合并它，OpenAI 客户端
-        看到的 prompt/cache 会恒为 0。
+        Anthropic message_start carries input readings; omitting them would leave OpenAI client
+        prompt/cache readings permanently at zero.
         """
         if value is None:
             return
@@ -575,7 +575,7 @@ class OpenAIStreamRenderer:
 
         merge_max(self._usage, value)
 
-    # ---------------------------------------------------------------- 推事件
+    # ---------------------------------------------------------------- Event handling
 
     def feed(self, ev: Event) -> list[bytes]:
         if self._closed:
@@ -631,7 +631,7 @@ class OpenAIStreamRenderer:
         elif ev.kind == "usage":
             self._merge_usage(ev.usage)
         elif ev.kind == "error":
-            # 错误帧之后直接收尾，避免再给客户端一个"正常结束"的假象
+            # Close after an error frame; never give clients the false impression of"normal completion".
             out.append(
                 sse_frame(
                     {
@@ -645,11 +645,11 @@ class OpenAIStreamRenderer:
             )
             out.append(sse_done())
             self._closed = True
-        # thinking_start / signature / alive 没有 Chat 对应的帧
+        # thinking_start / signature / alive have no Chat frame equivalent.
         return out
 
     def finish(self) -> list[bytes]:
-        """补齐 finish 帧、usage 帧和 `[DONE]`；重复调用返回空。"""
+        """Append finish and usage frames plus `[DONE]`; repeated calls return an empty list."""
         if self._closed:
             return []
         self._closed = True

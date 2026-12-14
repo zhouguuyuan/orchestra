@@ -1,22 +1,22 @@
-"""LLM Gateway 实时看板页面生成器。
+"""Live LLM Gateway dashboard page generator.
 
-提供 Antigravity / Proxy / Claude 风格的前端仪表盘：
-- 实时配额与余量柱状图 (Quota & Headroom Gauges)
-- AgentOS 2.0 统一执行目标目录与优先级队列（成员、顺序和四属性由运行中配置数据驱动渲染）
-- 活跃会话粘滞保护监控 (Session Affinity & Prefix Cache Protection)
-- Gemini 削峰等待与熔断器健康状态 (Capacity Shedding & Circuit Breakers)
-- 静态 HTML/CSS/JS，无外部页面资源；运行状态由管理接口提供
+Provides a dashboard with Antigravity / Proxy / Claude-inspired presentation:
+- Live quota and headroom gauges.
+- AgentOS 2.0 unified execution catalog and priority queues, rendered from runtime members, order, and four attributes.
+- Active-session affinity and prefix-cache protection.
+- Gemini capacity-shedding waits and circuit-breaker health.
+- Static HTML/CSS/JS without external page assets; management APIs supply runtime state.
 """
 from __future__ import annotations
 
 
 def get_dashboard_html() -> str:
     return """<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LLM Gateway Dashboard · 模型配额与调度中枢</title>
+  <title>LLM Gateway Dashboard · Quota and routing</title>
   <style>
     :root {
       --bg: #0b0f19;
@@ -289,201 +289,201 @@ def get_dashboard_html() -> str:
         <div class="logo-badge">⚡</div>
         <div>
           <h1>LLM Gateway Dashboard</h1>
-          <p>Super 主会话 · 统一 Sub 执行目标（HTTP 投影 / 原生任务）</p>
+          <p>Super main sessions · Unified Sub execution targets (HTTP projections / native tasks)</p>
         </div>
       </div>
       <div class="header-actions">
-        <a class="btn" href="/channels">渠道与认证</a>
+        <a class="btn" href="/channels">Channels and authentication</a>
         <div class="status-pill" id="sys-status">
           <span class="status-dot"></span>
-          <span id="sys-status-text">检查网关中...</span>
+          <span id="sys-status-text">Checking gateway...</span>
         </div>
         <button class="btn btn-primary" onclick="refreshQuotas()">
-          <span>🔄 刷新官方额度</span>
+          <span>Refresh official quota</span>
         </button>
       </div>
     </header>
 
-    <!-- HTTP 活动不代表 SeatMux 的原生任务。 -->
+    <!-- HTTP activity does not represent SeatMux native tasks. -->
     <details class="card" style="margin-bottom: 28px;">
-      <summary style="cursor: pointer;">HTTP 兼容通道活动（不含 SeatMux 原生任务）</summary>
+      <summary style="cursor: pointer;">HTTP-compatible channel activity (excluding SeatMux native tasks)</summary>
       <div class="card-header">
         <div class="card-title">
-          <span>⚡ 正在使用的模型</span>
+          <span>Models currently in use</span>
         </div>
       </div>
-      <div id="current-models" style="overflow-wrap: anywhere;">正在读取运行状态…</div>
+      <div id="current-models" style="overflow-wrap: anywhere;">Reading runtime state...</div>
       <div style="margin-top: 20px;">
         <div class="card-header" style="margin-bottom: 12px; padding: 0;">
           <div class="card-title" style="font-size: 14px;">
-            <span>最近成功调用（非运行中）</span>
+            <span>Recent successful calls (not currently running)</span>
           </div>
         </div>
-        <div id="recent-models" style="overflow-wrap: anywhere;">正在读取运行状态…</div>
+        <div id="recent-models" style="overflow-wrap: anywhere;">Reading runtime state...</div>
       </div>
     </details>
 
-    <!-- 生效配置和原生任务通道分开呈现。 -->
+    <!-- Show active configuration separately from native task channels. -->
     <div class="section-title">
-      <span>📐 Super / Sub 实际执行通道</span>
+      <span>Actual Super / Sub execution channels</span>
     </div>
-    <p class="provider-note">先从统一 execution_targets 选择目标，再按目标的 agent / gateway / model / account 选择策略执行；HTTP alias 只是其中 HTTP 目标的能力投影，不代表另一套 Sub 池。</p>
+    <p class="provider-note">Choose a unified execution_targets entry, then execute according to its agent / gateway / model / account selection policy. HTTP aliases project only its HTTP targets; they are not a separate Sub pool.</p>
     <div class="grid-3">
-      <!-- Superior Tier Card：成员与顺序由 /admin/model-config 的 running 配置渲染 -->
+      <!-- Superior tier card: members and order come from /admin/model-config running configuration. -->
       <div class="card">
         <div class="card-header">
           <div class="card-title">
-            <span>🛡️ Super 主会话 · agentos-superior</span>
+            <span>Super main sessions · agentos-superior</span>
           </div>
           <span class="tier-badge tier-superior">Superior Tier</span>
         </div>
         <div class="tier-box">
           <div class="tier-header">
-            <span>运行中的 HTTP 模型池</span>
-            <span style="color: var(--text-muted); font-size: 12px;">主会话负责集成，也可编码、调试与测试</span>
+            <span>Running HTTP model pool</span>
+            <span style="color: var(--text-muted); font-size: 12px;">The main session owns integration and can also code, debug, and test</span>
           </div>
           <div id="top-pool-superior" data-model-pool-card="agentos-superior">
-            <div class="model-role">正在加载…</div>
+            <div class="model-role">Loading...</div>
           </div>
           <div id="top-pool-note-superior" class="model-role" style="margin-top: 8px;"></div>
         </div>
         <div class="principles-tag-bar">
-          <div class="p-tag"><span>配置来源：进程运行配置，不是候选</span></div>
-          <div class="p-tag"><span>角色是偏好，不是额外工具权限</span></div>
+          <div class="p-tag"><span>Source: the process's running configuration, not the candidate</span></div>
+          <div class="p-tag"><span>Roles express preferences, not extra tool permissions</span></div>
         </div>
       </div>
 
       <div class="card" id="http-sub-compat">
         <div class="card-header">
-          <div class="card-title"><span>⚡ Sub · 统一执行池</span></div>
+          <div class="card-title"><span>Sub · Unified execution pool</span></div>
           <span class="tier-badge tier-subordinate">Unified Targets</span>
         </div>
         <div class="tier-box">
-          <div class="tier-header"><span>agentos-subordinate</span><span>按 canonical 顺序选路</span></div>
-          <p class="model-role">每个目标明确记录 agent、gateway、model、account；WK / CPA / SeatMux 归属只取服务端 gateway，不由前端猜测。</p>
+          <div class="tier-header"><span>agentos-subordinate</span><span>Route in canonical order</span></div>
+          <p class="model-role">Each target explicitly records agent, gateway, model, and account; WK / CPA / SeatMux ownership comes only from the server gateway, never a browser-side guess.</p>
           <div id="top-pool-subordinate" data-model-pool-card="agentos-subordinate">
-            <div class="model-role">正在加载…</div>
+            <div class="model-role">Loading...</div>
           </div>
           <div id="top-pool-note-subordinate" class="model-role" style="margin-top: 8px;"></div>
         </div>
-        <div class="principles-tag-bar"><div class="p-tag"><span>HTTP 派生 projection 只读，不是第二编辑池</span></div></div>
+        <div class="principles-tag-bar"><div class="p-tag"><span>The derived HTTP projection is read-only, not a second editable pool</span></div></div>
       </div>
     </div>
 
-    <div class="section-title"><span>Sub 运行详情 · 外部原生任务只读状态与证据</span></div>
+    <div class="section-title"><span>Sub runtime details · Read-only external native task status and evidence</span></div>
     <div class="grid-3">
-      <div class="card"><div class="card-title">外部原生任务入口状态</div>
-        <div id="external-sub-status" class="model-role" style="white-space: pre-line; overflow-wrap: anywhere; margin-top: 12px;">Hydrogen 外部 Sub：正在读取配置…</div>
+      <div class="card"><div class="card-title">External native task entry-point status</div>
+        <div id="external-sub-status" class="model-role" style="white-space: pre-line; overflow-wrap: anywhere; margin-top: 12px;">Hydrogen external Sub: reading configuration...</div>
       </div>
-      <div class="card"><div class="card-title">外部原生任务账号状态</div>
-        <div id="external-sub-accounts" class="model-role" style="white-space: pre-line; overflow-wrap: anywhere; margin-top: 12px;">正在读取 SeatMux 账号…</div>
+      <div class="card"><div class="card-title">External native task account status</div>
+        <div id="external-sub-accounts" class="model-role" style="white-space: pre-line; overflow-wrap: anywhere; margin-top: 12px;">Reading SeatMux accounts...</div>
       </div>
-      <div class="card"><div class="card-title">外部原生任务官方额度快照</div>
-        <div id="external-sub-quota" class="model-role" style="white-space: pre-line; margin-top: 12px;">正在读取快照…</div>
+      <div class="card"><div class="card-title">External native task official quota snapshot</div>
+        <div id="external-sub-quota" class="model-role" style="white-space: pre-line; margin-top: 12px;">Reading snapshot...</div>
       </div>
-      <div class="card"><div class="card-title">外部原生任务近期记录（非当前活动）</div>
-        <div id="external-sub-runs" class="model-role" style="white-space: pre-line; overflow-wrap: anywhere; margin-top: 12px;">正在读取任务记录…</div>
+      <div class="card"><div class="card-title">Recent external native task records (not current activity)</div>
+        <div id="external-sub-runs" class="model-role" style="white-space: pre-line; overflow-wrap: anywhere; margin-top: 12px;">Reading task records...</div>
       </div>
     </div>
 
-    <!-- 以下额度只属于 HTTP provider，不代表 SeatMux 的原生任务。 -->
+    <!-- Quota below belongs to HTTP providers only, not SeatMux native tasks. -->
     <div class="section-title">
-      <span>📊 HTTP 兼容通道额度 (Quota & Headroom)</span>
+      <span>HTTP-compatible channel quota and headroom</span>
     </div>
     <div class="grid-3" id="quota-cards">
-      <div class="card"><p style="color: var(--text-muted);">正在加载实时额度数据...</p></div>
+      <div class="card"><p style="color: var(--text-muted);">Loading live quota data...</p></div>
     </div>
 
     <!-- Section 2a: Model Account Pools -->
     <div class="section-title">
-      <span>👥 模型内多账户调度池 (Account Pools)</span>
+      <span>Multi-account model pools</span>
     </div>
     <div id="account-pools" class="provider-controls" style="margin-bottom: 28px;">
-      <p style="color: var(--text-muted); font-size: 13px;">正在加载账户池数据...</p>
+      <p style="color: var(--text-muted); font-size: 13px;">Loading account pool data...</p>
     </div>
 
     <!-- Section 2b: Provider Enable / Disable -->
     <div class="section-title">
-      <span>🛑 渠道启用 / 停用（勾选停用）</span>
+      <span>Enable / disable channels (check to disable)</span>
     </div>
     <div class="card" style="margin-bottom: 28px;">
       <p class="provider-note">
-        勾选某个渠道的「停用」即停用该渠道；取消勾选即恢复启用。停用后不再接新请求；已开始的请求会自然完成，
-        不会中断进程。<strong>只有你点击勾选框时才会保存</strong>，页面加载与自动刷新都不会改变后端状态；状态由网关后端持久化。
+        Checking a channel's Disable box stops it from accepting new requests; unchecking enables it. Requests already started finish naturally,
+        without terminating the process. <strong>Only clicking a checkbox saves a change.</strong> Page loads and automatic refreshes never change backend state; the gateway persists it.
       </p>
       <div id="provider-controls" class="provider-controls">
-        <p style="color: var(--text-muted); font-size: 13px;">正在加载渠道状态...</p>
+        <p style="color: var(--text-muted); font-size: 13px;">Loading channel status...</p>
       </div>
     </div>
 
     <!-- Section 2c: Manual Model Management (candidate config only) -->
     <div class="section-title">
-      <span>🧩 模型手动增删（只写 staging 候选）</span>
+      <span>Add / remove models (staging candidate only)</span>
     </div>
     <div class="card" style="margin-bottom: 28px;">
       <p class="provider-note">
-        这里增删的是 <code>providers.candidate.yaml</code> 候选配置，
-        <strong>不会热生效</strong>：运行中的网关继续使用启动时加载的配置。候选必须经
-        <code>orchestra publish</code> 校验、备份并重启本实例 发布后才会改变承重。
-        模型按 provider 管理；新建 alias 是客户端的明确入口，<strong>不会</strong>自动加入
-        Superior / Subordinate 池。
+        Edits here change the <code>providers.candidate.yaml</code> candidate,
+        <strong>not the live configuration</strong>. The running gateway retains its startup configuration. The candidate takes effect only after
+        <code>orchestra publish</code> validates it, backs it up, and restarts this instance.
+        Models belong to providers. New aliases are explicit client entry points and <strong>are not</strong> automatically added to
+        the Superior / Subordinate pools.
       </p>
-      <div id="model-config-status" class="provider-note" style="margin-bottom: 10px;">正在加载候选模型配置...</div>
+      <div id="model-config-status" class="provider-note" style="margin-bottom: 10px;">Loading candidate model configuration...</div>
       <form id="model-add-form" class="model-form" autocomplete="off">
         <label class="model-field">provider
-          <select id="model-provider" aria-label="选择 provider"></select>
+          <select id="model-provider" aria-label="Select provider"></select>
         </label>
-        <label class="model-field">模型名
-          <input id="model-name" type="text" maxlength="256" placeholder="例如 deepseek-flash" aria-label="模型名">
+        <label class="model-field">Model name
+          <input id="model-name" type="text" maxlength="256" placeholder="For example, deepseek-flash" aria-label="Model name">
         </label>
-        <label class="model-field">客户端 alias
-          <input id="model-alias" type="text" maxlength="128" placeholder="例如 smart" aria-label="客户端 alias">
+        <label class="model-field">Client alias
+          <input id="model-alias" type="text" maxlength="128" placeholder="For example, smart" aria-label="Client alias">
         </label>
-        <button class="btn btn-primary" id="model-add-btn" type="submit">添加到候选</button>
+        <button class="btn btn-primary" id="model-add-btn" type="submit">Add to candidate</button>
       </form>
       <div id="model-candidate-list" class="provider-controls">
-        <p style="color: var(--text-muted); font-size: 13px;">正在加载候选模型...</p>
+        <p style="color: var(--text-muted); font-size: 13px;">Loading candidate models...</p>
       </div>
     </div>
 
     <!-- Section 2d: Ordered Super/Sub role pools (candidate config only) -->
     <div class="section-title">
-      <span>🎛️ Super / Sub 模型池（有序成员，只写 staging 候选）</span>
+      <span>Super / Sub model pools (ordered members, staging candidate only)</span>
     </div>
     <div class="card" style="margin-bottom: 28px;">
       <p class="provider-note">
-        这里编辑 <code>agentos-superior</code>（Super）与 <code>agentos-subordinate</code>（统一 Sub 执行目标）。有 canonical 目标时，HTTP 兼容模型只是后端派生 projection，不会成为第二个 Sub 池。
-        保存只写 <code>providers.candidate.yaml</code>，<strong>不会热生效</strong>，需经
-        <code>orchestra publish</code> 校验、备份并重启本实例 发布后生效。
-        顺序对<strong>新会话</strong>选路生效；健康且已绑定的会话保持粘滞，不会因为改顺序被立刻迁移。
-        套餐（Plan）优先于付费（PAYG）；排序<strong>不会</strong>绕过额度、熔断、费用保护，
-        把 PAYG 移到顶部也不会越权付费。每次操作提交完整有序序列与当前 revision（CAS）。
+        Edit <code>agentos-superior</code> (Super) and <code>agentos-subordinate</code> (unified Sub execution targets). With canonical targets, HTTP-compatible models are derived backend projections, not a second Sub pool.
+        Saving writes only <code>providers.candidate.yaml</code>; <strong>it does not apply live</strong>. Use
+        <code>orchestra publish</code> to validate, back up, and restart this instance before it takes effect.
+        Order affects <strong>new sessions</strong>. Healthy bound sessions retain affinity rather than migrating immediately after reordering.
+        Plans take precedence over paid PAYG. Ordering <strong>never</strong> bypasses quota, circuit breakers, or spending safeguards;
+        moving PAYG to the top does not authorize spending. Each action submits the complete ordered sequence and current revision (CAS).
       </p>
-      <div id="model-pool-status" class="provider-note" style="margin-bottom: 10px;">正在加载候选模型池...</div>
+      <div id="model-pool-status" class="provider-note" style="margin-bottom: 10px;">Loading candidate model pools...</div>
       <div id="model-pool-list" class="provider-controls">
-        <p style="color: var(--text-muted); font-size: 13px;">正在加载候选模型池...</p>
+        <p style="color: var(--text-muted); font-size: 13px;">Loading candidate model pools...</p>
       </div>
     </div>
 
     <!-- Section 3: Sessions and Affinity -->
     <div class="section-title">
-      <span>🔗 活跃会话粘滞看板 (Session Stickiness & Cache Affinity)</span>
+      <span>Active-session stickiness and cache affinity</span>
     </div>
     <div class="card" style="margin-bottom: 28px;">
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>会话 ID</th>
-              <th>绑定渠道</th>
-              <th>绑定模型</th>
-              <th>缓存域 (Cache Domain)</th>
-              <th>创建时长</th>
-              <th>状态</th>
+              <th>Session ID</th>
+              <th>Bound channel</th>
+              <th>Bound model</th>
+              <th>Cache domain</th>
+              <th>Age</th>
+              <th>Status</th>
             </tr>
           </thead>
           <tbody id="session-table-body">
-            <tr><td colspan="6" style="text-align: center; color: var(--text-muted);">暂无活跃会话</td></tr>
+            <tr><td colspan="6" style="text-align: center; color: var(--text-muted);">No active sessions</td></tr>
           </tbody>
         </table>
       </div>
@@ -491,30 +491,30 @@ def get_dashboard_html() -> str:
 
     <!-- Section 4: Circuit Breakers & System Stats -->
     <div class="section-title">
-      <span>🛡️ 渠道熔断器健康矩阵 (Circuit Breakers)</span>
+      <span>Channel circuit-breaker health</span>
     </div>
     <div class="card">
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>渠道名称</th>
-              <th>熔断状态</th>
-              <th>连续错误</th>
-              <th>探测计数</th>
-              <th>冷却剩余</th>
-              <th>健康评价</th>
+              <th>Channel name</th>
+              <th>Breaker state</th>
+              <th>Consecutive errors</th>
+              <th>Probe count</th>
+              <th>Cooldown remaining</th>
+              <th>Health</th>
             </tr>
           </thead>
           <tbody id="breaker-table-body">
-            <tr><td colspan="6" style="text-align: center; color: var(--text-muted);">正在加载熔断数据...</td></tr>
+            <tr><td colspan="6" style="text-align: center; color: var(--text-muted);">Loading circuit-breaker data...</td></tr>
           </tbody>
         </table>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast">官方额度刷新成功</div>
+  <div id="toast" class="toast">Official quota refreshed</div>
 
   <script>
     function showToast(msg, isError) {
@@ -538,8 +538,8 @@ def get_dashboard_html() -> str:
         .replace(/'/g, '&#39;');
     }
 
-    // 注意：这里列的是 GET /admin/providers 返回的真实 provider id，
-    // 不是额度卡片上的 quota_key，也不能拿它去推断共享进程。
+    // Note: this lists the real provider ids returned by GET /admin/providers,
+    // not the quota_key of a quota card, and must not be used to infer shared processes.
     const providerConfirmed = new Map();
     const providerPending = new Map();
     let providerWriteEpoch = 0;
@@ -563,14 +563,14 @@ def get_dashboard_html() -> str:
       if (!box) return;
       const ids = Array.from(providerConfirmed.keys()).sort();
       if (ids.length === 0) {
-        box.innerHTML = '<p style="color: var(--text-muted); font-size: 13px;">暂无渠道状态（等待 /admin/providers 返回）</p>';
+        box.innerHTML = '<p style="color: var(--text-muted); font-size: 13px;">No channel state yet (waiting for /admin/providers)</p>';
         return;
       }
       let html = '';
       for (const id of ids) {
         const provider = providerConfirmed.get(id);
         const pending = providerPending.get(id);
-        // pending 时用用户刚选中的值，轮询不得覆盖
+        // While pending, use the value the user just selected; polling must not overwrite it
         const disabled = pending ? pending.disabled : provider.disabled;
         const modelsText = provider.models.length ? provider.models.join(', ') : '-';
         html += `
@@ -579,10 +579,10 @@ def get_dashboard_html() -> str:
               <div class="provider-id">${escapeHtml(id)}</div>
               <div class="provider-meta">adapter: ${escapeHtml(provider.adapter || '-')} · models: ${escapeHtml(modelsText)}</div>
             </div>
-            <span class="provider-state ${disabled ? 'is-off' : 'is-on'}">${disabled ? '已停用' : '已启用'}</span>
+            <span class="provider-state ${disabled ? 'is-off' : 'is-on'}">${disabled ? 'Disabled' : 'Enabled'}</span>
             <label class="provider-toggle">
-              <input type="checkbox" data-provider-id="${escapeHtml(id)}" ${disabled ? 'checked' : ''} ${pending ? 'disabled' : ''} aria-label="${escapeHtml(id)} 停用">
-              <span>停用</span>
+              <input type="checkbox" data-provider-id="${escapeHtml(id)}" ${disabled ? 'checked' : ''} ${pending ? 'disabled' : ''} aria-label="${escapeHtml(id)} disable">
+              <span>Disable</span>
             </label>
           </div>
         `;
@@ -597,7 +597,7 @@ def get_dashboard_html() -> str:
         const provider = normalizeProvider(raw);
         if (!provider) continue;
         seen.add(provider.id);
-        if (providerPending.has(provider.id)) continue; // 保存中：保留用户选择，不让轮询覆盖
+        if (providerPending.has(provider.id)) continue; // Saving: keep the user's choice, do not let polling overwrite it
         providerConfirmed.set(provider.id, provider);
       }
       for (const id of Array.from(providerConfirmed.keys())) {
@@ -610,7 +610,7 @@ def get_dashboard_html() -> str:
       if (!checkbox || typeof checkbox.getAttribute !== 'function') return;
       const id = checkbox.getAttribute('data-provider-id');
       if (!id || providerPending.has(id)) {
-        renderProviderControls(); // 保存中重复点击：恢复禁用态
+        renderProviderControls(); // Repeated click while saving: restore the disabled state
         return;
       }
       const previous = providerConfirmed.get(id);
@@ -625,7 +625,7 @@ def get_dashboard_html() -> str:
       }
       providerPending.set(id, { disabled: desiredDisabled });
       providerWriteEpoch += 1;
-      renderProviderControls(); // 保存中禁用该 checkbox
+      renderProviderControls(); // Disable this checkbox while saving
       try {
         const res = await fetch('/admin/providers/' + encodeURIComponent(id), {
           method: 'PUT',
@@ -634,17 +634,17 @@ def get_dashboard_html() -> str:
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const saved = normalizeProvider(await res.json());
-        if (!saved || saved.id !== id) throw new Error('响应格式错误');
+        if (!saved || saved.id !== id) throw new Error('Malformed response');
         providerPending.delete(id);
-        providerWriteEpoch += 1; // 作废保存期间起飞的旧读，避免旧状态回灌
-        providerConfirmed.set(id, saved); // 以后端持久化后的真实状态为准
+        providerWriteEpoch += 1; // Invalidate stale reads started during the save so old state is not written back
+        providerConfirmed.set(id, saved); // The state persisted by the backend is authoritative
         renderProviderControls();
-        showToast(saved.id + (saved.disabled ? ' 已停用' : ' 已恢复启用'));
+        showToast(saved.id + (saved.disabled ? ' disabled' : ' re-enabled'));
       } catch (err) {
         providerPending.delete(id);
-        providerWriteEpoch += 1; // 失败也作废旧读；回滚以 confirmed 为准
-        renderProviderControls(); // confirmed 未动 = 回滚到上一次已确认状态
-        showToast(id + ' 保存失败，已回滚到上一次确认状态: ' + (err && err.message ? err.message : err), true);
+        providerWriteEpoch += 1; // Invalidate stale reads on failure too; rollback follows confirmed
+        renderProviderControls(); // confirmed unchanged = roll back to the last confirmed state
+        showToast(id + ' save failed, rolled back to the last confirmed state: ' + (err && err.message ? err.message : err), true);
       }
     }
 
@@ -657,10 +657,10 @@ def get_dashboard_html() -> str:
       });
     }
 
-    // ── 候选模型手动增删 ─────────────────────────────────────────────
-    // 只读 GET /admin/model-config；写只发 POST/DELETE 到同一路径。
-    // 保存成功 ≠ 生效：页面明确显示「候选已保存，运行中未变」，
-    // 发布仍由 orchestra publish 校验、备份并重启本实例 完成。
+    // ── Manual candidate model add / remove ──────────────────────────
+    // Read only via GET /admin/model-config; writes only send POST/DELETE to the same path.
+    // Saved != effective: the page explicitly shows "Candidate saved, running config unchanged";
+    // publishing is still done by orchestra publish, which validates, backs up and restarts this instance.
     const modelConfigState = {
       revision: '',
       running: null,
@@ -783,9 +783,9 @@ def get_dashboard_html() -> str:
       return refs;
     }
 
-    // ── 顶部池卡片：按运行中真实配置数据驱动渲染 ────────────────────
-    // 数据源固定为 /admin/model-config 的 running（进程启动时真实生效的配置）；
-    // 候选只在「候选与运行中不一致」提示里出现，绝不用候选成员冒充运行中。
+    // ── Top pool cards: rendered from the real running configuration ──
+    // The data source is fixed to the running section of /admin/model-config (the config actually in effect since process start);
+    // the candidate only appears in the "candidate differs from running" notice and never stands in for running members.
     const TOP_MODEL_POOLS = [
       { name: 'agentos-superior', membersId: 'top-pool-superior', noteId: 'top-pool-note-superior' },
       { name: 'agentos-subordinate', membersId: 'top-pool-subordinate', noteId: 'top-pool-note-subordinate' },
@@ -845,7 +845,7 @@ def get_dashboard_html() -> str:
           && row.changed && typeof row.changed === 'object' && !Array.isArray(row.changed))
         : [];
       const targetText = targetChanges.map(row => {
-        const fields = Object.keys(row.changed).join(', ') || '属性';
+        const fields = Object.keys(row.changed).join(', ') || 'attributes';
         return row.id + ' [' + fields + ']';
       });
       const poolChanges = Array.isArray(diff.model_pools)
@@ -854,16 +854,16 @@ def get_dashboard_html() -> str:
             || (Array.isArray(row.removed) && row.removed.length)))
         : [];
       const parts = [];
-      if (targetText.length) parts.push('execution_targets：' + targetText.join('、'));
+      if (targetText.length) parts.push('execution_targets: ' + targetText.join(', '));
       if (poolChanges.length) {
         const row = poolChanges[0];
         const actions = [];
         if (row.reordered) actions.push('reordered');
         if (Array.isArray(row.added) && row.added.length) actions.push('added');
         if (Array.isArray(row.removed) && row.removed.length) actions.push('removed');
-        parts.push('model_pools.' + poolName + '：' + actions.join('/'));
+        parts.push('model_pools.' + poolName + ': ' + actions.join('/'));
       }
-      return parts.join('；');
+      return parts.join('; ');
     }
 
     function modelPoolsDiffer(left, right, canonical = false) {
@@ -878,20 +878,20 @@ def get_dashboard_html() -> str:
     }
 
     function executionTargetAccountText(target) {
-      if (!target || target.missing) return '选择策略未知（服务端目标详情缺失；实际账号：任务结果未知）';
-      const ref = target.account.ref === null ? '未知' : target.account.ref;
-      return target.account.mode + ' / ' + ref + '（实际选中账号：任务结果未知）';
+      if (!target || target.missing) return 'Selection policy unknown (server-side target details missing; actual account: task result unknown)';
+      const ref = target.account.ref === null ? 'unknown' : target.account.ref;
+      return target.account.mode + ' / ' + ref + ' (actual selected account: task result unknown)';
     }
 
     function executionTargetHtml(target) {
       if (target.missing) {
-        return '<div class="model-role" style="color: var(--red);">目标 '
-          + escapeHtml(target.id) + '：服务端未返回完整 execution_target 详情。</div>';
+        return '<div class="model-role" style="color: var(--red);">Target '
+          + escapeHtml(target.id) + ': the server did not return the full execution_target details.</div>';
       }
       return '<div class="model-name">' + escapeHtml(target.agent) + ' / '
         + escapeHtml(target.gateway) + ' / ' + escapeHtml(target.model) + '</div>'
-        + '<div class="model-role">account 选择策略：' + escapeHtml(executionTargetAccountText(target))
-        + ' · id：' + escapeHtml(target.id) + '</div>';
+        + '<div class="model-role">account selection policy: ' + escapeHtml(executionTargetAccountText(target))
+        + ' · id: ' + escapeHtml(target.id) + '</div>';
     }
 
     function renderTopModelPools() {
@@ -908,28 +908,28 @@ def get_dashboard_html() -> str:
         if (!running) {
           membersHtml = modelConfigState.loaded
             ? '<div class="model-role" style="color: var(--yellow);">'
-              + '运行中模型配置缺失或尚未加载，暂无法展示真实池成员（不会用候选数据代替）。</div>'
-            : '<div class="model-role">正在加载…</div>';
+              + 'The running model configuration is missing or not loaded yet, so real pool members cannot be shown (candidate data is not substituted).</div>'
+            : '<div class="model-role">Loading…</div>';
         } else if (runningPool === null) {
           membersHtml = '<div class="model-role" style="color: var(--red);">'
-            + '运行中配置缺少该模型池，无法展示成员（不会用候选数据代替）。</div>';
+            + 'The running configuration lacks this model pool, so members cannot be shown (candidate data is not substituted).</div>';
         } else if (!runningPool.length) {
-          membersHtml = '<div class="model-role" style="color: var(--red);">运行中该模型池为空。</div>';
+          membersHtml = '<div class="model-role" style="color: var(--red);">This running model pool is empty.</div>';
         } else {
           membersHtml = runningPool.map((target, index) => {
             const medal = TOP_MODEL_MEDALS[index] || '🏅';
             const rowClass = index === 0 ? 'model-row primary' : 'model-row secondary';
             const roleText = index === 0
-              ? '运行中第 1 优先级 · 主打'
-              : '运行中第 ' + (index + 1) + ' 优先级 · 接替';
+              ? 'Running priority 1 · primary'
+              : 'Running priority ' + (index + 1) + ' · fallback';
             const badge = index === 0
-              ? '<span class="status-pill" style="padding: 2px 8px; font-size: 11px;">主打</span>'
-              : '<span style="font-size: 11px; color: var(--yellow); font-weight: 600;">接替</span>';
+              ? '<span class="status-pill" style="padding: 2px 8px; font-size: 11px;">Primary</span>'
+              : '<span style="font-size: 11px; color: var(--yellow); font-weight: 600;">Fallback</span>';
             const memberTitle = canonical
               ? `${medal} ${index + 1}. agent ${escapeHtml(target.agent)} · gateway ${escapeHtml(target.gateway)} · model ${escapeHtml(target.model)}`
               : `${medal} ${index + 1}. ${escapeHtml(target.provider)} / ${escapeHtml(target.model)}`;
             const memberDetail = canonical
-              ? `<div class="model-role">account 选择策略：${escapeHtml(executionTargetAccountText(target))} · id ${escapeHtml(target.id)} · ${escapeHtml(roleText)}</div>`
+              ? `<div class="model-role">account selection policy: ${escapeHtml(executionTargetAccountText(target))} · id ${escapeHtml(target.id)} · ${escapeHtml(roleText)}</div>`
               : `<div class="model-role">${escapeHtml(roleText)}</div>`;
             return `
               <div class="${rowClass}" data-top-pool-member="${escapeHtml(pool.name)}"
@@ -955,19 +955,19 @@ def get_dashboard_html() -> str:
             const targetAttrsChanged = canonical && canonicalTargetAttributesChanged(runningPool, candidatePool);
             const diffSummary = canonical ? canonicalDiffSummary(pool.name, runningPool, candidatePool) : '';
             noteText = diffSummary
-              ? '候选 diff：' + diffSummary + '；发布后生效；上方展示的是运行中成员。'
+              ? 'Candidate diff: ' + diffSummary + '; takes effect after publish; the members shown above are the running ones.'
               : targetAttrsChanged
-                ? '候选 execution_targets 的 agent / gateway / model / account 选择策略发生变化，发布后生效；上方展示的是运行中成员。'
-                : '候选与运行中不一致，发布后生效；上方展示的是运行中成员。（成员或顺序不同）';
+                ? 'The candidate execution_targets agent / gateway / model / account selection policy changed and takes effect after publish; the members shown above are the running ones.'
+                : 'The candidate differs from running and takes effect after publish; the members shown above are the running ones. (members or order differ)';
             noteColor = 'var(--yellow)';
           } else {
-            noteText = '候选与运行中一致。';
+            noteText = 'The candidate matches running.';
           }
         } else if (running && runningPool && runningPool.length && modelConfigState.candidateError) {
-          noteText = '候选不可用，无法对比运行中与候选。';
+          noteText = 'The candidate is unavailable, so running and candidate cannot be compared.';
           noteColor = 'var(--yellow)';
         } else if (running && runningPool && runningPool.length) {
-          noteText = '候选尚未加载，暂无法对比。';
+          noteText = 'The candidate is not loaded yet, so it cannot be compared.';
         }
         noteBox.innerText = noteText;
         noteBox.style.color = noteColor;
@@ -988,16 +988,16 @@ def get_dashboard_html() -> str:
         if (modelConfigState.candidateError) {
           text = '⚠️ ' + modelConfigState.candidateError;
         } else if (!candidate) {
-          text = '正在加载候选模型配置...';
+          text = 'Loading candidate model configuration...';
         } else if (modelConfigState.diff && modelConfigState.diff.changed) {
-          text = '候选与运行中不同：候选不会热生效，需经 orchestra publish 校验、备份并重启本实例 发布后才会改变承重。';
+          text = 'The candidate differs from running: it does not hot-apply and only changes the live configuration after orchestra publish validates it, backs it up and restarts this instance.';
         } else {
-          text = '候选与运行中一致（当前没有待发布的差异）。';
+          text = 'The candidate matches running (no pending differences).';
         }
         if (candidate && modelConfigState.initializedFromLive) {
-          text += ' 候选文件尚不存在：首次保存会从当前运行配置初始化（只读基线），生产配置不会被修改。';
+          text += ' The candidate file does not exist yet: the first save initializes it from the current running configuration (read-only baseline); the production configuration is not modified.';
         }
-        if (pending) text = '正在保存候选... ' + text;
+        if (pending) text = 'Saving candidate... ' + text;
         statusBox.innerText = text;
         statusBox.style.color = modelConfigState.candidateError ? 'var(--red)' : 'var(--text-muted)';
       }
@@ -1029,20 +1029,20 @@ def get_dashboard_html() -> str:
               <button type="button" class="btn" data-model-delete="1"
                 data-model-provider="${escapeHtml(provider.id)}"
                 data-model-name="${escapeHtml(model)}"
-                ${pending ? 'disabled' : ''}>删除 ${escapeHtml(model)}</button>
+                ${pending ? 'disabled' : ''}>Delete ${escapeHtml(model)}</button>
             `).join('');
             html += `
               <div class="provider-row">
                 <div class="provider-main">
                   <div class="provider-id">${escapeHtml(provider.id)}</div>
-                  <div class="provider-meta">候选模型：${modelsText}</div>
-                  <div class="provider-meta">alias 引用：${refsText}</div>
+                  <div class="provider-meta">Candidate models: ${modelsText}</div>
+                  <div class="provider-meta">alias references: ${refsText}</div>
                 </div>
                 <div class="model-delete-list">${buttons}</div>
               </div>
             `;
           }
-          listBox.innerHTML = html || '<p style="color: var(--text-muted); font-size: 13px;">候选配置里还没有 provider。</p>';
+          listBox.innerHTML = html || '<p style="color: var(--text-muted); font-size: 13px;">The candidate configuration has no providers yet.</p>';
         }
       }
 
@@ -1073,7 +1073,7 @@ def get_dashboard_html() -> str:
         const res = await fetch('/admin/model-config');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        // 请求飞行期间有保存，或已有更新的轮询 ⇒ 丢弃这份可能过期的读
+        // A save happened during the request, or a newer poll exists => discard this possibly stale read
         if (epochAtStart !== modelWriteEpoch || seqAtStart !== modelLoadSeq) return;
         if (data && typeof data.candidate_error === 'string' && data.candidate_error) {
           modelConfigState.candidateError = data.candidate_error;
@@ -1087,13 +1087,13 @@ def get_dashboard_html() -> str:
           return;
         }
         const normalized = normalizeModelConfig(data);
-        if (!normalized) throw new Error('响应格式错误');
+        if (!normalized) throw new Error('Malformed response');
         applyModelConfig(normalized);
       } catch (err) {
-        console.error('模型候选加载失败', err);
-        modelConfigState.loaded = true; // 请求已结束：running 缺失是确凿状态，而非仍在加载
+        console.error('Failed to load candidate models', err);
+        modelConfigState.loaded = true; // Request finished: a missing running section is a confirmed state, not still loading
         if (!modelConfigState.candidate) {
-          modelConfigState.candidateError = '模型候选加载失败：' + (err && err.message ? err.message : err);
+          modelConfigState.candidateError = 'Failed to load candidate models: ' + (err && err.message ? err.message : err);
           renderModelConfig();
         }
       }
@@ -1102,7 +1102,7 @@ def get_dashboard_html() -> str:
     async function modelConfigWrite(method, payload, successMessage, path) {
       const requestPath = path || '/admin/model-config';
       modelConfigState.pending = true;
-      modelWriteEpoch += 1; // 作废保存期间起飞的旧读
+      modelWriteEpoch += 1; // Invalidate stale reads started during the save
       renderModelConfig();
       try {
         const res = await fetch(requestPath, {
@@ -1116,7 +1116,7 @@ def get_dashboard_html() -> str:
           modelConfigState.pending = false;
           modelWriteEpoch += 1;
           renderModelConfig();
-          showToast('候选已被其他修改（revision 冲突），正在刷新，请重试', true);
+          showToast('The candidate was modified elsewhere (revision conflict); refreshing, please retry', true);
           await loadModelConfig();
           return false;
         }
@@ -1125,20 +1125,20 @@ def get_dashboard_html() -> str:
           modelConfigState.pending = false;
           modelWriteEpoch += 1;
           renderModelConfig();
-          showToast('保存失败：' + detail, true);
+          showToast('Save failed: ' + detail, true);
           return false;
         }
         const normalized = normalizeModelConfig(data);
         if (!normalized) {
-          // 2xx 但形状不对 ⇒ 不能假成功；保持上一份已确认的候选状态。
+          // 2xx but wrong shape => do not fake success; keep the last confirmed candidate state.
           modelConfigState.pending = false;
           modelWriteEpoch += 1;
           renderModelConfig();
-          showToast('保存响应格式错误，候选状态未确认，请刷新后核对', true);
+          showToast('Malformed save response; candidate state unconfirmed, refresh and verify', true);
           return false;
         }
         modelConfigState.pending = false;
-        modelWriteEpoch += 1; // 作废保存期间起飞的旧读
+        modelWriteEpoch += 1; // Invalidate stale reads started during the save
         applyModelConfig(normalized);
         if (requestPath === '/admin/model-config') {
           const nameInput = document.getElementById('model-name');
@@ -1150,7 +1150,7 @@ def get_dashboard_html() -> str:
         modelConfigState.pending = false;
         modelWriteEpoch += 1;
         renderModelConfig();
-        showToast('保存失败：' + (err && err.message ? err.message : err), true);
+        showToast('Save failed: ' + (err && err.message ? err.message : err), true);
         return false;
       }
     }
@@ -1158,7 +1158,7 @@ def get_dashboard_html() -> str:
     async function submitModelAdd(event) {
       if (event && typeof event.preventDefault === 'function') event.preventDefault();
       if (modelConfigState.pending) {
-        showToast('保存中，请稍候', true);
+        showToast('Saving, please wait', true);
         return;
       }
       const providerInput = document.getElementById('model-provider');
@@ -1168,17 +1168,17 @@ def get_dashboard_html() -> str:
       const model = modelInput ? String(modelInput.value || '').trim() : '';
       const alias = aliasInput ? String(aliasInput.value || '').trim() : '';
       if (!provider || !model || !alias) {
-        showToast('请填写 provider、模型名与客户端 alias', true);
+        showToast('Fill in provider, model name and client alias', true);
         return;
       }
       if (!modelConfigState.candidate || !modelConfigState.revision) {
-        showToast('候选尚未加载，无法保存', true);
+        showToast('Candidate not loaded yet, cannot save', true);
         return;
       }
       await modelConfigWrite(
         'POST',
         { provider, model, alias, revision: modelConfigState.revision },
-        '候选已保存，运行中未变',
+        'Candidate saved, running config unchanged',
       );
     }
 
@@ -1189,11 +1189,11 @@ def get_dashboard_html() -> str:
         : null;
       if (!button) return;
       if (modelConfigState.pending) {
-        showToast('保存中，请稍候', true);
+        showToast('Saving, please wait', true);
         return;
       }
       if (!modelConfigState.candidate || !modelConfigState.revision) {
-        showToast('候选尚未加载，无法删除', true);
+        showToast('Candidate not loaded yet, cannot delete', true);
         return;
       }
       const provider = button.getAttribute('data-model-provider') || '';
@@ -1202,7 +1202,7 @@ def get_dashboard_html() -> str:
       await modelConfigWrite(
         'DELETE',
         { provider, model, revision: modelConfigState.revision },
-        '已从候选删除 ' + provider + '/' + model + '，运行中未变',
+        'Deleted from candidate ' + provider + '/' + model + ', running config unchanged',
       );
     }
 
@@ -1211,20 +1211,20 @@ def get_dashboard_html() -> str:
     const modelListBox = document.getElementById('model-candidate-list');
     if (modelListBox) modelListBox.addEventListener('click', handleModelListClick);
 
-    // ── Super / Sub 角色池：有序成员的增删与排序 ─────────────────────
-    // 每次操作都把**完整有序序列** + 当前 revision PUT 到固定路径；
-    // 成功只用服务端返回的确认态更新，失败不改本地状态。删除/排序只改
-    // alias 成员，不调用 DELETE /admin/model-config（那会删全局模型）。
+    // ── Super / Sub role pools: add, remove and reorder ordered members ──
+    // Every operation PUTs the **complete ordered sequence** + the current revision to a fixed path;
+    // success updates only from the confirmed state returned by the server, failure leaves local state untouched. Delete/reorder only change
+    // alias members and never call DELETE /admin/model-config (that would delete the global model).
     const MODEL_POOLS = [
       {
         name: 'agentos-superior',
-        label: 'Super（agentos-superior）',
-        description: '架构设计、顶层规划、冲突裁决与高风险安全审验。',
+        label: 'Super (agentos-superior)',
+        description: 'Architecture design, top-level planning, conflict arbitration and high-risk security review.',
       },
       {
         name: 'agentos-subordinate',
-        label: 'Sub（agentos-subordinate）',
-        description: '单点实现、重构、单测与自治自愈循环。',
+        label: 'Sub (agentos-subordinate)',
+        description: 'Single-point implementation, refactoring, unit tests and autonomous self-healing loops.',
       },
     ];
     const modelPoolAddSelection = new Map();
@@ -1295,11 +1295,11 @@ def get_dashboard_html() -> str:
         if (modelConfigState.candidateError) {
           text = '⚠️ ' + modelConfigState.candidateError;
         } else if (!candidate) {
-          text = '正在加载候选模型池...';
+          text = 'Loading candidate model pools...';
         } else {
-          text = '顺序只对新会话选路生效；健康已绑定会话保持粘滞；套餐优先于付费，排序不绕过额度、熔断与费用保护。';
+          text = 'Order applies only to routing of new sessions; healthy bound sessions stay sticky; plan takes priority over pay-as-you-go, and ordering does not bypass quota, circuit breaker or cost protection.';
         }
-        if (pending) text = '正在保存候选... ' + text;
+        if (pending) text = 'Saving candidate... ' + text;
         statusBox.innerText = text;
         statusBox.style.color = modelConfigState.candidateError ? 'var(--red)' : 'var(--text-muted)';
       }
@@ -1333,12 +1333,12 @@ def get_dashboard_html() -> str:
         if (targets === null) {
           html += `
               <div class="provider-meta" style="color:var(--red); margin-top:8px;">
-                候选配置中缺少该模型池；接口不会自动新建池。请先通过上方模型新增表单登记 alias 并发布候选。
+                The candidate configuration lacks this model pool; the API does not create pools automatically. Register the alias via the model form above and publish the candidate first.
               </div>`;
         } else if (!targets.length) {
           html += `
               <div class="provider-meta" style="color:var(--red); margin-top:8px;">
-                池为空；接口要求至少保留一个成员。
+                The pool is empty; the API requires at least one member to remain.
               </div>`;
         } else {
           targets.forEach((target, index) => {
@@ -1350,7 +1350,7 @@ def get_dashboard_html() -> str:
               ? `${index + 1}. ${escapeHtml(target.id)}`
               : `${index + 1}. ${escapeHtml(target.provider)} / ${escapeHtml(target.model)}`;
             const memberMeta = canonical
-              ? `<div class="provider-meta">agent ${escapeHtml(target.agent || '未知')} · gateway ${escapeHtml(target.gateway || '未知')} · model ${escapeHtml(target.model || '未知')} · account 选择策略 ${escapeHtml(executionTargetAccountText(target))}</div>`
+              ? `<div class="provider-meta">agent ${escapeHtml(target.agent || 'unknown')} · gateway ${escapeHtml(target.gateway || 'unknown')} · model ${escapeHtml(target.model || 'unknown')} · account selection policy ${escapeHtml(executionTargetAccountText(target))}</div>`
               : '';
             html += `
               <div class="provider-row" data-pool-member="${escapeHtml(pool.name)}" data-pool-index="${index}">
@@ -1361,32 +1361,32 @@ def get_dashboard_html() -> str:
                 <div class="model-delete-list">
                   <button type="button" class="btn" data-pool-action="top"
                     data-pool-name="${escapeHtml(pool.name)}" data-pool-index="${index}"
-                    ${buttonDisabled(first)}>置顶</button>
+                    ${buttonDisabled(first)}>Move to top</button>
                   <button type="button" class="btn" data-pool-action="up"
                     data-pool-name="${escapeHtml(pool.name)}" data-pool-index="${index}"
-                    ${buttonDisabled(first)}>上移</button>
+                    ${buttonDisabled(first)}>Move up</button>
                   <button type="button" class="btn" data-pool-action="down"
                     data-pool-name="${escapeHtml(pool.name)}" data-pool-index="${index}"
-                    ${buttonDisabled(last)}>下移</button>
+                    ${buttonDisabled(last)}>Move down</button>
                   <button type="button" class="btn" data-pool-action="bottom"
                     data-pool-name="${escapeHtml(pool.name)}" data-pool-index="${index}"
-                    ${buttonDisabled(last)}>置底</button>
+                    ${buttonDisabled(last)}>Move to bottom</button>
                   <button type="button" class="btn" data-pool-action="remove"
                     data-pool-name="${escapeHtml(pool.name)}" data-pool-index="${index}"
-                    ${buttonDisabled(only)}>移除</button>
+                    ${buttonDisabled(only)}>Remove</button>
                 </div>
               </div>`;
           });
         }
         html += `
             <div class="model-form" style="margin-top:10px;">
-              <label class="model-field">添加到 ${escapeHtml(pool.label)}
+              <label class="model-field">Add to ${escapeHtml(pool.label)}
                 <select data-pool-add-select="${escapeHtml(pool.name)}" ${disabled ? 'disabled' : ''}>
-                  <option value="">${canonical ? '选择统一执行目标' : '选择候选已有模型'}</option>${canonical ? canonicalOptions : options}
+                  <option value="">${canonical ? 'Select a unified execution target' : 'Select an existing candidate model'}</option>${canonical ? canonicalOptions : options}
                 </select>
               </label>
               <button type="button" class="btn btn-primary" data-pool-add="${escapeHtml(pool.name)}"
-                ${disabled || targets === null ? 'disabled' : ''}>添加到池尾</button>
+                ${disabled || targets === null ? 'disabled' : ''}>Add to end of pool</button>
             </div>
           </div>`;
       }
@@ -1395,29 +1395,29 @@ def get_dashboard_html() -> str:
 
     async function submitModelPoolWrite(poolName, targets) {
       if (modelConfigState.pending) {
-        showToast('保存中，请稍候', true);
+        showToast('Saving, please wait', true);
         return false;
       }
       if (!modelConfigState.candidate || !modelConfigState.revision) {
-        showToast('候选尚未加载，无法保存模型池', true);
+        showToast('Candidate not loaded yet, cannot save model pool', true);
         return false;
       }
       return modelConfigWrite(
         'PUT',
         { pool: poolName, targets, revision: modelConfigState.revision },
-        '候选已保存，运行中未变，验收发布后生效',
+        'Candidate saved, running config unchanged, takes effect after acceptance and publish',
         '/admin/model-config/pools',
       );
     }
 
     async function applyModelPoolAction(poolName, action, index) {
       if (modelConfigState.pending) {
-        showToast('保存中，请稍候', true);
+        showToast('Saving, please wait', true);
         return;
       }
       const targets = modelPoolTargets(poolName);
       if (!targets) {
-        showToast('候选尚未加载或缺少该模型池，无法保存', true);
+        showToast('Candidate not loaded or lacks this model pool, cannot save', true);
         return;
       }
       if (!Number.isInteger(index) || index < 0 || index >= targets.length) return;
@@ -1427,7 +1427,7 @@ def get_dashboard_html() -> str:
         : targets.map(target => ({ provider: target.provider, model: target.model }));
       if (action === 'remove') {
         if (next.length <= 1) {
-          showToast('模型池至少保留一个成员', true);
+          showToast('A model pool must keep at least one member', true);
           return;
         }
         next.splice(index, 1);
@@ -1453,12 +1453,12 @@ def get_dashboard_html() -> str:
 
     async function submitModelPoolAdd(poolName) {
       if (modelConfigState.pending) {
-        showToast('保存中，请稍候', true);
+        showToast('Saving, please wait', true);
         return;
       }
       const targets = modelPoolTargets(poolName);
       if (!targets) {
-        showToast('候选尚未加载或缺少该模型池，无法保存', true);
+        showToast('Candidate not loaded or lacks this model pool, cannot save', true);
         return;
       }
       const canonical = modelPoolIsCanonical(poolName);
@@ -1467,13 +1467,13 @@ def get_dashboard_html() -> str:
         ? (rawSelection.startsWith('target:') ? { id: rawSelection.slice(7) } : null)
         : parseModelPoolOptionValue(rawSelection);
       if (!chosen) {
-        showToast(canonical ? '请选择统一执行目标' : '请选择候选里已有的 provider/model', true);
+        showToast(canonical ? 'Select a unified execution target' : 'Select an existing provider/model from the candidate', true);
         return;
       }
       if (canonical
         ? targets.some(target => target.id === chosen.id)
         : targets.some(target => target.provider === chosen.provider && target.model === chosen.model)) {
-        showToast('该成员已在模型池中', true);
+        showToast('This member is already in the model pool', true);
         return;
       }
       const next = canonical
@@ -1536,31 +1536,31 @@ def get_dashboard_html() -> str:
           ? data.refresh
           : null;
         if (!refreshMap) {
-          throw new Error('响应格式错误');
+          throw new Error('Malformed response');
         }
         const entries = Object.entries(refreshMap);
         const failed = entries.filter(([, status]) => !isRefreshEntryOk(status));
         if (failed.length > 0 && failed.length < entries.length) {
           const preview = failed.slice(0, 2).map(([k, v]) => `${k}: ${v}`).join('; ');
-          showToast(`官方额度部分刷新失败 (${failed.length}/${entries.length}): ${preview}`, true);
+          showToast(`Official quota partially failed to refresh (${failed.length}/${entries.length}): ${preview}`, true);
         } else if (failed.length > 0) {
           const preview = failed.slice(0, 2).map(([k, v]) => `${k}: ${v}`).join('; ');
-          showToast(`官方额度刷新失败: ${preview}`, true);
+          showToast(`Official quota refresh failed: ${preview}`, true);
         } else {
-          showToast('官方额度刷新成功');
+          showToast('Official quota refreshed');
         }
         await loadAllData();
       } catch (e) {
         const msg = e && e.message ? e.message : String(e);
-        showToast('刷新失败: ' + msg, true);
+        showToast('Refresh failed: ' + msg, true);
       }
     }
 
     function formatTime(seconds) {
       if (seconds === null || seconds === undefined || typeof seconds !== 'number' || !Number.isFinite(seconds)) {
-        return '未知';
+        return 'unknown';
       }
-      if (seconds <= 0) return '已重置';
+      if (seconds <= 0) return 'reset';
       const h = Math.floor(seconds / 3600);
       const m = Math.floor((seconds % 3600) / 60);
       const s = Math.floor(seconds % 60);
@@ -1601,19 +1601,19 @@ def get_dashboard_html() -> str:
       return windows.map(w => {
         const winName = escapeHtml((w && w.window) || '-');
         const sourceText = escapeHtml((w && w.source) || 'unknown');
-        const staleTag = w && w.stale ? ' · 已过期' : '';
+        const staleTag = w && w.stale ? ' · stale' : '';
         const remFrac = windowRemainingFraction(w);
         let usageText;
         if (remFrac === null) {
-          usageText = '读数未知';
+          usageText = 'reading unknown';
         } else if (typeof w.official_percent === 'number' && Number.isFinite(w.official_percent)) {
-          usageText = `已用 ${w.official_percent}% · 余 ${Math.round(remFrac * 100)}%`;
+          usageText = `used ${w.official_percent}% · ${Math.round(remFrac * 100)}% left`;
         } else if (typeof w.limit === 'number' && Number.isFinite(w.limit) && w.limit > 0 && typeof w.used === 'number') {
-          usageText = `已用 ${formatQuotaNum(w.used)}/${formatQuotaNum(w.limit)} · 余 ${Math.round(remFrac * 100)}%`;
+          usageText = `used ${formatQuotaNum(w.used)}/${formatQuotaNum(w.limit)} · ${Math.round(remFrac * 100)}% left`;
         } else {
-          usageText = `余 ${Math.round(remFrac * 100)}%`;
+          usageText = `${Math.round(remFrac * 100)}% left`;
         }
-        const resetText = '重置 ' + formatTime(w ? w.reset_in_s : null);
+        const resetText = 'resets in ' + formatTime(w ? w.reset_in_s : null);
         return `
           <div class="quota-win-row">
             <span>${winName}: ${usageText}</span>
@@ -1627,7 +1627,7 @@ def get_dashboard_html() -> str:
       if (!quotaCards) return;
       const entries = providers && typeof providers === 'object' ? Object.entries(providers) : [];
       if (entries.length === 0) {
-        quotaCards.innerHTML = '<div class="card">暂无渠道信息</div>';
+        quotaCards.innerHTML = '<div class="card">No channel information</div>';
         return;
       }
       let qHtml = '';
@@ -1641,48 +1641,48 @@ def get_dashboard_html() -> str:
 
         let barWidth = 0;
         let fillClass = 'fill-unknown';
-        let headroomLabel = '未知';
-        let statusSummary = '未知';
-        let resetSummary = '未知';
+        let headroomLabel = 'unknown';
+        let statusSummary = 'unknown';
+        let resetSummary = 'unknown';
 
         if (unmetered) {
-          headroomLabel = '未知（未计量）';
-          statusSummary = billing === 'PAYG' ? '按量计费 (PAYG) · 无额度窗' : '未计量（无额度窗）';
+          headroomLabel = 'unknown (not metered)';
+          statusSummary = billing === 'PAYG' ? 'Pay-as-you-go (PAYG) · no quota window' : 'Not metered (no quota window)';
           resetSummary = '-';
         } else if (validFracs.length < windows.length) {
-          // 一窗有余量不能证明整体有余量；逐窗详情仍保留已有读数。
+          // One window with headroom does not prove overall headroom; per-window details keep the existing readings.
           const partiallyKnown = validFracs.length > 0;
-          headroomLabel = partiallyKnown ? '未知（部分窗口无读数）'
-            : anyStale ? '未知（已过期）' : '未知（无有效读数）';
-          statusSummary = partiallyKnown ? '部分窗口读数未知' : '读数未知';
-          if (anyStale) statusSummary += ' · 已过期';
+          headroomLabel = partiallyKnown ? 'unknown (some windows have no reading)'
+            : anyStale ? 'unknown (stale)' : 'unknown (no valid reading)';
+          statusSummary = partiallyKnown ? 'Some window readings unknown' : 'Reading unknown';
+          if (anyStale) statusSummary += ' · stale';
           const firstKnownReset = windows.find(w => w && typeof w.reset_in_s === 'number' && Number.isFinite(w.reset_in_s));
-          resetSummary = firstKnownReset ? formatTime(firstKnownReset.reset_in_s) : '未知';
+          resetSummary = firstKnownReset ? formatTime(firstKnownReset.reset_in_s) : 'unknown';
         } else {
           const minFrac = Math.min(...validFracs);
           const percent = Math.round(minFrac * 100);
           barWidth = percent;
           if (anyStale) {
             fillClass = percent < 15 ? 'fill-red' : 'fill-stale';
-            statusSummary = percent < 15 ? '紧缺（已过期）' : '已过期';
-            headroomLabel = `${percent}%（已过期）`;
+            statusSummary = percent < 15 ? 'Scarce (stale)' : 'Stale';
+            headroomLabel = `${percent}% (stale)`;
           } else {
             if (percent < 15) {
               fillClass = 'fill-red';
-              statusSummary = '紧缺';
+              statusSummary = 'Scarce';
             } else if (percent < 40) {
               fillClass = 'fill-yellow';
-              statusSummary = '偏低';
+              statusSummary = 'Low';
             } else {
               fillClass = 'fill-green';
-              statusSummary = '正常';
+              statusSummary = 'Normal';
             }
             headroomLabel = `${percent}%`;
           }
           const knownResets = windows
             .map(w => w && w.reset_in_s)
             .filter(v => typeof v === 'number' && Number.isFinite(v));
-          resetSummary = knownResets.length > 0 ? formatTime(Math.min(...knownResets)) : '未知';
+          resetSummary = knownResets.length > 0 ? formatTime(Math.min(...knownResets)) : 'unknown';
         }
 
         const winListHtml = renderWindowListHtml(windows);
@@ -1696,16 +1696,16 @@ def get_dashboard_html() -> str:
               <span>${escapeHtml(name)}</span>
               <span style="font-size: 11px; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.06);">${escapeHtml(billing)}</span>
             </div>
-            <div class="quota-meta">域: ${escapeHtml(cacheDomain)}</div>
+            <div class="quota-meta">Domain: ${escapeHtml(cacheDomain)}</div>
             <div class="progress-bar-wrap">
               <div class="progress-bar-fill ${fillClass}" style="width: ${barWidth}%;"></div>
             </div>
             <div class="quota-stats">
-              <div>余量水位: <span class="stat-val">${headroomLabel}</span></div>
-              <div>状态: <span class="stat-val">${statusSummary}</span></div>
+              <div>Headroom level: <span class="stat-val">${headroomLabel}</span></div>
+              <div>Status: <span class="stat-val">${statusSummary}</span></div>
             </div>
             <div class="quota-stats" style="margin-top: 6px; color: var(--text-muted);">
-              <div>最近重置:</div>
+              <div>Next reset:</div>
               <div class="stat-val">${resetSummary}</div>
             </div>
             ${winListHtml ? `<div class="quota-windows">${winListHtml}</div>` : ''}
@@ -1721,7 +1721,7 @@ def get_dashboard_html() -> str:
       if (!box) return;
       const entries = accountPools && typeof accountPools === 'object' ? Object.entries(accountPools) : [];
       if (entries.length === 0) {
-        box.innerHTML = '<div class="card" style="color: var(--text-muted); font-size: 13px;">当前无模型内多账户池配置</div>';
+        box.innerHTML = '<div class="card" style="color: var(--text-muted); font-size: 13px;">No per-model multi-account pool configured</div>';
         return;
       }
       let html = '';
@@ -1735,33 +1735,33 @@ def get_dashboard_html() -> str:
         const accounts = Array.isArray(p.accounts) ? p.accounts : [];
 
         const statePill = managed
-          ? '<span class="acc-state is-ok">已接管本地调度</span>'
-          : '<span class="acc-state is-muted">CPA 原生调度／未接管账户绑定</span>';
+          ? '<span class="acc-state is-ok">Local scheduling in control</span>'
+          : '<span class="acc-state is-muted">CPA native scheduling / account binding not taken over</span>';
 
         const unmanagedHint = managed
           ? ''
-          : '<div class="provider-meta" style="margin-bottom: 8px;">调度说明：CPA 原生调度／未接管账户绑定（网关不追踪单账号本地 sticky 绑定）</div>';
+          : '<div class="provider-meta" style="margin-bottom: 8px;">Scheduling note: CPA native scheduling / account binding not taken over (the gateway does not track per-account local sticky bindings)</div>';
 
         const noteHtml = poolNote
-          ? `<div class="provider-meta" style="margin-bottom: 8px;">备注：${escapeHtml(poolNote)}</div>`
+          ? `<div class="provider-meta" style="margin-bottom: 8px;">Note: ${escapeHtml(poolNote)}</div>`
           : '';
 
         let bodyHtml = '';
         if (accounts.length === 0) {
           bodyHtml = managed
-            ? '<div class="provider-meta">暂无账户状态记录</div>'
-            : '<div class="provider-meta">CPA 原生调度／未接管账户绑定 · 无本地账号明细</div>';
+            ? '<div class="provider-meta">No account status records</div>'
+            : '<div class="provider-meta">CPA native scheduling / account binding not taken over · no local per-account details</div>';
         } else {
           const rowsHtml = accounts.map(acc => {
             const a = acc && typeof acc === 'object' ? acc : {};
             const accId = escapeHtml(a.id || '-');
             const eligibleBadge = a.eligible === true
-              ? '<span class="acc-state is-ok">可选</span>'
-              : '<span class="acc-state is-off">不可选</span>';
+              ? '<span class="acc-state is-ok">Selectable</span>'
+              : '<span class="acc-state is-off">Not selectable</span>';
             const staleBadge = a.stale
-              ? ' <span class="acc-state is-warn">已过期</span>'
+              ? ' <span class="acc-state is-warn">Stale</span>'
               : '';
-            const accountReasons = {disabled: '已禁用', invalid: '认证无效', quota_exhausted: '额度耗尽', model_unavailable: '该模型暂不可用', cooldown: '冷却中', unknown: '额度未知', ready: '健康可用', unmanaged: '未接管'};
+            const accountReasons = {disabled: 'Disabled', invalid: 'Authentication invalid', quota_exhausted: 'Quota exhausted', model_unavailable: 'Model temporarily unavailable', cooldown: 'Cooling down', unknown: 'Quota unknown', ready: 'Healthy and available', unmanaged: 'Not taken over'};
             const reasonText = escapeHtml(accountReasons[a.reason] || a.reason || '-');
             const accNoteHtml = a.note
               ? `<div class="provider-meta">${escapeHtml(a.note)}</div>`
@@ -1771,34 +1771,34 @@ def get_dashboard_html() -> str:
             if (typeof a.remaining_fraction === 'number' && Number.isFinite(a.remaining_fraction)) {
               const pct = Math.round(Math.max(0, Math.min(1, a.remaining_fraction)) * 100);
               if (a.stale) {
-                remHtml = `<span class="acc-state is-warn">${pct}%（已过期）</span>`;
+                remHtml = `<span class="acc-state is-warn">${pct}% (stale)</span>`;
               } else if (pct < 15) {
-                remHtml = `<span class="acc-state is-off">${pct}%（紧缺）</span>`;
+                remHtml = `<span class="acc-state is-off">${pct}% (scarce)</span>`;
               } else if (pct < 40) {
-                remHtml = `<span class="acc-state is-warn">${pct}%（偏低）</span>`;
+                remHtml = `<span class="acc-state is-warn">${pct}% (low)</span>`;
               } else {
-                remHtml = `<span class="acc-state is-ok">${pct}%（充足）</span>`;
+                remHtml = `<span class="acc-state is-ok">${pct}% (ample)</span>`;
               }
             } else {
               remHtml = a.stale
-                ? '<span class="acc-state is-warn">未知（已过期）</span>'
-                : '<span class="acc-state is-muted">未知</span>';
+                ? '<span class="acc-state is-warn">unknown (stale)</span>'
+                : '<span class="acc-state is-muted">unknown</span>';
             }
 
             const windowsHtml = Array.isArray(a.windows) && a.windows.length > 0
               ? `<div class="acc-win-list">${renderWindowListHtml(a.windows)}</div>`
-              : '<span style="color: var(--text-muted);">无窗口读数</span>';
+              : '<span style="color: var(--text-muted);">No window readings</span>';
 
-            let cooldownText = '无';
+            let cooldownText = 'none';
             if (typeof a.cooldown_remaining_s === 'number' && Number.isFinite(a.cooldown_remaining_s) && a.cooldown_remaining_s > 0) {
-              cooldownText = '冷却 ' + formatTime(a.cooldown_remaining_s);
+              cooldownText = 'cooldown ' + formatTime(a.cooldown_remaining_s);
             } else if (a.cooldown_until !== null && a.cooldown_until !== undefined && a.cooldown_until !== '' && a.cooldown_until !== 0 && a.cooldown_remaining_s !== 0) {
-              cooldownText = '冷却至 ' + escapeHtml(String(a.cooldown_until));
+              cooldownText = 'cooldown until ' + escapeHtml(String(a.cooldown_until));
             }
 
             const bindingsText = managed
               ? (typeof a.bindings === 'number' && Number.isFinite(a.bindings) ? String(a.bindings) : '0')
-              : '未接管';
+              : 'not taken over';
 
             return `
               <tr>
@@ -1817,13 +1817,13 @@ def get_dashboard_html() -> str:
               <table>
                 <thead>
                   <tr>
-                    <th>账户 ID</th>
-                    <th>可选状态</th>
-                    <th>原因</th>
-                    <th>余量</th>
-                    <th>窗口明细</th>
-                    <th>冷却</th>
-                    <th>绑定数</th>
+                    <th>Account ID</th>
+                    <th>Selectable</th>
+                    <th>Reason</th>
+                    <th>Headroom</th>
+                    <th>Window details</th>
+                    <th>Cooldown</th>
+                    <th>Bindings</th>
                   </tr>
                 </thead>
                 <tbody>${rowsHtml}</tbody>
@@ -1855,7 +1855,7 @@ def get_dashboard_html() -> str:
     }
     function externalTime(value) {
       return typeof value === 'number' && Number.isFinite(value) && value > 0
-        ? new Date(value * 1000).toLocaleString() : '未知';
+        ? new Date(value * 1000).toLocaleString('en-US') : 'unknown';
     }
     async function loadExternalSub() {
       const box = document.getElementById('external-sub-status');
@@ -1866,36 +1866,36 @@ def get_dashboard_html() -> str:
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const data = await response.json();
         if (seq !== externalSubLoadSeq) return;
-        if (!data || typeof data.configured !== 'boolean') throw new Error('状态格式错误');
+        if (!data || typeof data.configured !== 'boolean') throw new Error('Malformed status');
         const runs = Array.isArray(data.recent_runs) ? data.recent_runs : [];
-        box.textContent = (data.configured ? '外部原生 Sub：' + data.label : '外部 Sub 未配置')
-          + '\\n通道：SeatMux → ' + (data.native_cli || '未知') + ' / ' + (data.agent || '未知')
-          + '\\n请求模型：' + (data.requested_model || '未知') + '；实际 served model：' + (data.served_model || '未知')
-          + '\\n任务结果 selected_account：' + (data.selected_account || '未知')
-          + '\\n入口：' + (data.ready ? '已就绪（真实配额/认证以任务结果为准；失败不自动跨目标重放）' : (data.error || '未知'));
+        box.textContent = (data.configured ? 'External native Sub: ' + data.label : 'External Sub not configured')
+          + '\\nChannel: SeatMux → ' + (data.native_cli || 'unknown') + ' / ' + (data.agent || 'unknown')
+          + '\\nRequested model: ' + (data.requested_model || 'unknown') + '; actual served model: ' + (data.served_model || 'unknown')
+          + '\\nTask result selected_account: ' + (data.selected_account || 'unknown')
+          + '\\nEntry: ' + (data.ready ? 'Ready (real quota/authentication is determined by the task result; failures are not replayed across targets automatically)' : (data.error || 'unknown'));
         const accounts = Array.isArray(data.accounts) ? data.accounts : [];
-        externalText('external-sub-accounts', !data.configured ? '外部 Sub 未配置，账号未知'
-          : data.error && data.error !== 'no_enabled_accounts' ? '账号状态未知：' + data.error
-          : '启用账号：' + (Number.isInteger(data.enabled_accounts) ? data.enabled_accounts : '未知')
-            + '\\n' + accounts.map(a => a.name + ' · ' + (a.max_parallel === 0 ? '不设账号并发上限' : Number.isInteger(a.max_parallel) && a.max_parallel > 0 ? '并发上限 ' + a.max_parallel : '并发上限未知')).join('\\n')
-            + '\\n选号、租约与工作区隔离由 SeatMux 负责');
+        externalText('external-sub-accounts', !data.configured ? 'External Sub not configured, accounts unknown'
+          : data.error && data.error !== 'no_enabled_accounts' ? 'Account status unknown: ' + data.error
+          : 'Enabled accounts: ' + (Number.isInteger(data.enabled_accounts) ? data.enabled_accounts : 'unknown')
+            + '\\n' + accounts.map(a => a.name + ' · ' + (a.max_parallel === 0 ? 'no per-account concurrency limit' : Number.isInteger(a.max_parallel) && a.max_parallel > 0 ? 'concurrency limit ' + a.max_parallel : 'concurrency limit unknown')).join('\\n')
+            + '\\nAccount selection, leases and workspace isolation are handled by SeatMux');
         const q = data.quota;
-        externalText('external-sub-quota', !q ? '官方额度未知（未取得有效快照）'
-          : '来源：' + (q.source || '未知') + ' · ' + (q.group || '未知')
-            + '\\n新鲜账号：' + q.fresh_accounts + '；过期：' + q.stale_accounts + '；未知：' + q.unknown_accounts
-            + '\\n最佳可用账号余量：' + (typeof q.best_headroom === 'number' && Number.isFinite(q.best_headroom) && q.best_headroom >= 0 && q.best_headroom <= 1 ? Math.round(q.best_headroom * 100) + '%' : '未知')
-            + '\\n最近观测：' + externalTime(q.last_observed_at)
-            + '\\n只读快照，不在页面刷新时调用厂商；余量不等于实时生成可用');
+        externalText('external-sub-quota', !q ? 'Official quota unknown (no valid snapshot obtained)'
+          : 'Source: ' + (q.source || 'unknown') + ' · ' + (q.group || 'unknown')
+            + '\\nFresh accounts: ' + q.fresh_accounts + '; stale: ' + q.stale_accounts + '; unknown: ' + q.unknown_accounts
+            + '\\nBest available account headroom: ' + (typeof q.best_headroom === 'number' && Number.isFinite(q.best_headroom) && q.best_headroom >= 0 && q.best_headroom <= 1 ? Math.round(q.best_headroom * 100) + '%' : 'unknown')
+            + '\\nLast observed: ' + externalTime(q.last_observed_at)
+            + '\\nRead-only snapshot; the page does not call the vendor on refresh; headroom does not mean live generation is available');
         externalText('external-sub-runs', (runs.length ? runs.map(r => r.status + ' / native exit ' + r.native_exit_code
-          + '\\nselected_account：' + (r.selected_account || '未知') + '（记录账号：' + (r.account || '未知') + '） · ' + r.model
-          + '\\n完成：' + externalTime(r.finished)).join('\\n\\n') : '尚无该模型任务记录，结果未知')
-          + '\\n\\n' + (data.history_source || '历史来源未知')
-          + '\\n当前原生任务活动：未知（账号租约不包含模型，不能据此推断；失败不自动跨目标重放）');
+          + '\\nselected_account: ' + (r.selected_account || 'unknown') + ' (recorded account: ' + (r.account || 'unknown') + ') · ' + r.model
+          + '\\nFinished: ' + externalTime(r.finished)).join('\\n\\n') : 'No task records for this model yet, result unknown')
+          + '\\n\\n' + (data.history_source || 'History source unknown')
+          + '\\nCurrent native task activity: unknown (account leases do not include the model and cannot be used to infer it; failures are not replayed across targets automatically)');
       } catch (error) {
         if (seq !== externalSubLoadSeq) return;
-        box.textContent = '外部 Sub 状态读取失败：' + error.message + '；不能据此认定 Hydrogen 可用';
+        box.textContent = 'Failed to read external Sub status: ' + error.message + '; this cannot be used to conclude Hydrogen is available';
         for (const id of ['external-sub-accounts', 'external-sub-quota', 'external-sub-runs']) {
-          externalText(id, '外部 Sub 状态未知：读取失败；上次数据不代表当前状态');
+          externalText(id, 'External Sub status unknown: read failed; previous data does not represent the current state');
         }
       }
     }
@@ -1905,10 +1905,10 @@ def get_dashboard_html() -> str:
         const element = document.getElementById(id);
         if (element) element.innerText = message;
       }
-      for (const [id, label] of [['session-table-body', '绑定'], ['breaker-table-body', '熔断']]) {
+      for (const [id, label] of [['session-table-body', 'binding'], ['breaker-table-body', 'circuit breaker']]) {
         const element = document.getElementById(id);
         if (element) element.innerHTML = '<tr><td colspan="6" style="color: var(--text-muted);">'
-          + escapeHtml(message) + '；当前' + label + '状态未知</td></tr>';
+          + escapeHtml(message) + '; current ' + label + ' state unknown</td></tr>';
       }
       const status = document.getElementById('sys-status');
       if (status) status.style.color = 'var(--text-muted)';
@@ -1916,7 +1916,7 @@ def get_dashboard_html() -> str:
 
     async function loadAllData() {
       loadExternalSub();
-      // 渠道开关只读；与额度/健康分开，避免 /admin/providers 故障拖垮既有图表
+      // Channel switches are read-only; separate from quota/health so an /admin/providers failure does not break existing charts
       const providerEpochAtStart = providerWriteEpoch;
       const providerLoadSeqAtStart = providerLoadSeq += 1;
       const providersPromise = fetch('/admin/providers')
@@ -1925,18 +1925,18 @@ def get_dashboard_html() -> str:
           return r.json();
         })
         .then(data => {
-          // 请求飞行期间若有用户保存，或已有更新的轮询，丢弃这份可能过期的读
+          // If the user saved during the request, or a newer poll exists, discard this possibly stale read
           if (providerEpochAtStart !== providerWriteEpoch) return;
           if (providerLoadSeqAtStart !== providerLoadSeq) return;
           applyProviders(data && data.providers);
         })
         .catch(err => {
-          console.error('渠道状态加载失败', err);
+          console.error('Failed to load channel state', err);
           renderProviderControls();
         });
-      // 候选模型同样只读；单独一条链，失败不拖垮额度/健康图
+      // Candidate models are also read-only; a separate chain so a failure does not break the quota/health charts
       const modelConfigPromise = loadModelConfig();
-      // 配额与健康来自独立接口；一条链的失败或等待不能阻断另一条。
+      // Quota and health come from independent endpoints; a failure or wait in one chain must not block the other.
       const quotaSeq = ++quotaLoadSeq;
       const quotaPromise = fetch('/admin/quota').then(r => {
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1946,13 +1946,13 @@ def get_dashboard_html() -> str:
         renderQuotaProviders(quotaRes && quotaRes.providers);
         renderAccountPools(quotaRes && quotaRes.account_pools);
       }).catch(quotaErr => {
-        console.error('额度数据加载失败', quotaErr);
+        console.error('Failed to load quota data', quotaErr);
         if (quotaSeq !== quotaLoadSeq) return;
         const msg = escapeHtml(quotaErr && quotaErr.message ? quotaErr.message : quotaErr);
         const quotaCards = document.getElementById('quota-cards');
-        if (quotaCards) quotaCards.innerHTML = `<div class="card" style="color: var(--red);">额度数据读取失败：${msg}</div>`;
+        if (quotaCards) quotaCards.innerHTML = `<div class="card" style="color: var(--red);">Failed to read quota data: ${msg}</div>`;
         const accountPoolsBox = document.getElementById('account-pools');
-        if (accountPoolsBox) accountPoolsBox.innerHTML = `<div class="card" style="color: var(--red);">账户池数据读取失败：${msg}</div>`;
+        if (accountPoolsBox) accountPoolsBox.innerHTML = `<div class="card" style="color: var(--red);">Failed to read account pool data: ${msg}</div>`;
       });
       try {
         const healthSeq = ++healthLoadSeq;
@@ -1962,7 +1962,7 @@ def get_dashboard_html() -> str:
         }).catch(err => {
           if (healthSeq === healthLoadSeq) {
             lastHealthSuccessTime = 0;
-            markHealthUnknown('健康状态读取失败，请等待刷新');
+            markHealthUnknown('Failed to read health status, waiting for refresh');
           }
           throw err;
         });
@@ -1971,31 +1971,31 @@ def get_dashboard_html() -> str:
 
         const currentModels = document.getElementById('current-models');
         if (currentModels) {
-          currentModels.innerText = !Array.isArray(healthRes.stats?.active) ? '运行状态未知' : healthRes.stats.active.length === 0 ? '当前空闲，没有正在执行的调用' : healthRes.stats.active.map(m => `${m.alias} → ${m.provider} / ${m.model}${m.account ? ' [账户 ' + m.account + ']' : ''}`).join('\\n');
+          currentModels.innerText = !Array.isArray(healthRes.stats?.active) ? 'Runtime state unknown' : healthRes.stats.active.length === 0 ? 'Currently idle, no calls in progress' : healthRes.stats.active.map(m => `${m.alias} → ${m.provider} / ${m.model}${m.account ? ' [account ' + m.account + ']' : ''}`).join('\\n');
         }
 
         const recentModels = document.getElementById('recent-models');
         if (recentModels) {
           const recentList = Array.isArray(healthRes.stats?.recent) ? healthRes.stats.recent.filter(m => m.status >= 200 && m.status < 300 && m.error_class === 'ok') : [];
-          recentModels.innerText = recentList.length === 0 ? '暂无成功调用' : recentList.slice(-5).reverse().map(m => `${m.alias} → ${m.provider} / ${m.model}${m.account ? ' [账户 ' + m.account + ']' : ''}`).join('\\n');
+          recentModels.innerText = recentList.length === 0 ? 'No successful calls yet' : recentList.slice(-5).reverse().map(m => `${m.alias} → ${m.provider} / ${m.model}${m.account ? ' [account ' + m.account + ']' : ''}`).join('\\n');
         }
 
-        // 1. 系统状态
+        // 1. System status
         const sysStatus = document.getElementById('sys-status');
         const sysText = document.getElementById('sys-status-text');
         if (sysStatus) {
           sysStatus.style.display = 'inline-flex';
           sysStatus.style.color = '';
         }
-        if (sysText) sysText.innerText = '网关在线';
+        if (sysText) sysText.innerText = 'Gateway online';
 
-        // 2. 渲染 Sessions
+        // 2. Render Sessions
         const sBody = document.getElementById('session-table-body');
         if (sBody) {
           const rawSessions = healthRes.sessions || [];
           const sessionList = Array.isArray(rawSessions) ? rawSessions : Object.values(rawSessions);
           if (sessionList.length === 0) {
-            sBody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 18px;">当前无活跃会话绑定 (新请求将依据首选模型智能绑定)</td></tr>';
+            sBody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 18px;">No active session bindings (new requests are bound intelligently based on the preferred model)</td></tr>';
           } else {
             let sHtml = '';
             for (const b of sessionList) {
@@ -2005,9 +2005,9 @@ def get_dashboard_html() -> str:
               const domain = String(b.cache_domain || '-');
               const age = b.age_s !== undefined ? Math.round(b.age_s) : '-';
               const state = b.routing_state;
-              const stateLabel = state === 'preferred' ? 'Sticky 保持中'
-                : state === 'degraded' ? '降级粘滞，等待恢复检查'
-                : state === 'reselect' ? '绑定失效，等待重新选路' : '绑定状态未知';
+              const stateLabel = state === 'preferred' ? 'Sticky holding'
+                : state === 'degraded' ? 'Degraded stickiness, awaiting recovery check'
+                : state === 'reselect' ? 'Binding invalid, awaiting re-routing' : 'Binding state unknown';
               const stateClass = state === 'preferred' ? 'is-ok'
                 : state === 'degraded' || state === 'reselect' ? 'is-warn' : 'is-muted';
               sHtml += `
@@ -2016,7 +2016,7 @@ def get_dashboard_html() -> str:
                   <td><span style="color: var(--primary-light);">${escapeHtml(provider)}</span></td>
                   <td>${escapeHtml(model)}</td>
                   <td>${escapeHtml(domain)}</td>
-                  <td>${escapeHtml(age)}s 前</td>
+                  <td>${escapeHtml(age)}s ago</td>
                   <td><span class="acc-state ${stateClass}">${stateLabel}</span></td>
                 </tr>
               `;
@@ -2025,13 +2025,13 @@ def get_dashboard_html() -> str:
           }
         }
 
-        // 3. 渲染 Breakers
+        // 3. Render Breakers
         const bBody = document.getElementById('breaker-table-body');
         if (bBody) {
           const breakers = healthRes.breakers || {};
           const bKeys = Object.keys(breakers);
           if (bKeys.length === 0) {
-            bBody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 18px;">所有熔断器处于正常闭合状态</td></tr>';
+            bBody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 18px;">All circuit breakers are closed and healthy</td></tr>';
           } else {
             let bHtml = '';
             for (const [pname, b] of Object.entries(breakers)) {
@@ -2047,7 +2047,7 @@ def get_dashboard_html() -> str:
                   <td>${escapeHtml(b.consecutive_failures || 0)}</td>
                   <td>${escapeHtml(b.probe_counter || 0)}</td>
                   <td>${b.cooldown_remaining ? escapeHtml(b.cooldown_remaining.toFixed(1)) + 's' : '-'}</td>
-                  <td>${state === 'CLOSED' ? '✅ 健康可用' : '⚠️ 熔断或降级中'}</td>
+                  <td>${state === 'CLOSED' ? '✅ Healthy and available' : '⚠️ Open or degraded'}</td>
                 </tr>
               `;
             }
@@ -2066,12 +2066,12 @@ def get_dashboard_html() -> str:
     setInterval(loadAllData, 5000);
     setInterval(() => {
       if (!lastHealthSuccessTime) return;
-      const timeLabel = new Date(lastHealthSuccessTime).toLocaleTimeString();
+      const timeLabel = new Date(lastHealthSuccessTime).toLocaleTimeString('en-US');
       const sysText = document.getElementById("sys-status-text");
       if (Date.now() - lastHealthSuccessTime > 15000) {
-        markHealthUnknown('健康状态已过期（上次读取：' + timeLabel + '）');
+        markHealthUnknown('Health status is stale (last read: ' + timeLabel + ')');
       } else if (sysText) {
-        sysText.innerText = "网关在线（上次读取：" + timeLabel + "）";
+        sysText.innerText = "Gateway online (last read: " + timeLabel + ")";
       }
     }, 1000);
   </script>

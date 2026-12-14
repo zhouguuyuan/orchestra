@@ -1,6 +1,6 @@
-"""路由组（Routing Group）——magpie 的基础对象之一。
+"""Routing groups, a foundational object adapted from magpie.
 
-一个组是**有序**的成员列表，成员可以是 `provider/model`，也可以是另一个组：
+A group is an ordered member list containing `provider/model` or another group:
 
     groups:
       gpt-pool:
@@ -10,14 +10,14 @@
         members: [c/claude-opus, group/gpt-pool, d/deepseek]
         routing: order
 
-与既有 `model_aliases` 的关系：alias 是「一层、隐式 smart」的最小组。组支持
-嵌套与显式顺序，展开后仍然是 `(ProviderSpec, model)` 列表 ⇒ 路由层不需要
-知道「这是 alias 还是 group」，它只看到一条候选链。
+Relationship to existing `model_aliases` : an alias is a minimal, single-layer implicit smart group. Groups support
+nesting and explicit order; expansion still produces a `(ProviderSpec, model)` list, so routing need not
+know whether candidates came from an alias or group.
 
-⛔ v1 只支持两种 routing 名：
-   order —— 严格按成员顺序（每一条仍走完整的准入/额度/熔断检查）
-   smart —— 组内按现有打分排序（与 alias 行为一致）
-   其它名字在载入期拒绝：写了一个不生效的策略，比写错更难查。
+Version 1 accepts only two routing names:
+   order -- strict member order, retaining complete admission/quota/breaker checks per member
+   smart -- existing within-group scoring, matching alias behavior
+   Reject other names at load time; silently ineffective policy is harder to diagnose than an explicit error.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ SUPPORTED_ROUTING = ("order", "smart")
 @dataclass(frozen=True)
 class GroupSpec:
     name: str
-    members: tuple[tuple[str, str], ...]   # 已展开的 (provider_id, model)
+    members: tuple[tuple[str, str], ...]   # Expanded (provider_id, model) pairs
     routing: str = "smart"
 
 
@@ -42,52 +42,52 @@ def parse_groups(
     providers: dict,
     aliases: dict,
 ) -> dict[str, GroupSpec]:
-    """解析 `groups:` 段并**在载入期**展开嵌套。"""
+    """Parse the `groups:` section and expand nesting at load time."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
-        raise GroupError("groups 必须是 mapping")
+        raise GroupError("groups must be a mapping")
     declared = raw
     out: dict[str, GroupSpec] = {}
-    # 仅复用本次解析中已完成的子图；未完成时不记缓存，环检测仍先执行。
+    # Reuse only completed subgraphs from this parse; check cycles before consulting unfinished work.
     expanded: dict[str, tuple[tuple[str, str], ...]] = {}
 
     def expand(name: str, stack: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
         if name in stack:
-            raise GroupError(f"group {name}: 嵌套成环 {stack + (name,)}")
+            raise GroupError(f"group {name}: cyclic nesting {stack + (name,)}")
         if name in expanded:
             return expanded[name]
         body = declared.get(name)
         if not isinstance(body, dict):
-            raise GroupError(f"group {name}: 必须是 mapping")
+            raise GroupError(f"group {name}: must be a mapping")
         unknown = set(body) - {"members", "routing"}
         if unknown:
-            # 拼错的键（例如 routin: order）会让策略静默退回 smart —— 载入期拒绝
-            raise GroupError(f"group {name}: 未知键 {sorted(unknown)}；只支持 members / routing")
+            # Reject misspelled keys such as routin: order rather than silently reverting to smart.
+            raise GroupError(f"group {name}: unknown keys {sorted(unknown)}; supported keys are members / routing")
         routing = str(body.get("routing") or "smart")
         if routing not in SUPPORTED_ROUTING:
             raise GroupError(
-                f"group {name}: routing={routing!r} 不支持；可用：{list(SUPPORTED_ROUTING)}"
+                f"group {name}: routing={routing!r} is unsupported; available:{list(SUPPORTED_ROUTING)}"
             )
         members = body.get("members")
         if not isinstance(members, list) or not members:
-            raise GroupError(f"group {name}: members 必须是非空列表")
+            raise GroupError(f"group {name}: members must be a nonempty list")
         chain: list[tuple[str, str]] = []
         for item in members:
             if not isinstance(item, str) or "/" not in item:
-                raise GroupError(f"group {name}: 成员 {item!r} 必须是 provider/model 或 group/<id>")
+                raise GroupError(f"group {name}: member {item!r} must be provider/model or group/<id>")
             head, _, tail = item.partition("/")
             if head == "group":
                 if tail not in declared:
-                    raise GroupError(f"group {name}: 成员引用了未声明的 group {tail!r}")
+                    raise GroupError(f"group {name}: member references an undeclared group {tail!r}")
                 chain.extend(expand(tail, stack + (name,)))
                 continue
             if head not in providers:
-                raise GroupError(f"group {name}: 未知 provider {head!r}")
+                raise GroupError(f"group {name}: unknown provider {head!r}")
             if tail not in providers[head].models:
-                raise GroupError(f"group {name}: provider {head!r} 未声明模型 {tail!r}")
+                raise GroupError(f"group {name}: provider {head!r} has no declared model {tail!r}")
             chain.append((head, tail))
-        # 去重但保留首次出现的位置：同一个模型在一个组里只该被问一次
+        # Deduplicate while retaining first appearance: ask a model only once per group.
         seen: set[tuple[str, str]] = set()
         deduped: list[tuple[str, str]] = []
         for pair in chain:
@@ -101,8 +101,8 @@ def parse_groups(
         body = declared[name]
         routing = str((body or {}).get("routing") or "smart") if isinstance(body, dict) else "smart"
         out[name] = GroupSpec(name=name, members=expand(name, ()), routing=routing)
-    # 组名与 alias 重名 ⇒ 两个来源给出不同的候选链，必须拒绝
+    # Reject group/alias name collisions, which would define conflicting candidate chains.
     clash = sorted(set(out) & set(aliases))
     if clash:
-        raise GroupError(f"groups 与 model_aliases 重名：{clash}")
+        raise GroupError(f"groups conflict with model_aliases:{clash}")
     return out

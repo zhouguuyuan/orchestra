@@ -1,20 +1,20 @@
-"""CLIProxyAPI（CPA）管理接口上的 Antigravity 逐账号逐模型额度采集。
+"""Per-account/model Antigravity quota collection through CLIProxyAPI (CPA) management.
 
-为什么单独一层：CPA 的 `/v8/management/credentials` 只列出**凭据文件**，不直接给
-额度；额度要针对某个 `auth_index` 调 `/v8/management/requests/api-call`，让 CPA
-替我们把该账号的 OAuth 凭据注入到一次上游 `fetchAvailableModels` 请求里。
-⇒ 这里既不读密钥，也不在本机持有 token：请求头里的 `$TOKEN$` 是 CPA 的占位符。
+CPA’s `/v8/management/credentials` lists credential files, not direct
+quota; query a selected `auth_index` through `/v8/management/requests/api-call`so CPA
+injects that account’s OAuth credentials into an upstream `fetchAvailableModels` request.
+No local secret/token reads or possession: the request-header `$TOKEN$` is a placeholder resolved by CPA.
 
-本模块只做**采集**：
-  · 一次只查调用方指定的一个 `model`；
-  · 一个账号一次有界调用（daily → prod → sandbox，最多三次，不循环重试）；
-  · 只把真实解析出的 `remainingFraction` 变成读数；缺失/非法一律记 errors，
-    ⛔ 不把「没读到」当成 100% 剩余，也不伪造 reset 时刻；
-  · 账号之间彼此隔离，部分失败不影响其他账号的真实读数。
+This module collects readings only:
+  - Query one caller-selected `model`;
+  - One bounded per-account sequence: daily -> prod -> sandbox, at most three attempts without looping;
+  - Turn only actually parsed `remainingFraction` into readings; missing/invalid values become errors,
+    never 100% remaining or fabricated reset times;
+  - Isolate account errors so partial failures do not invalidate peers’ readings.
 
-聚合语义与 `official.parse_antigravity_limits` 一致：`windows` 只有 `quota`
-一窗，取**有效账号中最高的真实剩余比例**（账号池里至少一个账号还有这么多），
-不是把多个账号的额度相加。
+Aggregation matches `official.parse_antigravity_limits` :`windows` Only `quota`
+a single window, using the highest actual remaining fraction among valid accounts;
+never sum account quotas.
 """
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ from .official import OfficialUsageError, OfficialWindow
 CREDENTIALS_PATH = "/v8/management/credentials"
 API_CALL_PATH = "/v8/management/requests/api-call"
 
-# CPA 的 `api-call` 代发请求的固定形状。UA 与 Antigravity 客户端保持一致；
-# `$TOKEN$` 必须原样传给 CPA，由它在转发时代入该 auth_index 的真实凭据。
+# CPA’s `api-call` uses a fixed delegated request shape, with Antigravity-compatible UA;
+# `$TOKEN$` pass it unchanged so CPA substitutes actual auth_index credentials when forwarding.
 _TOKEN_PLACEHOLDER = "Bearer $TOKEN$"
 _UPSTREAM_HEADER = {
     "Authorization": _TOKEN_PLACEHOLDER,
@@ -40,7 +40,7 @@ _UPSTREAM_HEADER = {
     "User-Agent": "antigravity/1.110.0",
 }
 
-# daily 失败后允许的有界兜底顺序；⛔ 这不是重试循环，每个账号最多试完这三项。
+# Bounded fallback after daily failure, not a retry loop; at most these three endpoints per account.
 _UPSTREAM_HOSTS = (
     "https://daily-cloudcode-pa.googleapis.com",
     "https://cloudcode-pa.googleapis.com",
@@ -54,13 +54,13 @@ _WINDOW_NAME = "quota"
 
 @dataclass
 class CpaAntigravityRead:
-    """一次逐账号采集的结果。
+    """One per-account collection result.
 
-    · `fetched_at` / `observed_at` 用同一次传入的 `now`（不随网络耗时漂移）；
-    · `accounts` 只放**真实可读**的账号，prefix -> 该账号的 quota 窗；
-    · `errors` 放没读到的 prefix 与不含机密的原因；
-    · `disabled` 是显式无效的 prefix 集合（CPA 标 disabled / 缺凭据 / 重名 /
-      非 Antigravity），调用方据此不再把该 prefix 当可用账号。
+    · `fetched_at` / `observed_at` Use the supplied `now`throughout the pass, independent of network duration;
+    · `accounts` contains genuinely readable accounts only, prefix ->> that account’s quota window;
+    · `errors` contains unreadable prefixes and non-secret reasons;
+    · `disabled` contains explicitly invalid prefixes (disabled/missing/duplicate/
+      non-Antigravity), which callers must no longer treat as available.
     """
 
     fetched_at: float
@@ -82,11 +82,11 @@ def _management_headers(management_key: str) -> dict[str, str]:
 
 
 def _looks_like_antigravity(entry: Mapping[str, Any]) -> bool:
-    """`provider` 或 `type` 任一**精确**等于 antigravity 才算（仅 strip/lower 规范化）。
+    """`provider` or `type` must exactly equal antigravity after strip/lower normalization.
 
-    ⛔ 不做子串匹配：`not-antigravity` / `x-antigravity-test` 之类是别的产品，
-    误认就会拿它们的凭据去调 Antigravity 上游。
-    ⛔ 不根据 prefix/文件名猜。
+    Never substring-match:`not-antigravity` / `x-antigravity-test` may name unrelated products,
+    whose credentials must not be sent to Antigravity upstreams.
+    Never infer provider from prefix/filename.
     """
     for key in ("provider", "type"):
         value = entry.get(key)
@@ -107,31 +107,31 @@ def _is_disabled(entry: Mapping[str, Any]) -> bool:
 def _match_credential(
     files: list[Any], filename: str
 ) -> tuple[Mapping[str, Any] | None, str | None]:
-    """按 name/id **精确**匹配入参 filename；返回 (凭据, 失败原因)。"""
+    """Match filename exactly against name/id; return (credential record, failure reason)."""
     matches = [
         item for item in files
         if isinstance(item, Mapping)
         and (item.get("name") == filename or item.get("id") == filename)
     ]
-    # 同一对象可能同时 name/id 命中，先去重再判「重复」。
+    # Deduplicate one object matching both name/id before detecting duplicate records.
     unique: list[Mapping[str, Any]] = []
     for item in matches:
         if not any(item is seen for seen in unique):
             unique.append(item)
     if not unique:
-        return None, "凭据缺失（按 name/id 精确匹配不到该文件名）"
+        return None, "Credential missing; filename matches neither name nor id exactly"
     if len(unique) > 1:
-        return None, f"凭据重复（{len(unique)} 条记录同名/同 id，拒绝猜测账号）"
+        return None, f"Duplicate credentials ({len(unique)} records share name/id; account guessing rejected)"
     entry = unique[0]
     if _is_disabled(entry):
-        return None, "凭据已 disabled"
+        return None, "Credential disabled"
     if not _looks_like_antigravity(entry):
         provider = entry.get("provider")
         kind = entry.get("type")
-        return None, f"非 Antigravity 凭据（provider={provider!r}, type={kind!r}）"
+        return None, f"Not an Antigravity credential (provider={provider!r}, type={kind!r})"
     auth_index = entry.get("auth_index")
     if auth_index is None or (isinstance(auth_index, str) and not auth_index.strip()):
-        return None, "凭据缺少 auth_index，无法定位账号"
+        return None, "Credential lacks auth_index; account cannot be located"
     return entry, None
 
 
@@ -151,38 +151,38 @@ def _as_int(value: Any) -> int | None:
 
 
 def _checked_fraction(value: Any) -> tuple[float | None, str | None]:
-    """剩余比例必须是真数、有限、落在 [0, 1]；bool 不算数字。"""
+    """Remaining fraction must be a real finite number in [0, 1]; bool is not numeric evidence."""
     if isinstance(value, bool):
-        return None, "remainingFraction 非法（bool 不是数字）"
+        return None, "Invalid remainingFraction (bool is not a number)"
     if not isinstance(value, (int, float)):
-        return None, f"remainingFraction 非法（类型 {type(value).__name__}）"
+        return None, f"Invalid remainingFraction (type {type(value).__name__})"
     try:
         fraction = float(value)
     except OverflowError:
-        return None, "remainingFraction 非法（数值超出有限浮点范围）"
+        return None, "Invalid remainingFraction (outside finite float range)"
     if not math.isfinite(fraction):
-        return None, "remainingFraction 非法（非有限数：NaN/inf）"
+        return None, "Invalid remainingFraction (nonfinite NaN/inf)"
     if fraction < 0.0 or fraction > 1.0:
-        return None, f"remainingFraction 越界（{fraction!r}，应在 0..1）"
+        return None, f"remainingFraction out of range ({fraction!r}; expected 0..1)"
     return fraction, None
 
 
 def _parse_inner(
     outer: Any, *, model: str, now: float
 ) -> tuple[OfficialWindow | None, str | None]:
-    """解析 CPA 外层 `{status_code, body}` 与内层 `models[model].quotaInfo`。"""
+    """Parse CPA outer `{status_code, body}` and inner `models[model].quotaInfo`. """
     if not isinstance(outer, Mapping):
-        return None, f"CPA 外层不是对象（{type(outer).__name__}）"
+        return None, f"CPA outer response is not an object ({type(outer).__name__})"
 
     status = _as_int(outer.get("status_code"))
     if status is None:
-        return None, "CPA 外层缺少可解析的 status_code"
+        return None, "CPA outer response lacks a parseable status_code"
     if status == 401:
-        return None, "CPA 外层 401（管理鉴权被拒）"
+        return None, "CPA outer 401 (management authentication rejected)"
     if status >= 500:
-        return None, f"CPA 外层 {status}（CPA/上游出错）"
+        return None, f"CPA outer {status}(CPA/upstream error)"
     if status < 200 or status >= 300:
-        return None, f"CPA 外层 HTTP {status}"
+        return None, f"CPA outer HTTP {status}"
 
     body = outer.get("body")
     if isinstance(body, Mapping):
@@ -191,14 +191,14 @@ def _parse_inner(
         try:
             inner = json.loads(body)
         except (json.JSONDecodeError, ValueError):
-            return None, "内层 JSON 畸形"
+            return None, "Malformed inner JSON"
     else:
-        return None, f"CPA 外层 body 缺失或类型非法（{type(body).__name__}）"
+        return None, f"CPA outer body missing or invalid type ({type(body).__name__})"
 
     if not isinstance(inner, Mapping):
-        return None, f"内层不是对象（{type(inner).__name__}）"
+        return None, f"Inner response is not an object ({type(inner).__name__})"
 
-    # 内层错误优先判：否则 `models` 缺失只会被误报成「缺模型」。
+    # Classify inner errors first; otherwise missing `models` would be misreported merely as a missing model.
     error = inner.get("error")
     if error is not None:
         code: Any = None
@@ -208,38 +208,38 @@ def _parse_inner(
             code = error
         code_int = _as_int(code)
         if code_int == 401:
-            return None, "内层 401（上游鉴权被拒）"
+            return None, "Inner 401 (upstream authentication rejected)"
         if code_int is not None and code_int >= 500:
-            return None, f"内层 {code_int}（上游出错）"
+            return None, f"Inner {code_int}(upstream error)"
         if code_int is not None:
-            return None, f"内层错误 {code_int}"
-        return None, "内层返回 error"
+            return None, f"Inner error {code_int}"
+        return None, "Inner response returned error"
 
     models = inner.get("models")
     if not isinstance(models, Mapping):
-        # 有的上游把错误直接放在内层顶层（没有 error 包装），仍要能分 401/5xx。
+        # Some upstreams put errors directly at inner top level; still distinguish 401/5xx without an error wrapper.
         code_int = _as_int(inner.get("code", inner.get("status_code")))
         if code_int == 401:
-            return None, "内层 401（上游鉴权被拒）"
+            return None, "Inner 401 (upstream authentication rejected)"
         if code_int is not None and code_int >= 500:
-            return None, f"内层 {code_int}（上游出错）"
-        return None, "内层缺 models"
+            return None, f"Inner {code_int}(upstream error)"
+        return None, "Inner response lacks models"
     entry = models.get(model)
     if not isinstance(entry, Mapping):
-        return None, f"上游响应缺模型 {model!r}"
+        return None, f"Upstream response lacks model {model!r}"
     quota = entry.get("quotaInfo")
     if not isinstance(quota, Mapping):
-        return None, f"模型 {model!r} 缺少 quotaInfo"
+        return None, f"Model {model!r} lacks quotaInfo"
 
     if "remainingFraction" not in quota:
-        # 只有 resetTime 的形状是「不知道余量」，⛔ 不是 100% 剩余。
+        # resetTime-only means unknown remaining quota, never 100% remaining.
         reset_raw = quota.get("resetTime")
-        detail = f"（仅 resetTime={reset_raw!r}）" if reset_raw is not None else ""
-        return None, f"缺 remainingFraction{detail}，不能当作满额"
+        detail = f"(resetTime only={reset_raw!r})" if reset_raw is not None else ""
+        return None, f"lacks remainingFraction{detail}; cannot be treated as full quota"
 
     fraction, why = _checked_fraction(quota.get("remainingFraction"))
     if fraction is None:
-        return None, why or "remainingFraction 非法"
+        return None, why or "Invalid remainingFraction"
 
     reset_at: float | None = None
     reset_raw = quota.get("resetTime")
@@ -247,7 +247,7 @@ def _parse_inner(
         try:
             reset_at = parse_moment(reset_raw)
         except (TypeError, ValueError):
-            # 上游给了个解析不了的 resetTime：保留「没有真实归零点」，不造假。
+            # Unparseable resetTime means no actual reset anchor; never invent one.
             reset_at = None
 
     return OfficialWindow(
@@ -291,25 +291,25 @@ async def _call_once(
 
     if resp.status_code == 401:
         raise OfficialUsageError(
-            "outer_auth", "CPA 外层 HTTP 401（管理鉴权被拒）", resp.status_code
+            "outer_auth", "CPA outer HTTP 401 (management authentication rejected)", resp.status_code
         )
     if resp.status_code >= 500:
         raise OfficialUsageError(
-            "outer_upstream", f"CPA 外层 HTTP {resp.status_code}", resp.status_code
+            "outer_upstream", f"CPA outer HTTP {resp.status_code}", resp.status_code
         )
     if resp.status_code != 200:
         raise OfficialUsageError(
-            "outer_http", f"CPA 外层 HTTP {resp.status_code}", resp.status_code
+            "outer_http", f"CPA outer HTTP {resp.status_code}", resp.status_code
         )
     try:
         outer = resp.json()
     except (json.JSONDecodeError, ValueError) as exc:
-        raise OfficialUsageError("shape", "CPA 外层响应不是 JSON") from exc
+        raise OfficialUsageError("shape", "CPA outer response is not JSON") from exc
 
     window, why = _parse_inner(outer, model=model, now=now)
     if window is None:
-        # 不发散：原因只带状态/模型等非机密信息，绝不回显 credentials 或 token。
-        raise OfficialUsageError("shape", why or "CPA 返回中没有可用额度")
+        # Reasons include only non-secret status/model details, never credentials or tokens.
+        raise OfficialUsageError("shape", why or "CPA response contains no usable quota")
     return window
 
 
@@ -323,7 +323,7 @@ async def _fetch_one_account(
     now: float,
     timeout_s: float,
 ) -> tuple[OfficialWindow | None, str | None]:
-    """单账号有界采集：daily → prod → sandbox，成功即停。"""
+    """Bounded per-account collection: daily -> prod -> sandbox, stopping on success."""
     last_reason: str | None = None
     for host in _UPSTREAM_HOSTS:
         try:
@@ -341,7 +341,7 @@ async def _fetch_one_account(
             return window, None
         except OfficialUsageError as exc:
             last_reason = exc.message
-    return None, last_reason or "上游没有返回额度"
+    return None, last_reason or "Upstream returned no quota"
 
 
 async def fetch_antigravity_usage(
@@ -354,17 +354,17 @@ async def fetch_antigravity_usage(
     now: float | None = None,
     timeout_s: float = _DEFAULT_TIMEOUT_S,
 ) -> CpaAntigravityRead:
-    """采集指定 `model` 在 `accounts`（prefix -> 认证文件名）上的真实额度。
+    """Collect actual quota for selected `model` in `accounts`(prefix -> authentication filenames).
 
-    一次一个账号、一个有界的上游兜底序列；单个账号失败只写 `errors`。
-    ⛔ 全都没有有效读数时抛 `OfficialUsageError`（调用方不能把「没读到」当额度）。
+    One account and one bounded upstream fallback sequence at a time; account failures populate only `errors`.
+    Raise when no valid readings exist, `OfficialUsageError`so callers cannot treat missing readings as quota.
     """
     if not management_key:
-        raise OfficialUsageError("no_key", "缺少 CPA management key")
+        raise OfficialUsageError("no_key", "Missing CPA management key")
     if not accounts:
-        raise OfficialUsageError("no_accounts", "accounts 为空，没有可查询的账号")
+        raise OfficialUsageError("no_accounts", "accounts is empty; no accounts to query")
 
-    # 一次采集只取一个时刻：observation 与 fetched_at 都用它，不随网络耗时漂移。
+    # Capture one timestamp for observation/fetched_at, without drift from network duration.
     import time
 
     moment = time.time() if now is None else float(now)
@@ -380,7 +380,7 @@ async def fetch_antigravity_usage(
 
     if cred_resp.status_code == 401:
         raise OfficialUsageError(
-            "management_auth", "credentials 401（管理鉴权被拒）", cred_resp.status_code
+            "management_auth", "credentials 401 (management authentication rejected)", cred_resp.status_code
         )
     if cred_resp.status_code >= 500:
         raise OfficialUsageError(
@@ -397,29 +397,29 @@ async def fetch_antigravity_usage(
     try:
         cred_payload = cred_resp.json()
     except (json.JSONDecodeError, ValueError) as exc:
-        raise OfficialUsageError("management_shape", "credentials 响应不是 JSON") from exc
+        raise OfficialUsageError("management_shape", "credentials response is not JSON") from exc
     if not isinstance(cred_payload, Mapping) or not isinstance(
         cred_payload.get("files"), list
     ):
-        raise OfficialUsageError("management_shape", "credentials 响应缺少 files 列表")
+        raise OfficialUsageError("management_shape", "credentials response lacks a files list")
     files = cred_payload["files"]
 
     read = CpaAntigravityRead(fetched_at=moment)
 
     for prefix, filename in accounts.items():
         if not isinstance(filename, str) or not filename:
-            read.errors[str(prefix)] = "入参文件名为空"
+            read.errors[str(prefix)] = "Input filename is empty"
             read.disabled.add(str(prefix))
             continue
 
         entry, why = _match_credential(files, filename)
         if entry is None:
-            read.errors[str(prefix)] = why or "凭据无效"
-            # 「显式无效」：缺凭据/重名/非 Antigravity/disabled 都不再当可用账号。
+            read.errors[str(prefix)] = why or "Invalid credential"
+            # Explicitly invalid: missing/duplicate/non-Antigravity/disabled credentials are not available accounts.
             read.disabled.add(str(prefix))
             continue
 
-        # 顺序采集：一个账号一个账号来，不并发堆无界请求。
+        # Collect sequentially by account rather than issuing unbounded concurrent requests.
         window, reason = await _fetch_one_account(
             client,
             base_url=base_url,
@@ -430,20 +430,20 @@ async def fetch_antigravity_usage(
             timeout_s=timeout_s,
         )
         if window is None:
-            read.errors[str(prefix)] = reason or "未取到额度"
+            read.errors[str(prefix)] = reason or "No quota obtained"
             continue
         read.accounts[str(prefix)] = window
 
     if not read.accounts:
-        detail = "；".join(
+        detail = "; ".join(
             f"{prefix}: {reason}" for prefix, reason in list(read.errors.items())[:5]
         )
         raise OfficialUsageError(
             "unavailable",
-            f"所有账号都没有模型 {model!r} 的有效额度读数" + (f"（{detail}）" if detail else ""),
+            f"No account has valid quota readings for model {model!r}" + (f" ({detail})" if detail else ""),
         )
 
-    # 仅 quota 一窗：取有效账号中最高的真实剩余比例（不是池总额，也不求和）。
+    # One quota window: highest actual remaining fraction across valid accounts, not a sum or pool total.
     best = max(read.accounts.values(), key=lambda window: window.headroom)
     read.windows[_WINDOW_NAME] = OfficialWindow(
         name=_WINDOW_NAME,

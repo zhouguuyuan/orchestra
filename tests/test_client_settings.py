@@ -1,4 +1,4 @@
-"""部署接线测试只使用私有临时目录，不接触真实客户端或模型。"""
+"""Deployment wiring uses private temporary directories only, never real clients or models."""
 import json
 from pathlib import Path
 
@@ -107,7 +107,7 @@ def test_symlink_settings_are_not_followed(binding, tmp_path):
     target = tmp_path / "other.json"
     target.write_text("{}")
     path.symlink_to(target)
-    with pytest.raises(ValueError, match="链接"):
+    with pytest.raises(ValueError, match="links"):
         client_settings.sync_claude_settings(home, state)
     assert target.read_text() == "{}"
 
@@ -120,7 +120,7 @@ def test_concurrent_edit_is_preserved(binding, monkeypatch):
         write(target, text)
         path.write_text('{"user": "concurrent edit"}')
     monkeypatch.setattr(service, "_atomic_write", edit_during_backup)
-    with pytest.raises(ValueError, match="并发修改"):
+    with pytest.raises(ValueError, match="changed concurrently"):
         client_settings.sync_claude_settings(home, state)
     assert json.loads(path.read_text()) == {"user": "concurrent edit"}
 
@@ -159,7 +159,7 @@ def test_failed_start_does_not_rebind_and_sync_errors_are_reported(binding, monk
     monkeypatch.setattr(service, "on", lambda *a, **kw: {"status": "ready"})
     path.write_text("invalid JSON")
     assert service.main(["on"]) == 2
-    assert "服务已就绪" in json.loads(capsys.readouterr().out)["error"]
+    assert "Service ready" in json.loads(capsys.readouterr().out)["error"]
     assert path.read_text() == "invalid JSON"
 
 

@@ -1,5 +1,5 @@
-# 真实渠道模板。⚠️ 这里**只出现环境变量名，绝不出现 key 本体**。
-# key 通过 shell 注入：
+# Real-channel template. ⚠️ Only environment variable NAMES appear here, **never the keys themselves**.
+# Inject keys through the shell:
 #   export CLAUDE_PLAN_A_KEY=sk-ant-...
 #   export OPENAI_PLAN_A_KEY=sk-...
 #   export OPENAI_PAYG_KEY=sk-...
@@ -10,7 +10,7 @@ providers:
     adapter: anthropic
     base_url: https://api.anthropic.com
     api_key_env: CLAUDE_PLAN_A_KEY
-    cache_domain: claude_workspace_a      # 同一 Workspace 的多个 key 共享 prompt cache
+    cache_domain: claude_workspace_a      # keys in the same Workspace share the prompt cache
     billing: plan
     priority: 100
     windows:
@@ -29,7 +29,7 @@ providers:
     adapter: anthropic
     base_url: https://api.anthropic.com
     api_key_env: CLAUDE_PLAN_B_KEY
-    cache_domain: claude_workspace_b      # ⚠️ 换了 workspace = 换 cache 域 = 一次全额 cache miss
+    cache_domain: claude_workspace_b      # ⚠️ new workspace = new cache domain = one full-price cache miss
     billing: plan
     priority: 100
     windows:
@@ -80,11 +80,11 @@ model_aliases:
     - paid_backup/gpt-5-6
 
 # ---------------------------------------------------------------------------
-# 基础层新增旋钮（没写 = 旧行为逐位不变）
+# Foundation-layer knobs (omitted = previous behavior, bit for bit)
 # ---------------------------------------------------------------------------
 #
-# ① 一个账号两种协议：`protocols` 声明同一把 key 的原生入口。
-#    旧写法要为同一个账号写两个 provider（各记一本额度账）；现在一个就够。
+# (1) One account, two protocols: `protocols` declares native endpoints for the same key.
+#    Previously one account needed two providers (each with its own quota ledger); now one is enough.
 #
 #   deepseek:
 #     adapter: openai_compatible
@@ -95,34 +95,34 @@ model_aliases:
 #       anthropic: https://api.deepseek.com/anthropic
 #     models: {deepseek-flash: {capabilities: [tool_calling]}}
 #
-# ② 跨协议翻译：允许把 Anthropic 客户端的请求翻成 OpenAI 上游（经 IR）。
-#    默认关闭。开了以后这个 provider 会成为**任何**协议的候选 ——
-#    它的准入/额度/熔断仍然照常生效。
+# (2) Cross-protocol translation: allows Anthropic client requests to be translated to an OpenAI upstream (via IR).
+#    Off by default. When enabled, this provider becomes a candidate for **any** protocol;
+#    its admission, quota, and circuit breaker still apply as usual.
 #
 #   some_openai_only:
 #     adapter: openai_compatible
 #     base_url: https://api.example.com
 #     api_key_env: EXAMPLE_KEY
 #     cache_domain: example
-#     translate: true          # ← 新增
+#     translate: true          # <- new
 #     models: {some-model: {}}
 #
-# ③ 路由组：有序成员列表，成员可嵌套另一个组。routing 只支持 order / smart。
+# (3) Routing groups: ordered member lists; a member may be another group. routing supports only order / smart.
 #
 #   groups:
 #     claude-anywhere:
 #       members:
 #         - claude_plan_a/claude-opus-4-6
-#         - deepseek/deepseek-flash        # 需要上面的 anthropic 原生入口
+#         - deepseek/deepseek-flash        # requires the anthropic native endpoint above
 #       routing: order
 #
-# ④ 中间件：作用在 IR 上的请求/回复钩子（内置名）。没配 = 空链。
-#    ⚠️ 只作用于**跨协议翻译路径**；同协议直通不经过 IR，钩子不会运行。
+# (4) Middleware: request/response hooks on the IR (built-in names). Not configured = empty chain.
+#    ⚠️ Applies only to the **cross-protocol translation path**; same-protocol passthrough skips the IR, so hooks do not run.
 #
 #   middleware:
 #     - max_tokens_floor
 #
-# 验证：
+# Verify:
 #   python -m orchestra.cli check --config config/providers.example.yaml
 #   python -m pytest tests/test_core_translation.py tests/test_gateway_translation.py tests/test_groups.py -q
 
@@ -130,30 +130,31 @@ settings:
   breaker_failure_threshold: 3
 
 # ─────────────────────────────────────────────────────────────────────
-# 控制面（整段可省 ⇒ 全默认值）
+# Control plane (the whole section is optional => all defaults)
 # ─────────────────────────────────────────────────────────────────────
 control:
-  # 生命周期滞回：headroom 跌破 drain 就不接新会话，回到 recover 以上才恢复。
-  # ⛔ recover 必须 >= drain，相等会让 DRAINING 变成出不来的死状态（载入时直接报错）。
+  # Lifecycle hysteresis: below drain headroom, no new sessions are accepted; admission resumes only above recover.
+  # ⛔ recover must be >= drain; if they were equal, DRAINING would become a dead state with no exit (rejected at load time).
   drain_headroom: 0.10
   recover_headroom: 0.20
-  # 量化调度（见 README「控制面」）：一整管占「最大窗口满额」的比例。
-  # 0.0 = 关（默认）⇒ 退回纯 score 选人。
-  # 单个渠道可用同名的 provider 级字段覆盖。取值＝`drain_headroom × 最小窗的份额`
-  # （例：窗口 5h/7d/30d = 6/15/30、drain 0.10 ⇒ 0.10 × 6/30 = 0.02）：
-  # 这样「有整管」与「生命周期认为可用」才是同一把尺子。⚠️ 取成最小窗的满额份额
-  # （这里是 0.2）会让账号**动过一点用量就不再可激活**，流量改走别的档。
-  # ⛔ 别抄别的渠道的值，按它自己的 windows 现算。
+  # Quantized scheduling (see "Control plane" in docs/archive/legacy-gateway.md): one full quantum as a
+  # fraction of the largest window's full allowance.
+  # 0.0 = off (default) => fall back to pure score-based selection.
+  # A single channel may override this with the provider-level field of the same name. Value = `drain_headroom x smallest window's share`
+  # (e.g. windows 5h/7d/30d = 6/15/30, drain 0.10 => 0.10 x 6/30 = 0.02),
+  # so "has a full quantum" and "lifecycle considers it available" use the same yardstick. ⚠️ Using the smallest
+  # window's full share (0.2 here) makes an account **no longer activatable after any usage**, shifting traffic to another tier.
+  # ⛔ Do not copy another channel's value; compute it from that channel's own windows.
   activation_quantum: 0.0
-  # 连一整管都凑不齐时的应急门槛，以**块的比例**给出（0.5 = 半管）。
+  # Emergency threshold when not even one full quantum is available, as a **fraction of a quantum** (0.5 = half).
   fragment_floor: 0.5
-  # PAYG 兜底的两道钱闸（默认都不限）。
+  # Two spending gates for PAYG fallback (both unlimited by default).
   payg:
     daily_soft_limit_usd: null
     daily_hard_limit_usd: null
     mode: availability_first
 
-# ⛔ 通知默认全关。打开 Telegram 会把用量摘要**发到第三方**，并且必须走代理。
+# ⛔ Notifications are all off by default. Enabling Telegram sends usage summaries **to a third party** and must go through a proxy.
 # control:
 #   notify_desktop: true
 #   notify_telegram: true

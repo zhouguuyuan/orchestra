@@ -1,4 +1,4 @@
-"""临时夹具只验证 accept 的测试接线，不生成正式发布证据。"""
+"""Temporary fixtures check accept test wiring only; never produce formal release evidence."""
 import json
 import subprocess
 import sys

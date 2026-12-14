@@ -1,38 +1,38 @@
-# 当前模型展示：接口与验收约定
+# Current Model Display: Interface and Acceptance Conventions
 
-本功能复用 `GET /admin/health` 和仪表盘现有轮询，不新增依赖、写接口或认证体系。
+This feature reuses `GET /admin/health` and the dashboard's existing polling. It adds no dependencies, write endpoints or authentication system.
 
-## 数据含义
+## Data Semantics
 
-- `stats.active`：本进程仍在执行的请求尝试。每行包含 `request_id`、`session`、`alias`、`provider`、`model`、`started_at`、`elapsed_s`、`stream`、`phase`、`reason`。`phase` 为 `requesting` 或 `streaming`。provider/model 是网关实际选中的调用目标，不是上游自报身份的独立证明。
-- 请求阶段包括连接、等待上游响应；流式请求必须持续到消费结束、失败或取消才移除。失败换腿不得遗留旧目标；并发请求分别展示。
-- `stats.recent` 保持兼容，只用于明确标注的“最近成功调用”。配置首选、粘滞绑定、已完成请求都不能冒充运行中请求。
-- 空的 `active` 表示当前没有运行中调用；缺少字段、读取失败或旧版本接口表示状态未知，不得当作空闲。
-- 这里只展示路由与生命周期元数据，不展示提示词、消息内容、凭据或完整请求体。
+- `stats.active`: request attempts still executing in this process. Each row contains `request_id`, `session`, `alias`, `provider`, `model`, `started_at`, `elapsed_s`, `stream`, `phase` and `reason`. `phase` is `requesting` or `streaming`. The provider/model is the call target the gateway actually selected; it is not independent proof of the identity the upstream reports for itself.
+- The request phase covers connecting and waiting for the upstream response. A streaming request must stay listed until consumption finishes, fails or is cancelled. A failover leg must not leave the old target behind; concurrent requests are shown separately.
+- `stats.recent` stays compatible and is used only for the clearly labelled "recent successful calls". A configured preference, a sticky binding or a completed request must not pose as a running request.
+- An empty `active` means no call is currently running. Missing fields, a read failure or an old-version endpoint mean the state is unknown and must not be treated as idle.
+- Only routing and lifecycle metadata are shown here. Prompts, message content, credentials and full request bodies are never shown.
 
-## 前端行为
+## Frontend Behavior
 
-仪表盘 `/dashboard` 用简洁文本行展示调用别名、实际渠道与模型，沿用约 5 秒轮询；API 另提供请求阶段和已运行时长供排障，不为这次展示额外构建图表或渲染框架。空闲、读取失败和初始加载分别显示文字状态。最近成功调用必须与运行中调用分开标注。动态值经 DOM `innerText` 写入，不作为 HTML 解释。
+The `/dashboard` page shows the call alias, the actual channel and the model as concise text rows, reusing the existing poll of about 5 seconds. The API additionally provides the request phase and elapsed time for troubleshooting; no charts or rendering framework are built for this display. Idle, read-failure and initial-loading states each have a text status. Recent successful calls must be labelled separately from running calls. Dynamic values are written through DOM `innerText` and never interpreted as HTML.
 
-另每秒检查健康快照时间：超过 15 秒没有成功刷新，将当前调用改为“运行状态已过期”，同时显示上次成功读取时间，不继续把旧调用称作运行中。健康读取失败显示失败而非空闲；恢复后用新快照替换。这里的“网关在线”仅表示最近一次健康接口读取成功，不保证所有上游均健康。
+The page also checks the age of the health snapshot every second. If it has not refreshed successfully for more than 15 seconds, the current call changes to "Running status expired" and shows the time of the last successful read; it no longer calls the old call running. A failed health read shows a failure rather than idle, and a new snapshot replaces it after recovery. Here "Gateway online" only means the most recent health read succeeded; it does not guarantee that every upstream is healthy.
 
-检查健康接口 HTTP 状态，不再把收到任意 JSON 等同于“100% 正常”。当前模型、最近成功模型与在线状态的展示不能依赖额度接口成功；读取失败立即清除旧活动文本，恢复后再展示新的活动或空闲，额度失败不抹掉这些健康结果。较旧健康请求的成功或失败均不得覆盖这三个区域的新结果。动态字符串必须转义，小屏允许表格内部滚动而非整页溢出。
+The health endpoint's HTTP status is checked; receiving any JSON no longer counts as "100% healthy". The current model, the most recent successful model and the online status must not depend on the quota endpoint succeeding. A read failure immediately clears the old activity text, and new activity or idle is shown after recovery; a quota failure does not erase these health results. The success or failure of an older health request must never overwrite newer results in these three areas. Dynamic strings must be escaped, and on small screens the table may scroll internally instead of overflowing the whole page.
 
-前端聚焦回归：`node --test tests/test_dashboard_activity.mjs`，执行真实页面脚本而非替代渲染器；覆盖 active/recent、未知/空闲、动态字符串安全，以及健康 HTTP 失败、恢复和额度异常隔离。
+Focused frontend regression: `node --test tests/test_dashboard_activity.mjs`. It runs the real page script rather than a substitute renderer and covers active/recent, unknown/idle, dynamic-string safety, health HTTP failure and recovery, and quota-error isolation.
 
-## 验收与故障处理
+## Acceptance and Failure Handling
 
-聚焦测试使用临时配置、临时账本和假上游，不消费生产模型额度。必须覆盖并发、失败换腿、流消费期间可见、结束/异常/取消/显式关闭后的清理，以及前端活动/空闲/未知/失败恢复/乱序轮询/HTML 转义。
+The focused tests use a temporary config, a temporary ledger and a fake upstream, and consume no production model quota. They must cover concurrency, failover, visibility while a stream is being consumed, cleanup after completion, error, cancellation and explicit close, and on the frontend active/idle/unknown/failure recovery/out-of-order polling/HTML escaping.
 
-空 SSE 响应应被记录为 502 `server_error`，释放冻结并走既有重试链，不能记成 200 成功。流一旦已向客户端输出，不允许通过换渠道拼接答案。
+An empty SSE response must be recorded as 502 `server_error`, release the freeze and follow the existing retry chain; it must not be recorded as a 200 success. Once a stream has produced output to the client, the answer must not be stitched together by switching channels.
 
-源码变更不会自动进入已运行的服务。先在隔离实例验收；生产发布与重启沿用既有 staging 流程和批准边界，不在功能开发期间悄悄切换路由或重启生产。
+Source changes do not automatically reach a running service. Accept them on an isolated instance first. Production release and restart follow the existing staging process and approval boundaries; do not quietly switch routing or restart production during feature development.
 
-回退仅撤销本功能的活动记录、展示及对应测试，不恢复空 SSE 伪成功，不改已有模型池、密钥或费用边界。
+Rollback only reverts this feature's activity records, display and matching tests. It does not restore the false success for empty SSE and does not change the existing model pools, keys or cost boundaries.
 
-## 参考与选择
+## References and Choices
 
-- LiteLLM 日志文档：<https://docs.litellm.ai/docs/proxy/logging>
-- LiteLLM 请求计数生命周期实现：<https://github.com/BerriAI/litellm/blob/main/litellm/proxy/hooks/parallel_request_limiter.py>
+- LiteLLM logging docs: <https://docs.litellm.ai/docs/proxy/logging>
+- LiteLLM request-count lifecycle implementation: <https://github.com/BerriAI/litellm/blob/main/litellm/proxy/hooks/parallel_request_limiter.py>
 
-2026-11-10 已通过本机代理读取上述公开资料，并查询 GitHub 仓库搜索。采用生命周期开始/结束计数的设计参考；不引入 LiteLLM 本体，因为本仓已有路由、请求流水、健康接口和前端轮询。WebSearch 工具本轮返回 API 错误，GitHub 匿名代码搜索要求认证；未把这些失败解释为“没有可用方案”。
+On 2026-11-10 the public material above was read through the local proxy and a GitHub repository search was run. The design borrows the idea of counting at lifecycle start and end; LiteLLM itself is not introduced, because this repository already has routing, a request ledger, a health endpoint and frontend polling. The WebSearch tool returned an API error in that round, and GitHub anonymous code search requires authentication; neither failure was interpreted as "no usable solution exists".

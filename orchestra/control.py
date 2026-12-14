@@ -1,17 +1,17 @@
-"""控制面（Control Plane）：把生命周期读数变成**事件**。
+"""Control plane: turn lifecycle readings into events.
 
-和路由的关系：**单向**。控制面读 quota/breaker/lifecycle，产物只有事件；
-它⛔不参与选渠道、⛔不修改任何额度状态。这样「提醒」这条链上任何一处出问题
-都不会让请求走错路 —— 反过来，请求路径上的抖动也不会让提醒乱叫。
+Dependency is one-way: read quota/breaker/lifecycle and produce events only;
+never select channels or alter quota. Notification failures cannot misroute requests,
+and request-path instability must not create spurious alerts.
 
-状态机里唯一有记忆的东西是「上一次是什么」：
-- `_prev[provider]` —— 用来判转移（恢复、池容量回升）；
-- `_tier_done`     —— 到期预警逐档只发一次（更宽的档在跨过时一并销账）；
-- `_payg_since`    —— 连续处于兜底档多久（决定要不要补一次提醒）。
+Retain only previous state for:
+- `_prev[provider]` — recovery and restored-capacity transitions;
+- `_tier_done`     — once-per-tier expiration warnings, retiring broader tiers already crossed;
+- `_payg_since`    — sustained fallback duration before another reminder.
 
-⚠️ 去重放在**这里**而不是 EventBus：跨档销账（T-7d 的档在 T-2d 才启动时
-应该被直接销掉、不发）需要在「不投递」的前提下记一笔，EventBus 的 `once`
-没有这个语义。
+Deduplicate here rather than EventBus: crossing tiers without delivery (such as starting at T-2d
+and retiring T-7d) requires bookkeeping before any event submission; EventBus `once`
+has no such semantics.
 """
 from __future__ import annotations
 
@@ -41,9 +41,9 @@ from .events import (
 from .lifecycle import ACTIVE, BAD, DRAINING, EXHAUSTED, EXPIRED, Lifecycle, day_start
 from .types import ControlConfig, ProviderSpec
 
-# 兜底档持续这么久还没回 Plan，就再提醒一次（不是每个请求都提醒）
+# Remind again after sustained fallback without Plan recovery, not on every request.
 PAYG_REPEAT_S = 1800.0
-# 额度吃紧的提醒冷却：同一 provider 一小时最多一条
+# Low-quota alerts: at most one per provider per hour.
 QUOTA_LOW_COOLDOWN_S = 3600.0
 
 
@@ -67,15 +67,15 @@ class ControlPlane:
         self._last_provider = False
         self.ticks = 0
 
-    # ------------------------------------------------------------------ 规格
+    # ------------------------------------------------------------------ Specifications
 
     def specs(self) -> list[ProviderSpec]:
         return list(self.cfg.providers.values())
 
-    # ------------------------------------------------------------------ 一次巡检
+    # ------------------------------------------------------------------ One inspection
 
     def tick(self, now: float | None = None) -> list[Event]:
-        """跑一轮。返回本轮**真的投递出去**的事件（测试与看板都读它）。"""
+        """Run one pass and return only events actually delivered, consumed by tests/dashboard."""
         now = time.time() if now is None else now
         self.ticks += 1
         out: list[Event] = []
@@ -92,15 +92,15 @@ class ControlPlane:
         prev = self._prev.get(spec.id)
         self._prev[spec.id] = st.status
 
-        # 恢复：先清去重记忆，再报。⛔ 顺序反了会把「恢复了」也一起静音掉。
+        # Recovery clears deduplication before reporting, or the recovery itself would be silenced.
         if prev is not None and prev in BAD and st.status == ACTIVE:
             self.bus.forget(spec.id)
             self._tier_done = {k for k in self._tier_done if not k.startswith(f"{spec.id}:")}
             ev = self._fire(
                 PROVIDER_RECOVERED,
                 INFO,
-                f"已恢复（原状态 {prev}），新会话将重新进入 Plan 池；"
-                f"已在兜底档上的老会话**不强迁**（它的缓存建在那边）",
+                f"Recovered (previous state {prev}); new sessions reenter the Plan pool;"
+                f"existing fallback sessions are not forcibly moved because their caches live there",
                 spec.id,
                 {"prev": prev, "headroom": st.headroom},
             )
@@ -111,7 +111,7 @@ class ControlPlane:
             ev = self._fire(
                 PLAN_EXPIRED,
                 CRITICAL,
-                "订阅已到期，已从新会话池摘除；请求将自动走下一个可用渠道",
+                "Subscription expired; removed from new-session pool, requests use the next available channel",
                 spec.id,
                 {"expires_at": st.expires_at},
                 once="expired",
@@ -127,7 +127,7 @@ class ControlPlane:
             ev = self._fire(
                 QUOTA_EXHAUSTED,
                 WARNING,
-                "额度已耗尽（headroom=0），本渠道已摘除",
+                "Quota exhausted (headroom=0); channel removed",
                 spec.id,
                 {"headroom": st.headroom},
                 once=f"exhausted:{int(day_start(now))}",
@@ -138,8 +138,8 @@ class ControlPlane:
             ev = self._fire(
                 QUOTA_LOW,
                 WARNING,
-                f"额度吃紧 headroom={st.headroom:.4f} < {self.control.drain_headroom:.4f}，"
-                f"不再接**新**会话（已有会话照跑，避免重付缓存）",
+                f"Low quota headroom={st.headroom:.4f} < {self.control.drain_headroom:.4f}, "
+                f"; no new sessions, existing sessions continue to preserve cache",
                 spec.id,
                 {"headroom": st.headroom},
                 once="low",
@@ -155,10 +155,10 @@ class ControlPlane:
         return out
 
     def _tick_expiry(self, spec: ProviderSpec, st: Any, now: float) -> Event | None:
-        """到期预警逐档一次。
+        """Expiration warnings once per tier.
 
-        跨档销账：若进程在 T-2d 才启动，规则上 T-7d 与 T-3d 两档同时「已越过」，
-        但⛔不能连发两条 —— 只发最紧的那一档，并把更宽的档直接记为已发。
+        If startup occurs at T-2d, both T-7d and T-3d were crossed;
+        notify only the tightest tier and mark broader tiers retired without delivery.
         """
         if st.expires_in_s is None:
             return None
@@ -173,12 +173,12 @@ class ControlPlane:
             return None
         level = CRITICAL if tightest <= 3600 else (WARNING if tightest <= 86400 else NOTICE)
         span = st.expires_in_s
-        human = f"{span / 3600.0:.1f} 小时" if span < 86400 else f"{span / 86400.0:.1f} 天"
+        human = f"{span / 3600.0:.1f} hours" if span < 86400 else f"{span / 86400.0:.1f} days"
         return self._fire(
             PLAN_EXPIRING,
             level,
-            f"还有 {human} 到期（{time.strftime('%Y-%m-%d %H:%M', time.localtime(st.expires_at))}）；"
-            f"到期后本渠道自动摘除，服务不停",
+            f"Expires in {human} (at{time.strftime('%Y-%m-%d %H:%M', time.localtime(st.expires_at))}); "
+            f"); the channel is removed at expiration without stopping the service",
             spec.id,
             {"expires_in_s": st.expires_in_s, "tier": tightest},
             once=f"expiry_{tightest}",
@@ -191,8 +191,8 @@ class ControlPlane:
         return self._fire(
             FORECAST_LOW,
             NOTICE,
-            f"按最近 {fc.lookback_s / 3600.0:.0f}h 的消耗速度（{fc.burn_per_s * 86400:.4g}/天）"
-            f"预计 {fc.eta_s / 86400.0:.1f} 天后耗尽",
+            f"At the last {fc.lookback_s / 3600.0:.0f}h burn rate ({fc.burn_per_s * 86400:.4g}/day)"
+            f"Estimated exhaustion in {fc.eta_s / 86400.0:.1f} days",
             spec.id,
             {"eta_s": fc.eta_s, "burn_per_s": fc.burn_per_s, "remaining": fc.remaining},
             once="eta",
@@ -208,8 +208,8 @@ class ControlPlane:
             ev = self._fire(
                 POOL_CAPACITY_LOW,
                 WARNING,
-                f"Plan 池只剩 {cap.usable_plans}/{cap.total_plans} 个能接新会话（{breakdown}）。"
-                f"此刻服务正常，但离「只剩兜底档」不远了：建议续费或增加 Plan",
+                f"Plan pool has only {cap.usable_plans}/{cap.total_plans} providers accepting new sessions ({breakdown}). "
+                f"Service is healthy now but nearing fallback-only operation; renew or add a Plan",
                 None,
                 {"usable": cap.usable_plans, "total": cap.total_plans, "by_status": cap.by_status},
             )
@@ -217,16 +217,16 @@ class ControlPlane:
                 out.append(ev)
         self._pool_low = low
 
-        # 只剩一个可用渠道（含兜底）⇒ 单点故障。比「已进兜底」更该提醒：
-        # 进兜底说明还有得用，只剩一个是「再坏一个就全停」。
+        # One usable channel including fallback is a single point of failure:
+        # fallback still offers service, while one more failure with a sole channel stops everything.
         total_usable = cap.usable_plans + cap.payg_usable
         solo = total_usable <= 1
         if solo and not self._last_provider:
             ev = self._fire(
                 LAST_PROVIDER,
                 CRITICAL,
-                f"全系统只剩 {total_usable} 个可用渠道（Plan 可用 {cap.usable_plans}，"
-                f"兜底可用 {cap.payg_usable}）。它一旦余额/网络出问题，Agent 立刻完全不可用",
+                f"Only {total_usable} usable channels remain system-wide (Plan: {cap.usable_plans}, "
+                f"fallback: {cap.payg_usable}); balance/network failure would make the Agent unavailable",
                 None,
                 {"usable_plans": cap.usable_plans, "payg_usable": cap.payg_usable},
             )
@@ -236,7 +236,7 @@ class ControlPlane:
         return out
 
     def _tick_payg(self, specs: list[ProviderSpec], now: float) -> list[Event]:
-        """兜底档的当日消费阈值。软上限只提醒，硬上限按 mode 决定（见 PaygLimits）。"""
+        """Daily fallback spending thresholds: soft limits warn; hard-limit behavior follows mode (see PaygLimits)."""
         out: list[Event] = []
         pl = self.control.payg
         if pl.daily_soft_limit_usd is None and pl.daily_hard_limit_usd is None:
@@ -250,8 +250,8 @@ class ControlPlane:
                 ev = self._fire(
                     PAYG_COST_HIGH,
                     WARNING,
-                    f"当日消费 ${spend:.6g} 已达软上限 ${pl.daily_soft_limit_usd:.6g}"
-                    + ("" if pl.mode == "availability_first" else "（mode=cost_first）"),
+                    f"Daily spend ${spend:.6g} reached soft limit ${pl.daily_soft_limit_usd:.6g}"
+                    + ("" if pl.mode == "availability_first" else "(mode=cost_first)"),
                     spec.id,
                     {"spend_today": spend, "limit": pl.daily_soft_limit_usd, "which": "soft"},
                     once=f"payg_soft:{day}",
@@ -263,9 +263,9 @@ class ControlPlane:
                 ev = self._fire(
                     PAYG_COST_HIGH,
                     CRITICAL,
-                    f"当日消费 ${spend:.6g} 已达硬上限 ${pl.daily_hard_limit_usd:.6g}；"
-                    + ("已开始拒绝兜底请求（mode=cost_first）" if blocked
-                       else "按 availability_first 仍在放行，仅告警"),
+                    f"Daily spend ${spend:.6g} reached hard limit ${pl.daily_hard_limit_usd:.6g}; "
+                    + ("Fallback requests are now rejected (mode=cost_first)" if blocked
+                       else "availability_first continues admission with alerts only"),
                     spec.id,
                     {"spend_today": spend, "limit": pl.daily_hard_limit_usd,
                      "which": "hard", "blocking": blocked},
@@ -275,7 +275,7 @@ class ControlPlane:
                     out.append(ev)
         return out
 
-    # ------------------------------------------------------------------ 请求侧入口
+    # ------------------------------------------------------------------ Request-side entry
 
     def note_request(
         self,
@@ -285,15 +285,15 @@ class ControlPlane:
         is_fallback: bool = True,
         plan_rejections: tuple[str, ...] = (),
     ) -> Event | None:
-        """记录**从 Plan 失败后进入兜底**的请求，不记录显式 PAYG 别名。
+        """Record fallback after Plan failures, not explicit PAYG aliases.
 
-        从请求路径调用 ⇒ 只允许 O(1) 内存操作与入队，⛔ 不许有网络或磁盘。
-        （`plan_rejections` 是路由层算好的字符串，这里只是搬运，不产生 IO。）
+        Called on the request path: O(1) memory operations/enqueue only, no network or disk.
+        (`plan_rejections` is a precomputed routing string, transferred here without I/O.)
 
-        ⚠️ 「当前可用 Plan N/M」是**池子**的读数，⛔ 不是**本次请求候选集**的读数：
-        两者可以同时为「9/9」与「一条都用不上」（能力不符 / 本次已失败 / 熔断…）。
-        只印前者，读告警的人看到的就是「还有一堆额度却在烧兜底」这种查不出病因的
-        句子 —— 所以这里必须把**逐条落选理由**一并印出来。
+        Available Plan N/M describes the pool, not this request’s eligible candidates:
+        a pool may be 9/9 while none match capability, prior failures or breaker state.
+        Reporting only the pool would misleadingly imply available quota while spending cash,
+        so include each candidate’s rejection reason.
         """
         now = time.time() if now is None else now
         if spec.is_plan or spec.is_free:
@@ -306,14 +306,14 @@ class ControlPlane:
             self._payg_since = now
             self._payg_repeat_at = now + PAYG_REPEAT_S
             cap = self.lifecycle.pool(self.specs(), now)
-            why = "；".join(plan_rejections) or "（未记录落选理由）"
+            why = "; ".join(plan_rejections) or "(no rejection reasons recorded)"
             return self._fire(
                 PAYG_ENTERED,
                 CRITICAL,
-                f"已进入兜底档 {spec.id}：现在每个 token 都在产生额外现金成本。"
-                f"当前可用 Plan {cap.usable_plans}/{cap.total_plans}。"
-                f"Plan 腿逐条落选原因：{why}。"
-                f"建议续费已有 Plan 或增加新的 Plan",
+                f"Entered fallback tier {spec.id}: every token now incurs additional cash cost."
+                f"Currently available Plans {cap.usable_plans}/{cap.total_plans}. "
+                f"Plan rejection reasons by candidate:{why}. "
+                f"Renew an existing Plan or add another",
                 spec.id,
                 {
                     "usable_plans": cap.usable_plans,
@@ -327,26 +327,26 @@ class ControlPlane:
             return self._fire(
                 PAYG_ENTERED,
                 WARNING,
-                f"已在兜底档连续运行 {mins:.0f} 分钟，Plan 池仍未恢复",
+                f"Fallback has run continuously for {mins:.0f} minutes without Plan-pool recovery",
                 spec.id,
                 {"payg_since": self._payg_since},
             )
         return None
 
     def note_auth_failure(self, spec: ProviderSpec, detail: str = "") -> Event | None:
-        """鉴权失败单列一类：它⛔不会被熔断计数（改 key 才行），最容易被静默吞掉。"""
+        """Classify authentication failures separately: they are not breaker-counted and require configuration repair."""
         return self._fire(
             AUTH_FAILED,
             CRITICAL,
-            f"鉴权失败：{detail or '上游拒绝了这个 key'}。"
-            f"换 key 之前本渠道会一直被跳过 —— 这是配置问题，不是网络抖动",
+            f"Authentication failed:{detail or 'Upstream rejected this key'}. "
+            f"Channel remains skipped until the key is changed; configuration failure, not a transient network issue",
             spec.id,
             {"detail": detail},
             once="auth",
             cooldown_s=3600.0,
         )
 
-    # ------------------------------------------------------------------ 看板
+    # ------------------------------------------------------------------ Dashboard
 
     def snapshot(self, now: float | None = None) -> dict[str, Any]:
         now = time.time() if now is None else now
@@ -377,9 +377,9 @@ class ControlPlane:
     def _pool_forecast(
         self, specs: list[ProviderSpec], now: float, lookback_s: float = 86400.0
     ) -> dict[str, Any] | None:
-        """池级 ETA。⛔ 只在**单位一致**时给数：meter 或窗口表不同的 Plan 各有各的
-        量纲（一个是美元等价值、一个是 credit 数），把 remaining 相加得到的数
-        看起来像读数、实际没有定义。不一致就返回 None 并把原因写出来。
+        """Pool ETA requires matching units: different meters/windows may use dollar-equivalents
+        or credits, whose summed remaining values are undefined.
+        Return None with an explanation when incompatible.
         """
         plans = [s for s in specs if s.is_plan and s.windows]
 
@@ -390,16 +390,16 @@ class ControlPlane:
             )
 
         if not plans:
-            return {"eta_s": None, "reason": "池里没有带额度窗口的 Plan"}
+            return {"eta_s": None, "reason": "Pool contains no Plans with quota windows"}
         if len({sig(s) for s in plans}) > 1:
             return {
                 "eta_s": None,
-                "reason": "池内 Plan 的 meter/窗口口径不一致 ⇒ 额度单位不可相加，池级 ETA 无定义",
+                "reason": "Pool Plan meters/windows differ; quota units cannot be summed and pool ETA is undefined",
             }
-        # ⛔ 按**账本键**去重，且放在口径检查**之后**：口径是每条腿各自声明的，
-        # 先让「同一个账号的两条腿口径不同」在这里也露出破绽。同一个账号的多条
-        # 协议腿读的是同一本账，不去重就把这个账号的已用与消耗各数两遍 ——
-        # 池级剩余被估小、burn 被估大，ETA 直接缩水一半。
+        # Deduplicate ledger keys after compatibility checks, exposing incompatible declarations even
+        # across protocol legs of the same account. They read the same ledger; counting both
+        # doubles usage/burn, underestimates remaining quota
+        # and can halve pool ETA incorrectly.
         bodies: dict[str, ProviderSpec] = {}
         for s in plans:
             bodies.setdefault(s.ledger_key, s)
@@ -424,10 +424,10 @@ class ControlPlane:
             "burn_per_s": burn,
             "eta_s": eta,
             "per_window_remaining": per_window,
-            "reason": "" if burn > 0 else "最近无消耗 ⇒ 外推无定义",
+            "reason": "" if burn > 0 else "No recent consumption; extrapolation undefined",
         }
 
-    # ------------------------------------------------------------------ 内部
+    # ------------------------------------------------------------------ Internals
 
     def _fire(
         self,
@@ -441,28 +441,28 @@ class ControlPlane:
         cooldown_s: float | None = None,
     ) -> Event | None:
         ev = Event(kind, level, message, provider, detail or {}, time.time())
-        # `emit` 的返回值是「本次真的投递了吗」—— 被去重挡掉就返回 None，
-        # 否则调用方会把「静音了一次」当成「发了一条」。
+        # `emit` returns whether an event was actually delivered; deduplicated events return None,
+        # preventing callers from counting a silenced event as delivery.
         return ev if self.bus.emit(ev, once=once, cooldown_s=cooldown_s) else None
 
 
 def run_loop(control: ControlPlane, stop: threading.Event, tick_s: float | None = None) -> None:
-    """控制循环。跑在**单独线程**里（见 app.py），Tick 里的 sqlite 读是安全的
-    （Ledger 自带锁 + check_same_thread=False），但它仍然不该和请求线程抢
-    GIL/磁盘，所以一整轮的错误在这里被吞掉并记一笔 —— 巡检失败⛔ 不能把
-    服务带下去。
+    """The control loop runs in a separate thread (app.py). SQLite reads are thread-safe
+    with Ledger locking/check_same_thread=False, but should not compete with request handling
+    for GIL/disk. Log whole-pass errors rather than letting inspection failures
+    stop the service.
     """
     interval = tick_s or control.control.tick_s
     while not stop.is_set():
         try:
             control.tick()
         except Exception as exc:  # noqa: BLE001
-            control.bus.errors.append(f"tick 失败: {type(exc).__name__}: {exc}")
+            control.bus.errors.append(f"tick failed: {type(exc).__name__}: {exc}")
             del control.bus.errors[:-20]
         stop.wait(interval)
 
 
-# 供 /admin/lifecycle 与 CLI 复用的状态词顺序（看板按这个顺序分组，稳定输出）
+# Stable state ordering shared by /admin/lifecycle and CLI dashboard grouping.
 STATUS_ORDER: tuple[str, ...] = (ACTIVE, DRAINING, "expiring_soon", EXHAUSTED, "cooldown", EXPIRED)
 
 

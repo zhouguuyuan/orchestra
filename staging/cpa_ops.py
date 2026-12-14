@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""CPA v8 运行接线的最小工具：候选配置 CAS 改写 + 受管 runtime serve。
+"""Minimal tool for CPA v8 runtime wiring: candidate configuration CAS rewrite + managed runtime serve.
 
-边界（⛔ 不要扩写成通用发布框架）：
+Boundaries (⛔ do not grow this into a general release framework):
 
-  · `candidate` 只做一件事：在既有候选 YAML 上把四条迁移 provider 指到
-    manifest 声明的私有 CPA runtime，并复用
-    `orchestra.model_management.candidate_lock` 的跨进程 flock 做
-    「读 → CAS → 改 → GatewayConfig 校验 → 原子替换」。不改 live，不打印秘密。
-  · `serve` 是 systemd 直接管理的 wrapper：先调用 staging/cpa_runtime.py 的
-    `materialize`（CLI 是稳定边界），再校验 manifest 的固定端口与二进制 SHA，
-    然后用**最小环境**启动 CPA binary。每 60s 与退出时调用 `checkpoint`，
-    full 模式下自动校验收编新 Codex；残留 runtime 在 materialize 前先回收。
-    摘要只写 `<runtime-root>/checkpoint.json`；manifest 仅允许 helper 归因过的
-    配置哈希/轮换标记及新 Codex 身份摘要变化。checkpoint 失败先停子进程再非零退出。
-  · 不实现 OAuth 刷新、不清理未知 runtime 文件、不按端口杀别的服务。
+    · `candidate` does exactly one thing: on an existing candidate YAML, point the four migration providers at
+        the private CPA runtime declared by the manifest, and reuse the cross-process flock of
+        `orchestra.model_management.candidate_lock` to do
+        "read -> CAS -> rewrite -> GatewayConfig validation -> atomic replace". It does not touch live and prints no secrets.
+    · `serve` is the wrapper managed directly by systemd: it first calls `materialize` of staging/cpa_runtime.py
+        (the CLI is the stable boundary), then validates the manifest's fixed port and binary SHA,
+        then starts the CPA binary with a **minimal environment**. Every 60s and on exit it calls `checkpoint`,
+        and in full mode automatically validates and adopts new Codex accounts; a leftover runtime is reclaimed before materialize.
+        The summary is written only to `<runtime-root>/checkpoint.json`; the manifest permits only helper-attributed
+        config hash/rotation markers and new Codex identity digest changes. On checkpoint failure the child is stopped first, then the wrapper exits non-zero.
+    · It does not implement OAuth refresh, does not clean unknown runtime files, and does not kill other services by port.
 """
 from __future__ import annotations
 
@@ -34,8 +34,8 @@ import threading
 import time
 from pathlib import Path
 
-# 校验必须复用**本仓库**的 loader；显式插入 repo root，不依赖旧 venv 的
-# editable 映射（那可能指向另一份代码）。插入要在 import orchestra 之前。
+# Validation must reuse **this repository's** loader; insert the repo root explicitly and do not depend on the legacy venv's
+# editable mapping (which may point to another copy of the code). The insert must happen before importing orchestra.
 _GATEWAY_ROOT = Path(__file__).resolve().parents[1]
 if str(_GATEWAY_ROOT) not in sys.path:
     sys.path.insert(0, str(_GATEWAY_ROOT))
@@ -51,7 +51,7 @@ from orchestra.model_management import (  # noqa: E402
 from staging.cpa_runtime import runtime_lock  # noqa: E402
 
 FIXED_PORT = 18317
-# runtime client.env 提供的 CPA client key 变量名；helper 最终定名后在此对齐。
+# Variable name of the CPA client key provided by runtime client.env; align here once the helper settles the final name.
 CPA_CLIENT_KEY_ENV = "CPA_V8_KEY"
 CODEX_PROVIDERS = ("cliproxy_codex", "cliproxy_codex_anthropic")
 # CPA keeps only the Google Opus leg.  Gemini 4 Hydrogen belongs to SeatMux,
@@ -79,7 +79,7 @@ GOOGLE_GROUP = "google"
 CHECKPOINT_INTERVAL_S = 60.0
 TERMINATE_TIMEOUT_S = 30.0
 HELPER_TIMEOUT_S = 120.0
-# checkpoint 摘要的固定私有落点（相对 --runtime-root）。绝不能指向 manifest。
+# Fixed private location of the checkpoint summary (relative to --runtime-root). It must never point at the manifest.
 CHECKPOINT_FILENAME = "checkpoint.json"
 
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -99,14 +99,14 @@ _MANIFEST_FIELDS = (
 
 
 class OpsError(RuntimeError):
-    """可安全打印到 stderr 的确定性失败，CLI 返回 2。"""
+    """Deterministic failure that is safe to print to stderr; the CLI returns 2."""
 
 
 class OpsTransientError(OpsError):
-    """超时、进程启动或 vault 暂不可用；CLI 返回 1，允许 systemd 重试。"""
+    """Timeout, process start or vault temporarily unavailable; the CLI returns 1 and systemd may retry."""
 
 
-# --------------------------------------------------------------------------- 基础工具
+# --------------------------------------------------------------------------- basic tools
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -123,7 +123,7 @@ def _sha256_file(path: Path) -> str:
 
 def _expect_sha(value: object, label: str) -> str:
     if not isinstance(value, str) or not _HEX64.fullmatch(value):
-        raise OpsError(f"{label} 必须是 64 位小写十六进制 sha256")
+        raise OpsError(f"{label} must be a 64-character lowercase hexadecimal sha256")
     return value
 
 
@@ -132,109 +132,109 @@ def _normalize_path(value: str) -> str:
 
 
 def load_manifest(path: str | Path) -> dict:
-    """读取并做字段存在性检查；不打印任何凭据内容。"""
+    """Read and check that the fields exist; never print any credential content."""
     manifest_path = Path(path)
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise OpsError(f"manifest 不存在：{manifest_path}") from None
+        raise OpsError(f"manifest does not exist: {manifest_path}") from None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        raise OpsError("manifest 无法读取或不是合法 JSON") from None
+        raise OpsError("manifest is unreadable or not valid JSON") from None
     if not isinstance(raw, dict):
-        raise OpsError("manifest 顶层必须是 object")
+        raise OpsError("manifest top level must be an object")
     missing = [name for name in _MANIFEST_FIELDS if name not in raw]
     if missing:
-        raise OpsError(f"manifest 缺字段：{', '.join(missing)}")
+        raise OpsError(f"manifest is missing fields: {', '.join(missing)}")
     return raw
 
 
 def _runtime_dir(manifest: dict) -> Path:
     value = manifest.get("runtime_dir")
     if not isinstance(value, str) or not Path(value).is_absolute():
-        raise OpsError("manifest.runtime_dir 必须是非空绝对路径")
+        raise OpsError("manifest.runtime_dir must be a non-empty absolute path")
     return Path(value).expanduser().resolve()
 
 
 def _manifest_port(manifest: dict) -> int:
     value = manifest.get("port")
     if isinstance(value, bool) or not isinstance(value, int) or value != FIXED_PORT:
-        raise OpsError(f"manifest.port 必须是固定端口 {FIXED_PORT}")
+        raise OpsError(f"manifest.port must be the fixed port {FIXED_PORT}")
     return value
 
 
 def _manifest_google(manifest: dict, *, allow_empty: bool = False) -> dict:
-    """校验并返回资格映射：enabled accounts + 每账号的模型排除。
+    """Validate and return the eligibility mapping: enabled accounts + per-account model exclusions.
 
-    ``model_exclusions`` 必须显式存在且与 ``accounts`` 同键；缺失即失败，
-    绝不把「manifest 没写排除」解释成「没有排除」。
+    ``model_exclusions`` must be explicitly present and have the same keys as ``accounts``; if missing it fails,
+    and "the manifest did not write exclusions" is never interpreted as "there are no exclusions".
     """
     google = manifest.get("google")
     if not isinstance(google, dict):
-        raise OpsError("manifest.google 必须是 object")
+        raise OpsError("manifest.google must be an object")
     if google.get("group") != GOOGLE_GROUP:
-        raise OpsError(f"manifest.google.group 必须是 {GOOGLE_GROUP!r}")
+        raise OpsError(f"manifest.google.group must be {GOOGLE_GROUP!r}")
     accounts = google.get("accounts")
     if not isinstance(accounts, dict) or (not accounts and not allow_empty):
-        raise OpsError("manifest.google.accounts 必须是非空映射")
+        raise OpsError("manifest.google.accounts must be a non-empty mapping")
     for prefix, filename in accounts.items():
         if not isinstance(prefix, str) or not prefix:
-            raise OpsError("manifest.google.accounts 的 prefix 必须是非空字符串")
+            raise OpsError("the prefix of manifest.google.accounts must be a non-empty string")
         if not isinstance(filename, str) or not filename:
-            raise OpsError("manifest.google.accounts 的 filename 必须是非空字符串")
+            raise OpsError("the filename of manifest.google.accounts must be a non-empty string")
     exclusions = google.get("model_exclusions")
     if not isinstance(exclusions, dict):
         raise OpsError(
-            "manifest.google.model_exclusions 必须显式给出（可为空列表）；未修改"
+            "manifest.google.model_exclusions must be given explicitly (may be an empty list); unchanged"
         )
     if set(exclusions) != set(accounts):
         raise OpsError(
-            "manifest.google.model_exclusions 的 prefix 必须与 enabled accounts 完全一致；未修改"
+            "the prefixes of manifest.google.model_exclusions must exactly match the enabled accounts; unchanged"
         )
     for prefix, models in exclusions.items():
         if not isinstance(models, list) or any(
             not isinstance(model, str) or not model for model in models
         ):
             raise OpsError(
-                f"manifest.google.model_exclusions[{prefix!r}] 必须是模型名列表；未修改"
+                f"manifest.google.model_exclusions[{prefix!r}] must be a list of model names; unchanged"
             )
     return google
 
 
 def _manifest_codex(manifest: dict, *, allow_empty: bool = False) -> dict | None:
-    """校验可选的 ``manifest.codex`` 段；缺失时返回 None 以兼容旧 manifest。"""
+    """Validate the optional ``manifest.codex`` section; return None when missing for compatibility with old manifests."""
     if "codex" not in manifest:
         return None
     codex = manifest.get("codex")
     if not isinstance(codex, dict):
-        raise OpsError("manifest.codex 必须是 object")
+        raise OpsError("manifest.codex must be an object")
     if "group" in codex and codex.get("group") != CODEX_GROUP:
-        raise OpsError(f"manifest.codex.group 必须是 {CODEX_GROUP!r}")
+        raise OpsError(f"manifest.codex.group must be {CODEX_GROUP!r}")
     accounts = codex.get("accounts")
     if not isinstance(accounts, dict):
-        raise OpsError("manifest.codex.accounts 必须是 mapping")
+        raise OpsError("manifest.codex.accounts must be a mapping")
     if not allow_empty and not accounts:
-        raise OpsError("manifest.codex.accounts 必须是非空映射；未修改")
+        raise OpsError("manifest.codex.accounts must be a non-empty mapping; unchanged")
     seen_files: set[str] = set()
     for prefix, filename in accounts.items():
         if not isinstance(prefix, str) or not _CLIPROXY_PREFIX_RE.fullmatch(prefix):
-            raise OpsError("manifest.codex.accounts 的 prefix 不合法")
+            raise OpsError("the prefix of manifest.codex.accounts is invalid")
         if not isinstance(filename, str) or not filename \
                 or filename in {".", ".."} or "/" in filename or "\\" in filename:
-            raise OpsError("manifest.codex.accounts 的 filename 必须是非空 basename")
+            raise OpsError("the filename of manifest.codex.accounts must be a non-empty basename")
         if filename in seen_files:
-            raise OpsError("manifest.codex.accounts 中多个 prefix 不得指向同一文件")
+            raise OpsError("multiple prefixes in manifest.codex.accounts must not point to the same file")
         seen_files.add(filename)
     return codex
 
 
 def _single_google_model(spec: dict, pid: str) -> str:
-    """Google 腿必须声明唯一模型，才能确定「该腿需要哪个账号」。"""
+    """A Google leg must declare exactly one model so that "which account this leg needs" can be determined."""
     models = spec.get("models")
     if not isinstance(models, dict) or len(models) != 1:
-        raise OpsError(f"{pid}: Google provider 必须声明唯一模型；未修改")
+        raise OpsError(f"{pid}: a Google provider must declare exactly one model; unchanged")
     model = next(iter(models))
     if not isinstance(model, str) or not model:
-        raise OpsError(f"{pid}: 模型名必须是非空字符串；未修改")
+        raise OpsError(f"{pid}: the model name must be a non-empty string; unchanged")
     return model
 
 
@@ -242,25 +242,25 @@ def _single_google_model(spec: dict, pid: str) -> str:
 
 
 def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
-    """就地改写四腿；返回 (provider 变更数, settings 变更数)。"""
+    """Rewrite the four legs in place; return (provider change count, settings change count)."""
     providers = raw.get("providers")
     if not isinstance(providers, dict):
-        raise OpsError("候选缺少 providers mapping；未修改")
+        raise OpsError("candidate lacks the providers mapping; unchanged")
     if RETIRED_GEMINI_PROVIDER in providers:
         raise OpsError(
-            f"候选仍声明 {RETIRED_GEMINI_PROVIDER}；CPA 已退役 Gemini，"
-            "请把 Gemini 4 Hydrogen 放进 SeatMux 统一执行目标；未修改"
+            f"candidate still declares {RETIRED_GEMINI_PROVIDER}; CPA has retired Gemini, "
+            "put Gemini 4 Hydrogen into the SeatMux unified execution targets; unchanged"
         )
     missing = [
         pid for pid in TARGET_PROVIDERS if not isinstance(providers.get(pid), dict)
     ]
     if missing:
-        raise OpsError(f"候选缺少四迁移 provider：{', '.join(missing)}；未修改")
+        raise OpsError(f"candidate lacks the four migration providers: {', '.join(missing)}; unchanged")
 
     runtime_dir = _runtime_dir(manifest)
     client_env = runtime_dir / "client.env"
     if not client_env.is_file():
-        raise OpsError("runtime/client.env 不存在；请先 materialize；未修改")
+        raise OpsError("runtime/client.env does not exist; materialize first; unchanged")
     management_key = str(runtime_dir / "management.key")
     base_url = f"http://127.0.0.1:{_manifest_port(manifest)}"
     google = _manifest_google(manifest)
@@ -276,14 +276,14 @@ def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
         spec["api_key_env"] = CPA_CLIENT_KEY_ENV
         usage = spec.get("usage")
         if not isinstance(usage, dict):
-            raise OpsError(f"{pid}: 缺少 usage mapping；未修改")
+            raise OpsError(f"{pid}: missing usage mapping; unchanged")
         if pid in CODEX_PROVIDERS:
             usage["format"] = "cpa_management"
             usage["path"] = CODEX_USAGE_PATH
             usage["auth_file"] = management_key
             if codex is not None:
-                # 两条 Codex 协议腿共用同一 group="codex" 与 accounts 映射，
-                # 共享账号观测与会话粘滞；旧 manifest 无 codex 段时不伪造 prefix。
+                # The two Codex protocol legs share the same group="codex" and accounts mapping,
+                # sharing account observation and session stickiness; with an old manifest without a codex section no prefix is fabricated.
                 spec["cliproxy"] = {
                     "group": CODEX_GROUP,
                     "accounts": dict(codex["accounts"]),
@@ -291,9 +291,9 @@ def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
         else:
             window_map = usage.get("window_map")
             if not isinstance(window_map, dict) or not window_map:
-                raise OpsError(f"{pid}: usage.window_map 缺失；未修改")
+                raise OpsError(f"{pid}: usage.window_map is missing; unchanged")
             model = _single_google_model(spec, pid)
-            # 逐腿资格：enabled 且该账号没有排除本腿的唯一模型。
+            # Per-leg eligibility: enabled and the account has not excluded this leg's sole model.
             leg_accounts = {
                 prefix: filename
                 for prefix, filename in google_accounts.items()
@@ -301,7 +301,7 @@ def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
             }
             if not leg_accounts:
                 raise OpsError(
-                    f"{pid}: 模型 {model} 被所有 Google 账号排除，该腿无可用账号；未修改"
+                    f"{pid}: model {model} is excluded by all Google accounts, so this leg has no usable account; unchanged"
                 )
             replacement = {
                 "format": "cpa_antigravity",
@@ -312,12 +312,12 @@ def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
             }
             if "stale_after_s" in usage:
                 replacement["stale_after_s"] = usage["stale_after_s"]
-            # 整体替换 usage，旧 webui-password 的 auth/auth_env 不保留 ——
-            # 否则新 runtime 会拿旧 WebUI 凭据去串用管理端点。
+            # Replace usage as a whole; the old webui-password auth/auth_env is not kept --
+            # otherwise the new runtime would use the old WebUI credential against the management endpoint.
             spec["usage"] = replacement
-            # 网关 schema 要求**同组** provider 共享同一份 accounts；模型排除让
-            # 两条 Google 腿的可用账号集合合法地不同，所以每条腿各用一个
-            # 「组:模型」命名空间（group 只是本地 affinity/额度读数键，不发给上游）。
+            # The gateway schema requires providers of the **same group** to share the same accounts; model exclusions make
+            # the usable account sets of the two Google legs legitimately differ, so each leg uses its own
+            # "group:model" namespace (the group is only a local affinity/quota-reading key and is not sent upstream).
             spec["cliproxy"] = {
                 "group": f"{GOOGLE_GROUP}:{model}",
                 "accounts": dict(leg_accounts),
@@ -330,7 +330,7 @@ def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
         settings = {}
         raw["settings"] = settings
     if not isinstance(settings, dict):
-        raise OpsError("settings 必须是 mapping；未修改")
+        raise OpsError("settings must be a mapping; unchanged")
     env_files = settings.get("env_files")
     if env_files is None:
         legacy = settings.get("env_file")
@@ -338,7 +338,7 @@ def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
     if not isinstance(env_files, list) or any(
         not isinstance(item, str) or not item for item in env_files
     ):
-        raise OpsError("settings.env_files 必须是路径列表；未修改")
+        raise OpsError("settings.env_files must be a list of paths; unchanged")
     env_files = list(env_files)
     known = {_normalize_path(item) for item in env_files}
     changed_settings = 0
@@ -350,7 +350,7 @@ def _apply_manifest(manifest: dict, raw: dict) -> tuple[int, int]:
 
 
 def _atomic_replace(path: Path, text: str) -> None:
-    """同目录临时文件 → GatewayConfig 校验 → os.replace。"""
+    """Temporary file in the same directory -> GatewayConfig validation -> os.replace."""
     parent = path.parent
     tmp_path: Path | None = None
     try:
@@ -366,7 +366,7 @@ def _atomic_replace(path: Path, text: str) -> None:
         os.replace(tmp_path, path)
         tmp_path = None
     except OSError:
-        raise OpsError("候选写入失败；原候选未修改") from None
+        raise OpsError("candidate write failed; the original candidate is unchanged") from None
     finally:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
@@ -378,7 +378,7 @@ def candidate(
     candidate_path: str | Path,
     expected_sha: str,
 ) -> dict:
-    """显式 CAS 改写候选；返回值只含新 SHA 与计数。"""
+    """Explicit CAS rewrite of the candidate; the return value contains only the new SHA and counts."""
     manifest = load_manifest(manifest_path)
     expected = _expect_sha(expected_sha, "--expected-sha")
     path = Path(candidate_path)
@@ -387,20 +387,20 @@ def candidate(
         try:
             data = path.read_bytes()
         except OSError:
-            raise OpsError("候选文件不存在或不可读；未修改") from None
+            raise OpsError("candidate file does not exist or is unreadable; unchanged") from None
         current = _sha256_bytes(data)
         if current != expected:
             raise OpsError(
-                f"候选 CAS 冲突：当前 sha256={current}，期望 {expected}；未修改"
+                f"candidate CAS conflict: current sha256={current}, expected {expected}; unchanged"
             )
         try:
             raw = yaml.safe_load(data.decode("utf-8"))
         except (UnicodeDecodeError, yaml.YAMLError):
-            raise OpsError("候选不是合法 UTF-8 YAML；未修改") from None
+            raise OpsError("candidate is not valid UTF-8 YAML; unchanged") from None
         if raw is None:
             raw = {}
         if not isinstance(raw, dict):
-            raise OpsError("候选顶层必须是 mapping；未修改")
+            raise OpsError("candidate top level must be a mapping; unchanged")
 
         changed_providers, changed_settings = _apply_manifest(manifest, raw)
         if changed_providers == 0 and changed_settings == 0:
@@ -431,10 +431,10 @@ def _runtime_helper() -> Path:
 
 
 def _checkpoint_output(runtime_root: str | Path, manifest_path: str | Path) -> Path:
-    """checkpoint 摘要的固定私有落点，永不与 public manifest 重合。"""
+    """Fixed private location of the checkpoint summary; never coincides with the public manifest."""
     output = Path(runtime_root).expanduser().resolve() / CHECKPOINT_FILENAME
     if output == Path(manifest_path).expanduser().resolve():
-        raise OpsError("checkpoint 的 --output 不得指向 manifest")
+        raise OpsError("the --output of checkpoint must not point to the manifest")
     return output
 
 
@@ -446,24 +446,24 @@ def _run_helper(
     *,
     manifest_path: Path | None = None,
 ) -> None:
-    """调用 runtime helper 的稳定 CLI；stdout/stderr 一律不回显。
+    """Call the stable CLI of the runtime helper; stdout/stderr are never echoed.
 
-    `checkpoint` 的 `--output` 是摘要 JSON：调用方必须显式给出 manifest 路径，
-    且输出只能是 `<runtime_root>/checkpoint.json`，防止摘要覆盖 public manifest。
+    The `--output` of `checkpoint` is the summary JSON: the caller must give the manifest path explicitly,
+    and the output may only be `<runtime_root>/checkpoint.json`, to prevent the summary from overwriting the public manifest.
     """
     manifest_argument: str | None = None
     if action == "checkpoint":
         if manifest_path is None:
-            raise OpsError("checkpoint 必须显式区分 manifest 与摘要输出")
+            raise OpsError("checkpoint must explicitly distinguish the manifest from the summary output")
         expected = _checkpoint_output(runtime_root, manifest_path)
         if Path(output).expanduser().resolve() != expected:
-            raise OpsError("checkpoint 的 --output 必须指向 runtime 私有摘要")
-        # helper 需要 public manifest 才能在「仅管理密钥行被 CPA 改写成 bcrypt」
-        # 时刷新 config_sha256；必须与私有摘要 --output 并列传递。
+            raise OpsError("the --output of checkpoint must point to the runtime private summary")
+        # The helper needs the public manifest to refresh config_sha256 when "only the management key line
+        # was rewritten to bcrypt by CPA"; it must be passed alongside the private summary --output.
         manifest_argument = str(Path(manifest_path).expanduser().resolve())
     helper = _runtime_helper()
     if not helper.is_file():
-        raise OpsError("runtime helper 不存在：staging/cpa_runtime.py")
+        raise OpsError("runtime helper does not exist: staging/cpa_runtime.py")
     command = [
         sys.executable,
         str(helper),
@@ -488,28 +488,28 @@ def _run_helper(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        raise OpsTransientError(f"runtime {action} 超时；systemd 可重试") from None
+        raise OpsTransientError(f"runtime {action} timed out; systemd may retry") from None
     except OSError:
-        raise OpsTransientError(f"runtime {action} 无法启动；检查资源与权限后重试") from None
+        raise OpsTransientError(f"runtime {action} cannot start; check resources and permissions and retry") from None
     if proc.returncode == 75 or proc.returncode < 0:
-        raise OpsTransientError(f"runtime {action} 暂不可用（退出码 {proc.returncode}）；systemd 可重试")
+        raise OpsTransientError(f"runtime {action} temporarily unavailable (exit code {proc.returncode}); systemd may retry")
     if proc.returncode != 0:
-        raise OpsError(f"runtime {action} 失败（退出码 {proc.returncode}）；检查 runtime auth 与配置后再启动")
+        raise OpsError(f"runtime {action} failed (exit code {proc.returncode}); check runtime auth and configuration before starting")
 
 
 def _checkpoint_once(
     manifest_path: Path, vault_root: Path, runtime_root: Path
 ) -> None:
-    """checkpoint 后只接受有摘要且受限的 manifest 更新；固定字段绝不漂移。
+    """After checkpoint, accept only manifest updates that have a summary and are restricted; fixed fields must never drift.
 
-    摘要固定写到 `<runtime_root>/checkpoint.json`；缺字段/不可解析视为失败。
-    配置合法性由 helper 对 vault 重建配置校验，本层再复核完整配置哈希。
+    The summary is always written to `<runtime_root>/checkpoint.json`; missing fields/unparseable counts as failure.
+    Configuration validity is checked by the helper against the vault-rebuilt configuration; this layer re-checks the full config hash.
     """
     output = _checkpoint_output(runtime_root, manifest_path)
     try:
         before = manifest_path.read_bytes()
     except OSError:
-        raise OpsError("checkpoint 前无法读取 manifest") from None
+        raise OpsError("cannot read the manifest before checkpoint") from None
     _run_helper(
         "checkpoint",
         vault_root,
@@ -520,55 +520,55 @@ def _checkpoint_once(
     try:
         after = manifest_path.read_bytes()
     except OSError:
-        raise OpsError("checkpoint 后无法读取 manifest") from None
+        raise OpsError("cannot read the manifest after checkpoint") from None
     current = load_manifest(manifest_path)
     if after != before:
         try:
             original = json.loads(before)
             summary = json.loads(output.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            raise OpsError("checkpoint manifest 变更缺少合法摘要；请检查 helper") from None
+            raise OpsError("the checkpoint manifest change lacks a valid summary; check the helper") from None
         allowed = {"config_sha256", "config_secret_rotated", "config_refreshed_at",
                    "auth_identity_sha256", "codex"}
         changed = {key for key in original.keys() | current.keys()
                    if original.get(key) != current.get(key)}
         if not changed <= allowed or summary.get("manifest_refreshed") is not True:
-            raise OpsError("checkpoint 改写了 manifest 的固定字段；请恢复合法 manifest")
+            raise OpsError("checkpoint rewrote fixed manifest fields; restore a valid manifest")
         if "auth_identity_sha256" in changed or "codex" in changed:
             if not summary.get("adopted_codex") or summary.get("adopted_google"):
-                raise OpsError("checkpoint 身份变更不是 Codex 新登录；请检查新增 auth")
+                raise OpsError("the checkpoint identity change is not a new Codex login; check the added auth")
             if "auth_identity_sha256" in changed:
                 _expect_sha(current["auth_identity_sha256"], "auth_identity_sha256")
             if "codex" in changed:
                 _manifest_codex(current, allow_empty=True)
         _verify_file(current, "config_path", "config_sha256")
     if not output.is_file():
-        raise OpsError("checkpoint 摘要未写入 runtime 私有目录")
+        raise OpsError("checkpoint summary was not written to the runtime private directory")
     try:
         os.chmod(output, 0o600)
     except OSError:
-        raise OpsError("无法收紧 checkpoint 摘要权限") from None
+        raise OpsError("cannot tighten checkpoint summary permissions") from None
 
 
 def _verify_file(manifest: dict, path_field: str, sha_field: str) -> Path:
     value = manifest.get(path_field)
     sha = _expect_sha(manifest.get(sha_field), f"manifest.{sha_field}")
     if not isinstance(value, str) or not Path(value).is_absolute():
-        raise OpsError(f"manifest.{path_field} 必须是绝对路径")
+        raise OpsError(f"manifest.{path_field} must be an absolute path")
     path = Path(value)
     if not path.is_file():
-        raise OpsError(f"manifest.{path_field} 指向的文件不存在")
+        raise OpsError(f"the file pointed to by manifest.{path_field} does not exist")
     if _sha256_file(path) != sha:
-        raise OpsError(f"{path_field} 的 sha256 与 manifest 不一致")
+        raise OpsError(f"the sha256 of {path_field} does not match the manifest")
     return path
 
 
 def _verify_manifest(manifest: dict, runtime_root: Path) -> tuple[Path, Path]:
     _manifest_port(manifest)
     if manifest.get("codex_mode") not in {"access_only", "full"}:
-        raise OpsError("manifest.codex_mode 取值非法：允许 access_only 或 full")
+        raise OpsError("manifest.codex_mode value is invalid: access_only or full is allowed")
     if _runtime_dir(manifest) != runtime_root:
-        raise OpsError("manifest.runtime_dir 与 --runtime-root 不一致")
+        raise OpsError("manifest.runtime_dir does not match --runtime-root")
     _expect_sha(manifest.get("auth_identity_sha256"), "manifest.auth_identity_sha256")
     _manifest_google(manifest, allow_empty=True)
     _manifest_codex(manifest, allow_empty=True)
@@ -576,12 +576,12 @@ def _verify_manifest(manifest: dict, runtime_root: Path) -> tuple[Path, Path]:
     binary = _verify_file(manifest, "binary_path", "binary_sha256")
     config = _verify_file(manifest, "config_path", "config_sha256")
     if not os.access(binary, os.X_OK):
-        raise OpsError("manifest.binary_path 不可执行")
+        raise OpsError("manifest.binary_path is not executable")
     return binary, config
 
 
 def _private_env(runtime_root: Path) -> dict[str, str]:
-    """从零重建最小环境；不继承 PGSTORE/GITSTORE/OBJECTSTORE 等隐式入口。"""
+    """Rebuild a minimal environment from scratch; do not inherit implicit entry points such as PGSTORE/GITSTORE/OBJECTSTORE."""
     directories = {
         "HOME": runtime_root / "home",
         "XDG_CONFIG_HOME": runtime_root / "xdg" / "config",
@@ -594,7 +594,7 @@ def _private_env(runtime_root: Path) -> dict[str, str]:
         for directory in directories.values():
             directory.mkdir(parents=True, exist_ok=True)
     except OSError:
-        raise OpsError("无法创建私有 runtime 目录") from None
+        raise OpsError("cannot create the private runtime directory") from None
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
     env.update({name: str(path) for name, path in directories.items()})
     return env
@@ -611,11 +611,11 @@ def _spawn(binary: Path, config: Path, env: dict[str, str]) -> subprocess.Popen:
             start_new_session=True,
         )
     except OSError:
-        raise OpsError("无法启动 CPA runtime binary") from None
+        raise OpsError("cannot start the CPA runtime binary") from None
 
 
 def _signal_owned_child(child: subprocess.Popen, sig: int) -> None:
-    """只向本 wrapper 启动的进程组发信号（start_new_session=True）。"""
+    """Signal only the process group started by this wrapper (start_new_session=True)."""
     try:
         os.killpg(child.pid, sig)
     except (ProcessLookupError, PermissionError):
@@ -624,20 +624,20 @@ def _signal_owned_child(child: subprocess.Popen, sig: int) -> None:
 
 
 def _owned_group_exists(pid: int) -> bool:
-    """仅探测本次 start_new_session 的进程组；未知不能冒充回收完成。"""
+    """Probe only the process group of this start_new_session; unknown must not pose as reclamation complete."""
     try:
         os.killpg(pid, 0)
     except ProcessLookupError:
         return False
     except OSError:
-        raise OpsError("无法确认受管自有进程组状态；保持停用并检查进程权限") from None
+        raise OpsError("cannot confirm the state of the managed own process group; stay disabled and check process permissions") from None
     return True
 
 
 def _wait_owned_group(child: subprocess.Popen, timeout: float) -> bool:
     started = time.monotonic()
     while True:
-        # poll 同时回收组长；组长退出不等于同组后代退出。
+        # poll also reclaims the group leader; the leader exiting does not mean the same-group descendants have exited.
         if child.poll() is not None and not _owned_group_exists(child.pid):
             return True
         remaining = timeout - (time.monotonic() - started)
@@ -648,7 +648,7 @@ def _wait_owned_group(child: subprocess.Popen, timeout: float) -> bool:
 
 def _terminate_child(child: subprocess.Popen, timeout: float) -> None:
     if not math.isfinite(timeout) or timeout < 0:
-        raise OpsError("受管进程停止期限必须为有限非负秒数")
+        raise OpsError("the managed process stop deadline must be a finite non-negative number of seconds")
     if child.poll() is not None and not _owned_group_exists(child.pid):
         return
     _signal_owned_child(child, signal.SIGTERM)
@@ -656,7 +656,7 @@ def _terminate_child(child: subprocess.Popen, timeout: float) -> None:
         return
     _signal_owned_child(child, signal.SIGKILL)
     if not _wait_owned_group(child, 2.0):
-        raise OpsError("受管自有进程组回收未完成；保持停用，核对进程后再启动")
+        raise OpsError("managed own process group reclamation incomplete; stay disabled, check the processes before starting")
 
 
 def _install_stop_handlers(stop: threading.Event) -> dict[int, object]:
@@ -688,7 +688,7 @@ def serve(
     checkpoint_interval: float = CHECKPOINT_INTERVAL_S,
     terminate_timeout: float = TERMINATE_TIMEOUT_S,
 ) -> int:
-    """独占 runtime：恢复残留快照 → materialize → serve → checkpoint。"""
+    """Exclusive runtime: restore leftover snapshot -> materialize -> serve -> checkpoint."""
     with runtime_lock(Path(runtime_root).expanduser(), OpsError):
         return _serve_locked(
             manifest_path, vault_root, runtime_root,
@@ -703,7 +703,7 @@ def _serve_locked(manifest_path, vault_root, runtime_root, *,
     runtime = Path(runtime_root).expanduser().resolve()
     interval = max(0.01, float(checkpoint_interval))
 
-    # 崩溃后 auth 可能比 vault 更新；绝不能先 materialize 回滚 refresh_token。
+    # After a crash auth may be newer than the vault; never materialize first and roll back refresh_token.
     if (runtime / "auth").exists():
         _checkpoint_once(manifest_path, vault, runtime)
     _run_helper("materialize", vault, runtime, manifest_path)
@@ -723,14 +723,14 @@ def _serve_locked(manifest_path, vault_root, runtime_root, *,
             returncode = child.poll()
             if returncode is not None:
                 if _owned_group_exists(child.pid):
-                    raise OpsTransientError("CPA 组长退出后仍有同组后代；尝试回收，不计成功")
+                    raise OpsTransientError("same-group descendants remained after the CPA leader exited; attempting reclamation, not counted as success")
                 break
             if stop.is_set():
                 stopped = True
                 break
             if time.monotonic() - last_checkpoint >= interval:
                 last_checkpoint = time.monotonic()
-                # checkpoint 异常与受控停止共用 finally，确保只执行一轮回收。
+                # A checkpoint exception and a controlled stop share the finally, ensuring only one round of reclamation runs.
                 _checkpoint_once(manifest_path, vault, runtime)
             stop.wait(min(0.5, interval))
     finally:
@@ -738,15 +738,15 @@ def _serve_locked(manifest_path, vault_root, runtime_root, *,
             if child is not None and (child.poll() is None or _owned_group_exists(child.pid)):
                 _terminate_child(child, terminate_timeout)
         finally:
-            # 启动、轮询或终止异常都不能泄漏 wrapper 的宿主信号处理器。
+            # Start, polling or termination exceptions must not leak the wrapper's host signal handlers.
             _restore_handlers(previous)
 
-    # 正常退出（含 SIGTERM 受控停止）也必须落一次 checkpoint，并再次确认
-    # public manifest 没有被摘要覆盖。
+    # A normal exit (including a controlled stop on SIGTERM) must also write one checkpoint and again confirm
+    # that the public manifest was not overwritten by the summary.
     _checkpoint_once(manifest_path, vault, runtime)
     if stopped:
         return 0
-    # 子进程的 2 不是 wrapper 的确定性校验失败；非零子退出均允许重试。
+    # A child exit of 2 is not a deterministic validation failure of the wrapper; every non-zero child exit may be retried.
     return 0 if returncode in (None, 0) else 1
 
 
@@ -757,12 +757,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cpa_ops.py", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    cand = subparsers.add_parser("candidate", help="按显式 CAS 改写候选配置")
+    cand = subparsers.add_parser("candidate", help="rewrite the candidate configuration with an explicit CAS")
     cand.add_argument("--manifest", required=True)
     cand.add_argument("--candidate", required=True)
     cand.add_argument("--expected-sha", required=True)
 
-    srv = subparsers.add_parser("serve", help="受管启动 CPA runtime")
+    srv = subparsers.add_parser("serve", help="start the CPA runtime in managed mode")
     srv.add_argument("--manifest", required=True)
     srv.add_argument("--vault-root", required=True)
     srv.add_argument("--runtime-root", required=True)
@@ -774,7 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "candidate":
             result = candidate(args.manifest, args.candidate, args.expected_sha)
-            # 只输出新 SHA 与计数：不打印配置、路径或任何凭据。
+            # Print only the new SHA and counts: no configuration, paths or any credentials.
             print(f"sha256={result['sha256']}")
             print(f"changed_providers={result['providers']}")
             print(f"changed_settings={result['settings']}")

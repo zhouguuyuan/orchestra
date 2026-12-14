@@ -1,4 +1,4 @@
-"""跨协议工具发现保留结果；不在 codec 注册或执行工具。"""
+"""Cross-protocol tool discovery retains results; codecs do not register or execute tools."""
 from __future__ import annotations
 
 import asyncio
@@ -17,12 +17,12 @@ def request(content):
         "model": "test", "max_tokens": 128,
         "tools": [
             {"name": "ToolSearch", "input_schema": {"type": "object"}},
-            {"name": "repo_lookup", "description": "查询声明的调用方仓库工具", "defer_loading": True,
+            {"name": "repo_lookup", "description": "Find declared tools for the caller repository", "defer_loading": True,
              "input_schema": {"type": "object", "properties": {"query": {"type": "string"}},
                               "required": ["query"]}},
         ],
         "messages": [
-            {"role": "user", "content": "查找并使用 repo_lookup"},
+            {"role": "user", "content": "Find and use repo_lookup"},
             {"role": "assistant", "content": [{"type": "tool_use", "id": "search_1",
                                                 "name": "ToolSearch", "input": {"query": "repo"}}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "search_1",
@@ -50,7 +50,7 @@ def test_references_survive_cross_protocol_conversion_with_eager_definitions(fie
     assert outgoing["tools"][1]["function"]["parameters"] == body["tools"][1]["input_schema"]
     assert "defer_loading" not in outgoing["tools"][1]
     assert "deferred_tool_loading" in losses(req, "openai")
-    assert "全量" in describe(["deferred_tool_loading"])
+    assert "Full" in describe(["deferred_tool_loading"])
     assert losses(req, "anthropic") == []
     assert body == before
 
@@ -110,7 +110,7 @@ def test_gateway_passes_discovered_tool_identity_to_translated_http_upstream(tmp
         return httpx.Response(200, json=OPENAI_REPLY)
 
     cfg = _write_cfg(tmp_path)
-    # 仅给合成上游声明其测试能力；保留真实路由能力门禁，不改生产配置。
+    # Declare only synthetic-upstream test capabilities; preserve actual routing gates and production configuration.
     model = cfg.providers["ds"].models["ds-chat"]
     cfg.providers["ds"].models["ds-chat"] = replace(model, capabilities=frozenset({"tool_calling"}))
     client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))

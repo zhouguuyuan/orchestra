@@ -1,20 +1,20 @@
-"""候选（Candidate）——路由的最小单位。
+"""Candidate: the smallest routing unit.
 
-magpie 的基础把「用谁」拆成一个五元组：**provider × key/account × model ×
-入口协议 × 出口协议**。旧基础把 provider 和「这条腿说哪种协议」焊死，
-于是同一个账号的两个入口被迫写成两个 provider，各记一本额度账。
+The magpie foundation represents route identity as a five-tuple: provider × key/account × model ×
+inbound protocol × outbound protocol. The older design coupled providers to route protocols,
+forcing two endpoints on one account into separate providers with separate quota ledgers.
 
-本模块只回答一个纯问题：**这条腿能不能接这次请求，若能，出口是什么。**
+This module answers only a pure question: can this route accept the request, and with which outbound protocol?
 
-三种情形：
+Three cases:
 
-  native      —— 适配器协议 == 入口协议（旧行为，字节直通）
-  endpoint    —— provider 声明了该入口协议的原生 base_url（同一把 key，
-                 例如 DeepSeek 的 /anthropic），仍算 native
-  translate   —— 出口协议不同，需要 IR + codec 转换（显式 `translate: true`）
+  native      — adapter protocol matches inbound protocol (existing byte-passthrough behavior)
+  endpoint    — provider declares a native base_url for the inbound protocol using the same key,
+                 such as DeepSeek /anthropic; still native
+  translate   — outbound protocol differs and requires IR + codec translation (explicit `translate: true`)
 
-⛔ 默认**不**翻译：既有配置里一个 openai 腿从来没有接过 anthropic 请求，
-   自动打开会悄悄改变路由结果。翻译是逐 provider 显式开启的能力。
+Translation stays disabled by default: existing OpenAI routes never accepted Anthropic requests,
+   and enabling it automatically would silently change routing. Each provider explicitly opts in.
 """
 from __future__ import annotations
 
@@ -26,22 +26,22 @@ from ..types import ModelSpec, ProviderSpec
 
 @dataclass(frozen=True)
 class Outbound:
-    # 上游说哪种协议
+    # Upstream protocol
     protocol: str
-    # 是否需要 codec 转换
+    # Whether codec translation is needed
     translates: bool
-    # 该协议的原生入口；None = 用 provider 自己的 base_url
+    # Native endpoint for this protocol; None uses the provider base_url
     base_url: str | None = None
 
 
 def outbound_for(spec: ProviderSpec, inbound: str) -> Outbound | None:
-    """这条腿能不能接 `inbound`；不能则 None。"""
+    """Whether this route accepts `inbound`; return None otherwise."""
     try:
         native = protocol_of(spec.adapter)
     except ValueError:
         return None
 
-    # provider 自己声明的该协议入口优先（即使与 adapter 同协议：显式配置必须生效）
+    # Explicit provider protocol endpoints take precedence, even with the same adapter protocol.
     endpoint = (spec.protocols or {}).get(inbound)
     if endpoint:
         return Outbound(inbound, False, endpoint)
@@ -49,29 +49,29 @@ def outbound_for(spec: ProviderSpec, inbound: str) -> Outbound | None:
     if native == inbound:
         return Outbound(inbound, False)
 
-    # Responses 的函数调用、加密推理与状态语义不能静默降级为 Chat/Messages。
+    # Responses function calls, encrypted reasoning and state semantics cannot silently degrade to Chat/Messages.
     if spec.translate and "responses" not in {native, inbound}:
         return Outbound(native, True)
     return None
 
 
 def reason_for(spec: ProviderSpec, inbound: str) -> str:
-    """不能接时给路由层的拒绝理由（原样进 reasons / 告警）。"""
+    """Rejection reason for routing, passed verbatim to reasons and alerts."""
     try:
         native = protocol_of(spec.adapter)
     except ValueError as exc:
         return str(exc)
     if "responses" in {native, inbound}:
-        return "Responses 不支持隐式跨协议转换；请声明所需协议的原生 protocols 入口或选择匹配的 adapter"
+        return "Responses cannot translate implicitly across protocols; declare a native protocols endpoint or select a matching adapter"
     return (
-        f"协议不匹配（请求 {inbound} / 适配器 {spec.adapter}）；"
-        f"如要跨协议转换，在 provider 上设 translate: true"
+        f"Protocol mismatch (request {inbound} / adapter {spec.adapter});"
+        f"For cross-protocol translation, set translate: true on the provider"
     )
 
 
 @dataclass(frozen=True)
 class Candidate:
-    """一条可路由的腿。排序/准入仍由 Router 负责，本对象只带身份。"""
+    """A routable candidate identity; Router still owns ordering and admission."""
 
     spec: ProviderSpec
     model: ModelSpec

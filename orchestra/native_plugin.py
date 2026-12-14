@@ -1,7 +1,7 @@
-"""可选原生插件加载；未安装时不影响普通 HTTP 网关。"""
+"""Optional native-plugin loading; absence does not affect the ordinary HTTP gateway."""
 from importlib import import_module
 
-INSTALL = "缺少或无法加载 CliWeave 原生插件；安装 CliWeave wheel 或 orchestra-harness[native] 后重启本实例"
+INSTALL = "CliWeave native plugin is missing or cannot be loaded; install the CliWeave wheel or orchestra-harness[native], then restart this instance"
 
 
 def module(name):

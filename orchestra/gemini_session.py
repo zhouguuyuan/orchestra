@@ -1,4 +1,4 @@
-"""Gemini 原生连接适配；实现统一由 CliWeave 持有。"""
+"""Native Gemini connection adapter; CliWeave owns the implementation."""
 from .native_plugin import module
 
 

@@ -1,11 +1,11 @@
-"""统一 Sub 任务契约；后端只适配执行，账号轮换与 HTTP 协议仍由原系统持有。"""
+"""Unified Sub task contract; backends adapt execution while original systems own account rotation/HTTP protocols."""
 from __future__ import annotations
 
 import json
 import math
 import os
 import shutil
-import subprocess as subprocess  # 保留旧测试/调用者的标准库补丁入口。
+import subprocess as subprocess  # Retain standard-library patch points for existing tests/callers.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,7 +30,7 @@ class SubResult:
     diagnostic: str = ""
 
     def to_dict(self) -> dict:
-        # 选择策略和实际账号分开：HTTP CLI 不提供真实账号时保持未知。
+        # Selection policy differs from actual account; HTTP CLIs without actual account evidence retain unknown.
         return {
             **self.payload,
             "target_id": self.target.id,
@@ -70,11 +70,11 @@ def _invalid_cwd(cwd: str, state_home: Path | None = None) -> bool:
 class SubExecutor(ABC):
     @abstractmethod
     def execute(self, task: SubTask, target: ExecutionTarget) -> SubResult:
-        """只执行一次，不在账号、模型或后端之间重放。"""
+        """Execute once without replay across accounts/models/backends."""
 
     @abstractmethod
     def status(self, target: ExecutionTarget) -> dict:
-        """只读入口信息，不证明实际任务健康。"""
+        """Read-only entry metadata, not actual task-health proof."""
 
 
 class SeatMuxExecutor(SubExecutor):
@@ -96,12 +96,12 @@ class NativeAgentExecutor(SubExecutor):
         from .service import gateway_url as resolve_gateway_url
 
         gateway_url = resolve_gateway_url(gateway_url)
-        # 本入口只接本机网关，不将宿主凭据发送给任意 URL。
+        # Local gateway only; never send host credentials to arbitrary URLs.
         parsed = urlsplit(gateway_url)
         if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
                 or parsed.username or parsed.password or parsed.query or parsed.fragment
                 or parsed.path not in {"", "/", "/v1", "/v1/"}):
-            raise ValueError("gateway_url 须为本机 HTTP 网关地址")
+            raise ValueError("gateway_url must be a local HTTP gateway address")
         self.gateway_url = gateway_url.rstrip("/")
 
     def status(self, target: ExecutionTarget) -> dict:
@@ -111,14 +111,14 @@ class NativeAgentExecutor(SubExecutor):
     def execute(self, task: SubTask, target: ExecutionTarget) -> SubResult:
         cli = shutil.which("claude")
         if not cli:
-            return _failure(target, "cli_unavailable", "未找到官方 Claude Code CLI")
+            return _failure(target, "cli_unavailable", "Official Claude Code CLI not found")
         if not target.alias:
-            return _failure(target, "alias_missing", "目标缺少派生 HTTP alias", 2)
+            return _failure(target, "alias_missing", "Target lacks a derived HTTP alias", 2)
         if any(os.environ.get(key, "").lower() in {"1", "true"} for key in (
             "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
         )):
-            return _failure(target, "gateway_binding_conflict", "宿主云厂商模式与本机网关入口冲突；未启动任务", 2)
-        # 只覆盖本调用的入口与占位认证；保留 CLAUDECODE/FORCE/权限上下文。
+            return _failure(target, "gateway_binding_conflict", "Host cloud-provider mode conflicts with the local gateway; task not started", 2)
+        # Override only this invocation’s endpoint/placeholder authentication, preserving CLAUDECODE/FORCE/permission context.
         binding = {"ANTHROPIC_BASE_URL": self.gateway_url,
                    "ANTHROPIC_AUTH_TOKEN": "local-gateway", "ANTHROPIC_API_KEY": ""}
         env = {**os.environ, **binding}
@@ -154,9 +154,9 @@ class NativeAgentExecutor(SubExecutor):
 
 
 class OfficialAgentExecutor(NativeAgentExecutor):
-    """独立官方无头会话；复用同一终态和进程清理契约，不复刻模型工具循环。"""
+    """Independent official headless sessions reuse terminal/cleanup contracts, not a recreated model/tool loop."""
     def __init__(self):
-        # 仅复用 CLI 执行和解析；原生任务不解析或依赖 HTTP 网关。
+        # Reuse CLI execution/parsing only; native tasks neither parse nor depend on HTTP gateways.
         pass
 
     def execute(self, task: SubTask, target: ExecutionTarget) -> SubResult:
@@ -168,7 +168,7 @@ class OfficialAgentExecutor(NativeAgentExecutor):
             return _failure(target, "official_unavailable", str(exc), 2)
         _status, code = session_status(session)
         if code:
-            return _failure(target, "official_login_required", "未确认官方原生认证；未启动任务", 2)
+            return _failure(target, "official_login_required", "Official native authentication unconfirmed; task not started", 2)
         arguments = ["--print", "--output-format", "json", "--no-session-persistence"]
         if session.model:
             arguments += ["--model", session.model]
@@ -178,20 +178,20 @@ class OfficialAgentExecutor(NativeAgentExecutor):
 
 def validate_task(prompt: str, cwd: str, timeout: float,
                   external: ExternalSub | None) -> tuple[str, str] | None:
-    """选择、配额刷新和执行共用输入边界；非法任务不触发外部动作。"""
+    """Selection, quota refresh and execution share validation; invalid tasks trigger no external actions."""
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
             or not math.isfinite(timeout) or not 1 <= timeout <= 3600):
-        return "invalid_timeout", "任务超时须为1–3600秒"
+        return "invalid_timeout", "Task timeout must be 1–3600 seconds"
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 2 * 1024 * 1024:
-        return "invalid_prompt", "任务须非空且不超过2MiB"
+        return "invalid_prompt", "Task must be nonempty and at most 2 MiB"
     if _invalid_cwd(cwd, Path(external.home) if external is not None else None):
-        return "invalid_cwd", "请选择具体项目目录，不能使用HOME、根目录或SeatMux状态目录"
+        return "invalid_cwd", "Select a project directory, not HOME, root or SeatMux state"
     return None
 
 
 def run_target(target: ExecutionTarget, external: ExternalSub | None, prompt: str, cwd: str,
                timeout: float, gateway_url: str | None = None) -> tuple[dict, int, str]:
-    """统一选择结果进入同一契约；不自动回退到其他目标。"""
+    """Unified selection follows the same contract without automatic target fallback."""
     def done(result: SubResult) -> tuple[dict, int, str]:
         return result.to_dict(), result.exit_code, result.diagnostic
 
@@ -199,33 +199,33 @@ def run_target(target: ExecutionTarget, external: ExternalSub | None, prompt: st
     if invalid is not None:
         return done(_failure(target, *invalid, 2))
     if target.agent == "codex":
-        return done(_failure(target, "executor_unavailable", "Codex Sub 结果解析仍阻塞；未启动任务或改用 Claude", 2))
+        return done(_failure(target, "executor_unavailable", "Codex Sub result parsing remains blocked; no task started or Claude substitution", 2))
     if target.agent == "agy":
         from .external_sub import MODEL
         if (target.gateway != "seatmux" or target.provider is not None or target.model != MODEL
                 or target.account != {"mode": "auto", "ref": "antigravity"}):
-            return done(_failure(target, "invalid_target", "agy 目标与 SeatMux 账号池不一致", 2))
+            return done(_failure(target, "invalid_target", "agy target does not match the SeatMux account pool", 2))
         executor = SeatMuxExecutor(external)
     elif target.agent == "gemini_cli":
         if (target.channel != "gemini-native" or target.provider is not None
                 or target.account != {"mode": "configured", "ref": "gemini-cli"}):
-            return done(_failure(target, "invalid_target", "Gemini CLI 目标须使用原生连接与原生认证引用", 2))
+            return done(_failure(target, "invalid_target", "Gemini CLI targets require native connectivity and native authentication references", 2))
         from .gemini_executor import GeminiAgentExecutor
 
         executor = GeminiAgentExecutor()
     elif target.native_session_only:
         if "native_task" not in target.capabilities:
-            return done(_failure(target, "executor_unavailable", "该目标仅支持原生会话；Codex Sub 结果解析仍阻塞，未启动任务", 2))
+            return done(_failure(target, "executor_unavailable", "This target supports native sessions only; Codex Sub result parsing remains blocked and task not started", 2))
         if target.provider is not None or target.account != {"mode": "configured", "ref": "claude-code"}:
-            return done(_failure(target, "invalid_target", "官方原生目标不能绑定 HTTP 凭据", 2))
+            return done(_failure(target, "invalid_target", "Official native targets cannot bind HTTP credentials", 2))
         executor = OfficialAgentExecutor()
     elif target.agent == "claude_code":
         if (not target.provider or target.account_ref != target.provider or target.gateway == "seatmux"):
-            return done(_failure(target, "invalid_target", "HTTP 目标与账号策略绑定不一致", 2))
+            return done(_failure(target, "invalid_target", "HTTP target and account-policy binding mismatch", 2))
         try:
             executor = NativeAgentExecutor(gateway_url)
         except ValueError:
-            return done(_failure(target, "invalid_gateway", "gateway_url 须为本机 HTTP 网关地址", 2))
+            return done(_failure(target, "invalid_gateway", "gateway_url must be a local HTTP gateway address", 2))
     else:
-        return done(_failure(target, "unknown_agent", "未知执行器", 2))
+        return done(_failure(target, "unknown_agent", "Unknown executor", 2))
     return done(executor.execute(SubTask(prompt, str(Path(cwd).expanduser().resolve()), timeout), target))

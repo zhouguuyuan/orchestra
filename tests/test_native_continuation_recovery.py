@@ -1,4 +1,4 @@
-"""真实客户端的缓存/目录变化及 HTTP 工具轮恢复；全部使用合成后端。"""
+"""Actual-client cache/catalog changes and HTTP tool-turn recovery; synthetic backends only."""
 import asyncio
 import copy
 import json
@@ -26,7 +26,7 @@ def test_http_tool_continuation_survives_mutable_request_prefix(native_app, monk
             return await original(protocol, body, *args, **kwargs)
         calls.append(copy.deepcopy(body))
         if len(calls) > 1:
-            return EngineResult(status=200, body={"content": [{"type": "text", "text": "已续接"}], "stop_reason": "end_turn"})
+            return EngineResult(status=200, body={"content": [{"type": "text", "text": "Resumed"}], "stop_reason": "end_turn"})
         reply = {"content": [{"type": "tool_use", "id": "http-prefix-call", "name": "Read", "input": {}}], "stop_reason": "tool_use"}
         if not stream:
             return EngineResult(status=200, body=reply)
@@ -45,17 +45,17 @@ def test_http_tool_continuation_survives_mutable_request_prefix(native_app, monk
     async def check():
         try:
             body = request(stream)
-            body["system"] = [{"type": "text", "text": "规则"}]
+            body["system"] = [{"type": "text", "text": "Rules"}]
             first = await gw.handle("anthropic", body)
             session = next(iter(gw.native_messages.sessions.values()))
             if stream:
                 async for _ in first.stream:
                     pass
-            follow = continuation(body, {"content": [{"type": "tool_use", "id": "http-prefix-call", "name": "Read", "input": {}}]}, "已执行一次")
+            follow = continuation(body, {"content": [{"type": "tool_use", "id": "http-prefix-call", "name": "Read", "input": {}}]}, "Executed once")
             if mutation == "system-cache":
                 follow["system"][0]["cache_control"] = {"type": "ephemeral"}
             elif mutation == "system-update":
-                follow["system"][0]["text"] += "，新的运行说明"
+                follow["system"][0]["text"] += ", updated runtime instructions"
             elif mutation == "tools-add":
                 follow["tools"].append({"name": "Extra", "input_schema": {"type": "object"}})
             else:
@@ -118,13 +118,13 @@ def test_native_catalog_change_is_actionable_without_explicit_session_header(nat
         gw = native_app.state.gateway
         try:
             first = await gw.handle("anthropic", request())
-            follow = continuation(request(), first.body, "执行结果")
+            follow = continuation(request(), first.body, "Execution result")
             follow["tools"].append({"name": "Extra", "input_schema": {"type": "object"}})
             with pytest.raises(GatewayError) as error:
                 await gw.handle("anthropic", follow)
             assert error.value.code == "tool_catalog_changed"
             assert len(gw.native_messages.sessions) == 1
-            last = await gw.handle("anthropic", continuation(request(), first.body, "原会话仍可续接"))
+            last = await gw.handle("anthropic", continuation(request(), first.body, "Original session can still resume"))
             assert last.body["stop_reason"] == "end_turn"
         finally:
             await gw.aclose()

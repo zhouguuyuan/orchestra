@@ -1,4 +1,4 @@
-"""WorkBuddy 移除只改变明确批准项；依赖绑定不能冒充全渠道发布。"""
+"""WorkBuddy removal changes only approved entries; dependency bindings cannot impersonate full-channel release evidence."""
 from copy import deepcopy
 import sys
 from pathlib import Path
@@ -139,8 +139,8 @@ def test_scope_flags_cannot_be_mixed_without_touching_runtime(tmp_path, args):
     (root / "config/providers.live.yaml").write_text("{}")
     (stage / "providers.candidate.yaml").write_text("{}")
     script = stage / "stage.sh"
-    # 旧迁移协议只作为离线历史案例保留。
+    # Old migration protocol remains an offline historical fixture only.
     shutil.copyfile(Path(__file__).parents[1] / "docs/archive/legacy-stage.sh.txt", script)
     result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, timeout=5)
     assert result.returncode == 2
-    assert "不与" in result.stdout + result.stderr
+    assert "cannot be combined with" in result.stdout + result.stderr

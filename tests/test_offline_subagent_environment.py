@@ -1,4 +1,4 @@
-"""离线验证入口必须保留宿主嵌套保护；测试不启动官方 CLI。"""
+"""Offline verifier entrypoints must retain host nesting protections; no official CLI startup."""
 from __future__ import annotations
 
 import http.client
@@ -37,7 +37,7 @@ def test_offline_probe_preserves_native_nesting_marker(monkeypatch, force, neste
         assert kwargs["cwd"] == env["HOME"]
         endpoint = urlsplit(env["ANTHROPIC_BASE_URL"])
         assert endpoint.hostname == "127.0.0.1"
-        # 替身只向本次入口的临时假服务器发合成请求，不转发宿主环境或用户数据。
+        # Substitute sends synthetic requests only to this entrypoint’s temporary fake server, without host environment/user data.
         for child in [False, True]:
             model = ("agentos-subordinate" if force else "agentos-superior") if child else "agentos-superior"
             payload = {"model": model, "system": "OFFLINE_CHILD_MARKER" if child else "parent",

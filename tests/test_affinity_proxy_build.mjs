@@ -13,8 +13,8 @@ import { runInNewContext } from 'node:vm';
 const builder = fileURLToPath(new URL('../scripts/build_affinity_proxy.mjs', import.meta.url));
 const affinity = fileURLToPath(new URL('../orchestra/account_affinity.mjs', import.meta.url));
 
-// 只从本仓构建器的补丁声明生成最小文本夹具；不读取或执行任何已安装代理源码。
-// 这些文件不代表完整上游实现，测试仅覆盖构建器的文件保护和补丁写入出口。
+// Generate minimal text fixtures from this repository's patch declarations; never read/execute installed proxy source.
+// Fixtures are not complete upstream implementations; tests cover builder file protection and patch outputs only.
 const program = readFileSync(builder, 'utf8');
 const begin = program.indexOf("patch('src/server.js'");
 const end = program.indexOf('mkdirSync(target,', begin);
@@ -54,10 +54,10 @@ function snapshot(source) {
 }
 
 function assertUnchanged(source, before) {
-    for (const [path, bytes] of before) assert.ok(readFileSync(join(source, path)).equals(bytes), `${path} 源字节发生改变`);
+    for (const [path, bytes] of before) assert.ok(readFileSync(join(source, path)).equals(bytes), `${path} source bytes changed`);
 }
 
-test('普通合成包只向全新副本写补丁，源文件保持原样', () => fixture(({ source, target, invoke }) => {
+test('Synthetic package patches a new copy only, preserving source files', () => fixture(({ source, target, invoke }) => {
     const before = snapshot(source);
     const result = invoke();
     assert.equal(result.status, 0, result.stderr);
@@ -71,7 +71,7 @@ test('普通合成包只向全新副本写补丁，源文件保持原样', () =>
 }));
 
 for (const path of ['src/server.js', 'src', 'src/account-manager']) {
-    test(`补丁路径 ${path} 含符号链接时拒绝，不能穿透副本改写源`, () => fixture(({ root, source, target, invoke }) => {
+    test(`Patch path ${path} containing symbolic links is rejected without writing through to source`, () => fixture(({ root, source, target, invoke }) => {
         const file = join(source, path);
         const outside = join(root, 'linked-original');
         renameSync(file, outside);
@@ -87,34 +87,34 @@ for (const path of ['src/server.js', 'src', 'src/account-manager']) {
 }
 
 for (const dangling of [false, true]) {
-    test(`待注入模块的${dangling ? '悬空' : '有效'}链接不能指向构建目录外`, () => fixture(({ root, source, target, invoke }) => {
+    test(`Injected module's ${dangling ? 'dangling' : 'valid'} link cannot point outside the build directory`, () => fixture(({ root, source, target, invoke }) => {
         const outside = join(root, 'outside-module.mjs');
-        if (!dangling) writeFileSync(outside, '外部源文件必须保留\n');
+        if (!dangling) writeFileSync(outside, 'External source file must be retained\n');
         symlinkSync(outside, join(source, 'src/account_affinity.mjs'));
         const before = snapshot(source);
         const result = invoke();
         if (dangling) assert.equal(existsSync(outside), false);
-        else assert.equal(readFileSync(outside, 'utf8'), '外部源文件必须保留\n');
+        else assert.equal(readFileSync(outside, 'utf8'), 'External source file must be retained\n');
         assertUnchanged(source, before);
-        // cpSync 注入模块会替换目标链接，本来就不会像 writeFileSync 那样写穿。
+        // cpSync replaces target links during module injection, rather than writing through like writeFileSync.
         assert.equal(result.status, 0, result.stderr);
         assert.equal(lstatSync(join(target, 'src/account_affinity.mjs')).isSymbolicLink(), false);
         assert.deepEqual(readFileSync(join(target, 'src/account_affinity.mjs')), readFileSync(affinity));
     }));
 }
 
-test('已有目标目录不被覆盖', () => fixture(({ source, target, invoke }) => {
+test('Existing target directories are not overwritten', () => fixture(({ source, target, invoke }) => {
     mkdirSync(target);
-    writeFileSync(join(target, 'sentinel'), '已有未交付成果');
+    writeFileSync(join(target, 'sentinel'), 'Existing undelivered artifact');
     const before = snapshot(source);
     const result = invoke();
     assert.notEqual(result.status, 0);
-    assert.equal(readFileSync(join(target, 'sentinel'), 'utf8'), '已有未交付成果');
+    assert.equal(readFileSync(join(target, 'sentinel'), 'utf8'), 'Existing undelivered artifact');
     assertUnchanged(source, before);
 }));
 
-test('补丁锚点不匹配时不创建半成品目录', () => fixture(({ source, target, invoke }) => {
-    writeFileSync(join(source, 'src/server.js'), '不支持的上游版本内容\n');
+test('Mismatched patch anchors do not create partial target directories', () => fixture(({ source, target, invoke }) => {
+    writeFileSync(join(source, 'src/server.js'), 'Unsupported upstream version content\n');
     const before = snapshot(source);
     const result = invoke();
     assert.notEqual(result.status, 0);

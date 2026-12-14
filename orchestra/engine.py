@@ -1,6 +1,6 @@
-"""网关核心：解析 → 路由 → 冻结额度 → 调上游 → 结算 → 回灌健康度。
+"""Gateway core: parse -> route -> freeze quota -> call upstream -> settle -> feed back health.
 
-与 HTTP 框架解耦，方便单测直接喂 body 进来跑完整条链。
+Decoupled from the HTTP framework so unit tests can feed a body in directly and run the whole chain.
 """
 from __future__ import annotations
 
@@ -75,36 +75,36 @@ CHARS_PER_TOKEN = 4.0
 MAX_STREAM_CAPTURE = 8 * 1024 * 1024
 MIN_STREAM_REASONING_MAX_TOKENS = 1024
 
-# 「整条链都不可用」是**唯一**会把 503 直接交到客户端手上的路径，而客户端只有本网关
-# 一个 base_url ⇒ 一次几秒的抖动就等于整个会话卡死。所以给**刚才失败的那几条腿**
-# 有限次救援：只救瞬时类失败（5xx/超时/限流/未知）；鉴权、额度、模型下架重试只是白等。
-# 有界（2 轮、最多 ~1.5 s），不会把一次真故障拖成长挂起。
+# "The whole chain is unavailable" is the **only** path that hands a 503 straight to the client, and the client has only this gateway
+# as a single base_url => a few seconds of jitter would stall the whole session. So we give the **legs that just failed**
+# a bounded rescue: only transient failures (5xx/timeout/rate limit/unknown) are rescued; retrying auth, quota or retired-model failures is just waiting.
+# Bounded (2 rounds, at most ~1.5 s), so a real outage is never stretched into a long hang.
 RESCUE_RETRIES = 2
 RESCUE_BACKOFF_S = 0.5
 _RESCUE_CLASSES = frozenset({SERVER_ERROR, TIMEOUT, RATE_LIMIT, UNKNOWN})
 
-# 这些 `_Retryable.reason` 不是「某个 CPA 账号坏了」：本地推理凭据缺失、
-# 网关自己的预占拒绝、请求预算导致的空文本。换号只会重复同一个错误，
-# 甚至把健康账号写进 cooldown ⇒ 直接交回原外层。
+# These `_Retryable.reason` values do not mean "some CPA account is broken": missing local inference credentials,
+# the gateway's own reservation rejection, or empty text caused by the request budget.
+# Switching accounts would only repeat the same error, or even put a healthy account into cooldown => hand back to the outer layer as is.
 _CPA_NO_ACCOUNT_FAILOVER = frozenset({
     "missing_credential", "quota_reserved_away", "empty_text",
 })
 
 log = logging.getLogger("orchestra.engine")
 
-# 传输层异常的**全集**：httpx 一族 ＋ 系统/SSL 错误 ＋ anyio 的流错误。
+# The **complete set** of transport-layer exceptions: the httpx family + system/SSL errors + anyio stream errors.
 #
-# 逼出来的（2026-10-16 实测，有完整 traceback）：`ssl.SSLError:
-# [SSL: SSLV3_ALERT_BAD_RECORD_MAC]` 从 anyio 的 TLS 流里**直接**冒到
-# `client.post()` 外面，而它**不是** `httpx.HTTPError` ⇒ 只 catch 后者的写法会让它
-# 穿过 `handle()` 一路抛到 FastAPI，客户端拿到的是框架的裸 500（body 是
-# `Internal Server Error` 而不是 JSON）—— 一次**上游坏了**被报成了**网关坏了**。
+# Forced out by an incident (measured 2026-10-16, with a full traceback): `ssl.SSLError:
+# [SSL: SSLV3_ALERT_BAD_RECORD_MAC]` bubbled **directly** out of anyio's TLS stream through
+# `client.post()`, and it is **not** an `httpx.HTTPError` => catching only the latter lets it
+# pass through `handle()` all the way to FastAPI, and the client gets the framework's bare 500 (body is
+# `Internal Server Error` rather than JSON) -- an **upstream failure** reported as a **gateway failure**.
 #
-# ⛔ 这里刻意放宽：在这个边界上，任何传输层异常的含义都只有一句「这条腿没通」，
-# 正确处置是记一次失败、换下一条腿，而不是把 5xx 甩给客户端。
+# ⛔ Deliberately broad here: at this boundary any transport-layer exception means one thing, "this leg is not connected",
+# and the correct handling is to record one failure and move to the next leg, not to throw a 5xx at the client.
 _TRANSPORT_ERRORS = (
-    httpx.HTTPError,          # 含 ConnectError / ReadTimeout / RemoteProtocolError
-    OSError,                  # 含 ssl.SSLError（本次那个）、ConnectionError
+    httpx.HTTPError,          # includes ConnectError / ReadTimeout / RemoteProtocolError
+    OSError,                  # includes ssl.SSLError (the one in this incident), ConnectionError
     anyio.EndOfStream,
     anyio.BrokenResourceError,
     anyio.ClosedResourceError,
@@ -121,10 +121,10 @@ class GatewayError(RuntimeError):
         self.status = status
         self.code = code
         self.message = message
-        # 给客户端的退避提示（秒）。削峰/限流必须带它：客户端没有这个头时要么
-        # 立刻重试（把突发放大），要么干脆放弃（整段会话卡死）。
+        # Backoff hint for the client (seconds). Load shedding / rate limiting must carry it: without this header the client either
+        # retries immediately (amplifying the burst) or gives up (the whole session stalls).
         self.retry_after_s = retry_after_s
-        # 独立于 code（内部控制分类），仅供 HTTP 门面呈现已验证的本地诊断。
+        # Independent of code (internal control classification); only lets the HTTP facade present verified local diagnostics.
         self.diagnostic_code = diagnostic_code
         self.source = source
         self.upstream_attempted = upstream_attempted
@@ -170,9 +170,9 @@ _ROLE_NAMES = {
 
 
 def _request_role(req: GatewayRequest) -> str | None:
-    """规范角色：super / sub。头归因优先，其次从别名名（superior/subordinate）推断。
+    """Canonical role: super / sub. Header attribution first, then inferred from the alias name (superior/subordinate).
 
-    仅用于 super/sub 的额度选择方向，不限制同账号并发，也不参与准入。
+    Used only for the super/sub quota-selection direction; it does not limit same-account concurrency and takes no part in admission.
     """
     raw = str(req.request_context.get("role") or "").strip().lower()
     if raw in _ROLE_NAMES:
@@ -209,7 +209,7 @@ class RequestRecord:
     usage: dict
     amount: float
     reason: str
-    # 归因字段只在内存最近请求里展示；持久流水由 _log 同步写 ledger。
+    # Attribution fields are shown only in the in-memory recent requests; the persistent ledger entry is written synchronously by _log.
     request_id: str = ""
     project_id: str | None = None
     mission_id: str | None = None
@@ -237,16 +237,16 @@ class Gateway:
         self.native_messages = NativeMessages(self)
         self.max_attempts = max_attempts
         self.retry_backoff_s = retry_backoff_s
-        # CPA 的逐账号粘滞库。只在**有渠道声明 cliproxy 时**才建/打开 ——
-        # 旧配置不该因为升级多出一个 .sqlite3 文件（见 _cpa_affinity_path）。
+        # Per-account affinity store for CPA. Built/opened only **when a channel declares cliproxy** --
+        # an old config must not gain an extra .sqlite3 file because of an upgrade (see _cpa_affinity_path).
         self._cpa_affinity: CpaAccountAffinity | None = None
         self._owns_cpa_affinity = False
         self._cpa_reads: dict[tuple[str, str], Any] = {}
-        # CPA 账号镜像（见 cpa_accounts.py）。`_cpa_mirror` 每轮成功同步后**整体
-        # 替换** —— 这就是删除同步；`_cpa_usable` 是仍然存在且未禁用的文件集合，
-        # 手工层只在其中生效。`_cpa_sync_status` 是给人看的状态词。
+        # CPA account mirror (see cpa_accounts.py). `_cpa_mirror` is **replaced as a whole**
+        # after each successful sync -- that is the deletion sync; `_cpa_usable` is the set of files that still exist and are not disabled,
+        # and the manual layer takes effect only within it. `_cpa_sync_status` is a status word for humans.
         self._cpa_mirror: dict[str, dict[str, str]] = {}
-        # 每个组各自的「仍存在且未禁用」文件集合：不同组可能来自不同 CPA。
+        # Per-group set of files that "still exist and are not disabled": different groups may come from different CPAs.
         self._cpa_usable: dict[str, set[str]] = {}
         self._cpa_sync_status: dict[str, str] = {}
         self._cpa_accounts_changed_at: float | None = None
@@ -257,7 +257,7 @@ class Gateway:
                 Path(ledger_path).parent / "cpa-accounts.cache.json"
             )
         if self._cpa_discovery_groups():
-            # 上一轮成功同步的镜像：CPA 暂时不可达时仍有可用账号，状态标 cached。
+            # Mirror from the last successful sync: when CPA is temporarily unreachable usable accounts remain, and the status is marked cached.
             mirrors, usable = load_cache(self._cpa_cache_path)
             if mirrors:
                 self._cpa_mirror = mirrors
@@ -269,7 +269,7 @@ class Gateway:
         self._official_refresh_generation = 0
         if any(spec.cliproxy is not None for spec in cfg.providers.values()):
             if cpa_affinity is not None:
-                # 注入的对象归调用方所有；aclose 只关自己打开的那一个。
+                # Injected objects belong to the caller; aclose closes only the one this object opened itself.
                 self._cpa_affinity = cpa_affinity
             else:
                 self._cpa_affinity = CpaAccountAffinity(
@@ -286,8 +286,8 @@ class Gateway:
         self.breaker = Breaker()
         for spec in cfg.providers.values():
             self.quota.register(spec)
-        # 控制面 / 通知面。它们只**读**额度与熔断状态，产物只有事件 ⇒
-        # 出问题也不会让请求走错渠道（见 control.py 的模块说明）。
+        # Control plane / notification plane. They only **read** quota and breaker state, and their only product is events =>
+        # a fault there cannot send a request down the wrong channel (see the module notes in control.py).
         self.lifecycle = Lifecycle(self.quota, self.breaker, cfg.control)
         self.notifiers, self.notifier_skipped = build_notifiers(
             cfg.control, cfg.settings.get("proxy") or None
@@ -295,25 +295,25 @@ class Gateway:
         self.events = EventBus(self.notifiers)
         self.control = ControlPlane(cfg, self.lifecycle, self.events, cfg.control)
         self.router = Router(cfg, self.quota, self.affinity, self.breaker, self.lifecycle)
-        # 请求/回复改写钩子。空链时每一步都是直通（见 core.middleware.Chain）。
+        # Request/reply rewrite hooks. With an empty chain every step is a pass-through (see core.middleware.Chain).
         self.middleware = MiddlewareChain.from_config(getattr(cfg, "middleware", ()))
-        # 注入的 client 只在单测里用；真跑时按 proxy 各建一个并复用。
+        # An injected client is used only in unit tests; in a real run one is built per proxy and reused.
         self._injected = client
-        # proxy_url(None = 直连) -> AsyncClient
+        # proxy_url (None = direct) -> AsyncClient
         self._clients: dict[str | None, httpx.AsyncClient] = {}
         if client is not None:
             self._clients[None] = client
         self.records: deque[RequestRecord] = deque(maxlen=2000)
         self._active_calls: dict[str, dict[str, Any]] = {}
-        # 官方额度采集的**结果词**（账本键 -> "ok(3 窗)" / "auth: ..."），给看板用。
-        # ⛔ 只记状态，不在这里断言「额度够不够」—— 那是 QuotaManager 的事。
+        # **Result words** of official quota collection (ledger key -> "ok(3 windows)" / "auth: ..."), for the dashboard.
+        # ⛔ Records status only; it does not assert "is there enough quota" here -- that is QuotaManager's job.
         self.official_status: dict[str, str] = {}
         self.official_last_refresh: float | None = None
 
-    # ------------------------------------------------------------------ CPA 账号镜像
+    # ------------------------------------------------------------------ CPA account mirror
 
     def _cpa_discovery_groups(self) -> dict[str, tuple[ProviderSpec, Any]]:
-        """配了 `cliproxy.discover` 的组 ⇒ (代表 provider, 发现规则)。"""
+        """Group configured with `cliproxy.discover` => (representative provider, discovery rule)."""
         out: dict[str, tuple[ProviderSpec, Any]] = {}
         for spec in self.cfg.providers.values():
             cp = spec.cliproxy
@@ -323,7 +323,7 @@ class Gateway:
         return out
 
     def _cpa_group_model(self, group: str) -> str | None:
-        """组内唯一模型 ⇒ 用它过滤 `excluded_models`；多模型组无法共用一份排除集。"""
+        """The group's only model => use it to filter `excluded_models`; a multi-model group cannot share one exclusion set."""
         models = {
             model
             for spec in self.cfg.providers.values()
@@ -333,7 +333,7 @@ class Gateway:
         return next(iter(models)) if len(models) == 1 else None
 
     def _cpa_accounts(self, spec: ProviderSpec) -> dict[str, str]:
-        """当前实际可用的账号映射：手工层 + CPA 镜像，删除同步后手工项也剔除。"""
+        """Account map currently actually usable: manual layer + CPA mirror; after the deletion sync, manual entries are removed too."""
         cp = spec.cliproxy
         if cp is None:
             return {}
@@ -349,17 +349,17 @@ class Gateway:
     async def _fetch_cpa_inventory(
         self, spec: ProviderSpec
     ) -> tuple[list[Any], Path]:
-        """读一轮 CPA auth-files；auth_dir 由管理密钥文件位置派生。"""
+        """Read one round of CPA auth-files; auth_dir is derived from the location of the management key file."""
         usage = spec.usage
         if usage is None or not usage.auth_file:
-            raise CpaAccountsError("缺少 usage.auth_file，无法定位 CPA runtime")
+            raise CpaAccountsError("usage.auth_file is missing; cannot locate the CPA runtime")
         key_path = Path(usage.auth_file).expanduser()
         try:
             key = key_path.read_text(encoding="utf-8").strip()
         except OSError as exc:
-            raise CpaAccountsError(f"管理密钥不可读：{key_path}（{type(exc).__name__}）") from exc
+            raise CpaAccountsError(f"Management key is unreadable: {key_path} ({type(exc).__name__})") from exc
         if not key:
-            raise CpaAccountsError(f"管理密钥为空：{key_path}")
+            raise CpaAccountsError(f"Management key is empty: {key_path}")
         client = await self._client_for(spec)
         files = await fetch_inventory(
             client, base_url=spec.base_url, path=usage.path, management_key=key
@@ -376,10 +376,10 @@ class Gateway:
         return files, auth_dir
 
     async def refresh_cpa_accounts(self) -> dict[str, str]:
-        """按 CPA auth-files 做一轮双向镜像。返回 {group: 状态词}。
+        """Run one round of two-way mirroring against CPA auth-files. Returns {group: status word}.
 
-        成功 ⇒ **整体替换**该组镜像（新增加入、删除/禁用移除），并写 last-known
-        缓存；失败 ⇒ 保留上一轮镜像/缓存，只更新状态词。⛔ 网络失败不等于账号被删。
+        On success => **replace** the group's mirror as a whole (additions join, deleted/disabled are removed) and write the last-known
+        cache; on failure => keep the previous mirror/cache and update only the status word. ⛔ A network failure does not mean the account was deleted.
         """
         groups = self._cpa_discovery_groups()
         if not groups:
@@ -397,9 +397,9 @@ class Gateway:
                         files, auth_dir=auth_dir,
                         provider=discovery.provider, model=model,
                     )
-                    # 手工层不得复活已被模型排除或 provider 不匹配的文件。
+                    # The manual layer must not revive files already excluded by model or with a mismatching provider.
                     usable = set(accounts.values())
-                except Exception as exc:   # noqa: BLE001 —— 单组失败不许拖垮其它组
+                except Exception as exc:   # noqa: BLE001 -- one group's failure must not drag down the others
                     status[group] = f"error: {type(exc).__name__}: {exc}"
                     self._cpa_sync_status[group] = status[group]
                     continue
@@ -416,12 +416,12 @@ class Gateway:
                 save_cache(self._cpa_cache_path, self._cpa_mirror,
                            self._cpa_usable, now=now)
             if changed:
-                # 下一次官方额度采集会按新集合重新过滤；旧读数不再有资格。
+                # The next official quota collection filters by the new set again; old readings no longer qualify.
                 self._cpa_reads.clear()
             return status
 
     def cpa_accounts_snapshot(self) -> list[dict[str, Any]]:
-        """给管理端点看的状态：只含 prefix，⛔ 不返回文件名（可能含邮箱）。"""
+        """Status for the admin endpoint: only the prefix, ⛔ file names are not returned (they may contain email addresses)."""
         out: list[dict[str, Any]] = []
         for group, (spec, discovery) in self._cpa_discovery_groups().items():
             effective = self._cpa_accounts(spec)
@@ -442,14 +442,14 @@ class Gateway:
             })
         return out
 
-    # ------------------------------------------------------------------ 官方额度
+    # ------------------------------------------------------------------ Official quota
 
     def usage_providers(self) -> dict[str, ProviderSpec]:
-        """声明了官方额度端点的渠道，**按账本键去重**。
+        """Channels that declare an official quota endpoint, **deduplicated by ledger key**.
 
-        去重是承重的：一个 Go 账号有 openai/anthropic 两条协议腿，而额度按**账号**给
-        ⇒ 不去重就是同一个账号问两遍、写两遍（`note_official` 的键是 ledger_key，
-        两遍写的是同一格，不会算错，纯属白花一次往返）。
+        Deduplication is load-bearing: one Go account has two protocol legs (openai/anthropic) while quota is given per **account**
+        => without dedup the same account would be queried twice and written twice (`note_official` is keyed by ledger_key,
+        so both writes land in the same cell and nothing is miscounted; it is merely a wasted round trip).
         """
         out: dict[str, ProviderSpec] = {}
         for spec in self.cfg.providers.values():
@@ -458,7 +458,7 @@ class Gateway:
         return out
 
     async def refresh_official_quota(self, now: float | None = None) -> dict[str, str]:
-        """合并并发的定时／手动刷新，不重复向同一账户查询。"""
+        """Merge concurrent scheduled/manual refreshes so the same account is not queried twice."""
         generation = self._official_refresh_generation
         async with self._official_refresh_lock:
             if generation != self._official_refresh_generation:
@@ -468,13 +468,13 @@ class Gateway:
             return result
 
     async def _refresh_official_quota(self, now: float | None = None) -> dict[str, str]:
-        """拉一轮官方额度并**注入** QuotaManager。返回 {账本键: 结果词}。
+        """Fetch one round of official quota and **inject** it into QuotaManager. Returns {ledger key: result word}.
 
-        ⛔ 失败不抛：一个账号的额度端点挂了，不该让整轮刷新停摆，更不该碰到请求路径。
-        失败原样落在结果词里，由 `/admin/quota` 显示。
+        ⛔ Failures do not raise: one account's quota endpoint being down must not stall the whole refresh round, let alone touch the request path.
+        Failures are recorded verbatim in the result word and shown by `/admin/quota`.
 
-        注入口**沿用** `QuotaManager.note_official`（`quota/manager.py`），不新开一个 ——
-        「官方 > 响应头 > 本地账本」的优先级本来就在那一处实现。
+        The injection point **reuses** `QuotaManager.note_official` (`quota/manager.py`) rather than adding a new one --
+        the "official > response headers > local ledger" priority is already implemented in that one place.
         """
         from .quota.cliproxy import fetch_antigravity_usage
         from .quota.official import (
@@ -484,8 +484,8 @@ class Gateway:
             fetch_usage,
         )
 
-        # 账号镜像先于额度采集：新增账号要立刻进入本轮可用集合，删除的账号
-        # 不能再用上一轮的读数「复活」。同步失败只留状态词，不影响额度采集。
+        # Account mirror runs before quota collection: new accounts must enter this round's usable set immediately, and deleted accounts
+        # must not be "revived" by the previous round's readings. A sync failure leaves only a status word and does not affect quota collection.
         await self.refresh_cpa_accounts()
         now = time.time() if now is None else now
         out: dict[str, str] = {}
@@ -513,8 +513,8 @@ class Gateway:
                         for model in spec.models:
                             self._cpa_reads[(spec.cliproxy.group, model)] = read
                 elif spec.usage.format == "antigravity_limits":
-                    # 凭据来自 `usage.auth_env`（⛔ 不是渠道的 api_key_env）：这个上游的
-                    # 推理端点认 API_KEY、额度端点认 WEBUI_PASSWORD，两把不是同一把。
+                    # Credentials come from `usage.auth_env` (⛔ not the channel's api_key_env): this upstream's
+                    # inference endpoint takes API_KEY and its quota endpoint takes WEBUI_PASSWORD; they are not the same key.
                     if spec.usage.auth_env:
                         secret = os.environ.get(spec.usage.auth_env) or ""
                     else:
@@ -533,12 +533,12 @@ class Gateway:
                 elif spec.usage.format == "cpa_antigravity":
                     cp = spec.cliproxy
                     if cp is None:
-                        # 配置层已拒绝；这里只是防止手工构造的 cfg 绕过校验。
+                        # Already rejected by the config layer; this only guards against a hand-built cfg bypassing validation.
                         raise OfficialUsageError(
-                            "config", "cpa_antigravity 缺少 provider.cliproxy"
+                            "config", "cpa_antigravity is missing provider.cliproxy"
                         )
-                    # 管理凭据只认 usage.auth_env / usage.auth_file：
-                    # ⛔ 不能用推理 key（cfg.api_key）冒充 CPA management key。
+                    # Management credentials come only from usage.auth_env / usage.auth_file:
+                    # ⛔ the inference key (cfg.api_key) must not stand in for the CPA management key.
                     if spec.usage.auth_env:
                         management_key = os.environ.get(spec.usage.auth_env) or ""
                     else:
@@ -555,9 +555,9 @@ class Gateway:
                         model=model,
                         now=now,
                     )
-                    # 逐 (group, model) 保存**真实**读数供选账号消费。取值只在
-                    # 成功返回后发生：失败时旧读数（连同旧 fetched_at）原样留着，
-                    # 由 _cpa_states 按 stale 规则降级成 unknown，⛔ 不刷成新时间。
+                    # Save the **real** reading per (group, model) for account selection to consume. Values are taken only
+                    # after a successful return: on failure the old reading (with its old fetched_at) stays as is,
+                    # and _cpa_states degrades it to unknown by the stale rule, ⛔ without refreshing it to a new timestamp.
                     self._cpa_reads[(cp.group, model)] = read
                 else:
                     read = await fetch_usage(
@@ -566,8 +566,8 @@ class Gateway:
                         api_key=self.cfg.api_key(spec),
                         path=spec.usage.path,
                         auth=spec.usage.auth,
-                        # 只透传渠道声明的 User-Agent：有的上游按它放行（实测缺了会被
-                        # Cloudflare 1010 挡掉），但会话头那种**推理侧**的头不带给额度查询
+                        # Pass through only the User-Agent declared by the channel: some upstreams allow requests based on it (measured: without it
+                        # Cloudflare 1010 blocks), but **inference-side** headers such as session headers are not sent to quota queries
                         headers={k: v for k, v in spec.headers.items()
                                  if k.lower() == "user-agent"},
                         now=now,
@@ -582,7 +582,7 @@ class Gateway:
                     )
                 out[key] = f"{exc.kind}: {exc.message}"
                 continue
-            except Exception as exc:   # 取 key / 建 client 之类的意外也兜住
+            except Exception as exc:   # also catch surprises such as key lookup / client construction
                 out[key] = f"error: {type(exc).__name__}: {exc}"
                 continue
 
@@ -595,10 +595,10 @@ class Gateway:
             for up_name, win in read.windows.items():
                 local = spec.usage.mapped(up_name)
                 if local is None:
-                    continue   # 配置没映射的上游窗口：丢弃，⛔ 不做同名兜底
+                    continue   # upstream window not mapped by config: discard, ⛔ no same-name fallback
                 limit = next((w.limit for w in spec.windows if w.name == local), None)
                 if limit is None:
-                    continue   # 本仓没有这个窗口（映射写错了）—— 同样丢弃并记账
+                    continue   # this repo has no such window (mapping typo) -- likewise discard and record
                 self.quota.note_official(
                     spec.ledger_key, local,
                     limit=limit,
@@ -617,28 +617,28 @@ class Gateway:
                     out[key] = reason
                     continue
                 if missing:
-                    # 官方实时 allowed=true 是准入证据；缺失百分比仍保持 unknown，
-                    # 不能把显式无第二窗口的账号伪造成两个窗口都 0% 的满额账号。
+                    # Official live allowed=true is admission evidence; a missing percentage stays unknown,
+                    # and an account explicitly without a second window must not be faked into a full-quota account with both windows at 0%.
                     out[key] = "ok(live availability confirmed; unknown windows: " + ", ".join(sorted(missing)) + ")"
                     continue
-            out[key] = f"ok({mapped}/{len(read.windows)} 窗)" if mapped else (
-                f"unmapped: 上游 {sorted(read.windows)} 与本仓窗口对不上"
+            out[key] = f"ok({mapped}/{len(read.windows)} windows)" if mapped else (
+                f"unmapped: upstream {sorted(read.windows)} does not match this repo's windows"
             )
         self.official_status = out
         self.official_last_refresh = now
         return out
 
-    # ------------------------------------------------------------------ 生命周期
+    # ------------------------------------------------------------------ Lifecycle
 
     async def _client_for(self, spec: ProviderSpec) -> httpx.AsyncClient:
-        """按**渠道**取出网 client。
+        """Get the outbound client **per channel**.
 
-        代理必须是按渠道的：同一台机器上 OpenAI 直连不通、必须走代理，而国内渠道
-        和本地假上游直连才通。用全局代理会让后两者被推去撞代理。
+        The proxy must be per channel: on the same machine OpenAI is unreachable directly and must go through the proxy, while domestic channels
+        and local fake upstreams are reachable only directly. A global proxy would push the latter two into the proxy.
 
-        出网配置**显式**给出，不继承 shell 环境：环境里一个畸形的 all_proxy
-        （例如 httpx 不认的 socks://）会让构造 client 本身就炸，而这种失败在
-        运行期极难定位。要继承环境就显式开 settings.trust_env。
+        Outbound configuration is given **explicitly** and does not inherit the shell environment: a malformed all_proxy in the environment
+        (for example a socks:// that httpx does not recognize) makes constructing the client itself blow up, and such a failure is
+        very hard to locate at runtime. To inherit the environment, explicitly enable settings.trust_env.
         """
         proxy = spec.proxy or None
         if self._injected is not None:
@@ -660,32 +660,32 @@ class Gateway:
                 continue
             await client.aclose()
             self._clients.pop(proxy, None)
-        # 只关自己建的粘滞库；注入对象的所有权在调用方（测试可能跨 Gateway 复用）。
+        # Close only the affinity store this object built; ownership of injected objects stays with the caller (tests may reuse them across Gateways).
         if self._cpa_affinity is not None and self._owns_cpa_affinity:
             self._cpa_affinity.close()
             self._cpa_affinity = None
             self._owns_cpa_affinity = False
 
-    # ------------------------------------------------------------------ 请求解析
+    # ------------------------------------------------------------------ Request parsing
 
     @staticmethod
     def derive_session_id(
         body: dict, protocol: str, explicit: str | None = None
     ) -> str:
-        """会话 id：显式头 > 原生会话头 > 稳定前缀哈希。
+        """Session id: explicit header > native session header > stable prefix hash.
 
-        判据已收进 `core/sessions.py`（粘滞/用量/路由共用同一份）。这里保留
-        方法签名，是为了既有调用方与测试不用改签字。
+        The criteria now live in `core/sessions.py` (shared by affinity/usage/routing). The method
+        signature is kept so existing callers and tests need not change their signatures.
         """
         headers = {"x-session-id": explicit} if explicit else None
         return core_sessions.derive(body, protocol, headers)
 
     @staticmethod
     def inspect(body: dict, protocol: str) -> tuple[frozenset[str], float]:
-        """(所需能力, 预估额度用量)。
+        """(required capability, estimated quota usage).
 
-        预估只是给 admission 用的一道闸，最终按上游 usage 结算 —— 所以这里
-        宁可高估（chars/4 已偏保守）。
+        The estimate is only a gate for admission; final settlement uses the upstream usage -- so here
+        we would rather overestimate (chars/4 is already conservative).
         """
         caps: set[str] = set()
         if body.get("tools") or body.get("functions"):
@@ -706,7 +706,7 @@ class Gateway:
 
         chars = len(_text_of(body.get("system")))
         if protocol == PROTOCOL_RESPONSES:
-            # 完整 input 包括函数结果、图像与推理块；不按 Chat messages 误计为零。
+            # The full input includes function results, images and reasoning blocks; it must not be miscounted as zero as if it were Chat messages.
             chars += len(json.dumps(body.get("input"), ensure_ascii=False))
             chars += len(_text_of(body.get("instructions")))
             if body.get("reasoning"):
@@ -738,7 +738,7 @@ class Gateway:
             caps.add("long_context")
         return frozenset(caps), est_in + est_out
 
-    # ------------------------------------------------------------------ 主流程
+    # ------------------------------------------------------------------ Main flow
 
     async def handle(
         self,
@@ -752,13 +752,13 @@ class Gateway:
         _http_pool: bool = False,
     ) -> EngineResult:
         headers = {k.lower(): v for k, v in (headers or {}).items()}
-        # request_id 是**内部** kw-only 参数：HTTP 入口生成后传进来，绝不读取
-        # 客户端自报的 x-gateway-request-id。直接调 handle 的调用方缺省自产。
+        # request_id is an **internal** kw-only parameter: generated at the HTTP entry and passed in; the client-reported
+        # x-gateway-request-id is never read. Callers invoking handle directly generate one by default.
         request_id = request_id or uuid.uuid4().hex
         context = dict(request_context or {})
         alias = body.get("model") or ""
         if not alias:
-            raise GatewayError(400, "invalid_request", "缺少 model 字段")
+            raise GatewayError(400, "invalid_request", "Missing model field")
         if protocol == PROTOCOL_RESPONSES:
             try:
                 validate_responses_request(body)
@@ -769,19 +769,19 @@ class Gateway:
             for item in self.cfg.model_pools[alias]
         ):
             raise GatewayError(409, "native_session_required",
-                               "该池只有官方原生会话目标；请在渠道页面认证并使用 super --target ID 启动")
+                               "This pool has only official native-session targets; authenticate on the channel page and start with super --target ID")
         if not _http_pool and self.cfg.uses_native_backend(alias):
             return await self.native_messages.handle(
                 protocol, body, headers, query, request_id, request_context,
             )
 
-        # 会话身份：原生会话头（x-session-id / x-conversation-id / x-opencode-session）
-        # > Anthropic metadata.user_id > 稳定前缀哈希。见 core/sessions.py。
+        # Session identity: native session headers (x-session-id / x-conversation-id / x-opencode-session)
+        # > Anthropic metadata.user_id > stable prefix hash. See core/sessions.py.
         try:
             session_id = core_sessions.derive(body, protocol, headers)
             caps, est = self.inspect(body, protocol)
         except (AttributeError, TypeError, ValueError, OverflowError) as exc:
-            raise GatewayError(400, "invalid_request", f"请求字段类型非法：{exc}") from exc
+            raise GatewayError(400, "invalid_request", f"Invalid request field type: {exc}") from exc
 
         try:
             cands = self.cfg.candidates(alias)
@@ -792,14 +792,14 @@ class Gateway:
             raise GatewayError(
                 400,
                 "unsupported_server_tool",
-                "当前模型别名没有声明 web_search 原生搜索能力；请配置支持该服务端工具的上游，或使用受支持的搜索服务。",
+                "The current model alias does not declare native web_search capability; configure an upstream that supports this server-side tool, or use a supported search service.",
             )
 
-        # 「是不是兜底」在 router 层判不出来：别名里**只有** payg 腿时，它的兜底层
-        # 恰好就是唯一层，reason 照样是 `payg-fallback`（实测 `cc` 别名 —— 它是
-        # `~/.claude/settings.json` 里 haiku 角色的落点，于是每一次后台调用都在报
-        # 「已进入兜底档」，而同一行自己印着「当前可用 Plan 9/9」）。
-        # 真正的判据是**这个别名本来有没有 plan 可走**：有 plan 却落到 payg 才算兜底。
+        # "Is this a fallback" cannot be decided in the router layer: when an alias has **only** payg legs, its fallback tier
+        # is exactly the only tier, and reason is still `payg-fallback` (measured on the `cc` alias -- it is the landing point of the haiku role in
+        # `~/.claude/settings.json`, so every background call reported
+        # "entered fallback tier" while the same line itself printed "Plan currently available 9/9").
+        # The real criterion is **whether this alias had a plan to take in the first place**: falling to payg while a plan exists counts as fallback.
         alias_has_plan = any(spec.is_plan for spec, _ in cands)
 
         req = GatewayRequest(
@@ -821,19 +821,19 @@ class Gateway:
         upstream_retryable_classes: set[str] = set()
         quota_exhausted: set[str] = set()
         last_status, last_class = 502, "upstream_failed"
-        # 鉴权失败要**压过**后来的瞬时失败作为最终状态码：它是唯一需要人动手换 key 的一类，
-        # 报成 500/502 会把排查方向带到「网络/上游抖动」上去。救援成功后照样回 200，
-        # 只有全灭时才用它。⛔ 不要改成「取最后一次尝试的状态码」——实测（2026-10-25）
-        # 救援重试把 plan_a 的 500 放到最后，客户端读到 500 而真因是 plan_b 的 401。
+        # An auth failure must **override** later transient failures as the final status code: it is the only class that needs a human to swap a key,
+        # and reporting 500/502 would steer troubleshooting toward "network/upstream jitter". After a successful rescue we still return 200,
+        # and use it only when everything is down. ⛔ Do not change this to "the status code of the last attempt" -- measured (2026-10-25):
+        # a rescue retry put plan_a's 500 last, the client read 500 while the real cause was plan_b's 401.
         auth_status: int | None = None
         last_failure: _Retryable | None = None
 
         def terminal_error(
             status: int, code: str, message: str, *, retry_after_s: float | None = None,
         ) -> GatewayError:
-            # 一条腿的账号失败不能把另一条腿的真实 429 变成整个别名的
-            # 403 /login。保留逐腿鉴权告警，但让客户端按实际可重试失败退避。
-            # 只有 5xx + AUTH 时仍保留原有鉴权优先，避免掩盖坏凭据。
+            # One leg's account failure must not turn another leg's real 429 into the whole alias's
+            # 403 /login. Keep the per-leg auth warning, but let the client back off according to the actual retryable failure.
+            # Auth priority is kept as before only when it is 5xx + AUTH, so a bad credential is not masked.
             if code == AUTH:
                 for retryable_class in (CAPACITY_SHED, RATE_LIMIT, QUOTA_EXHAUSTED):
                     if retryable_class in upstream_retryable_classes:
@@ -841,8 +841,8 @@ class Gateway:
                         if code == CAPACITY_SHED:
                             retry_after_s = CAPACITY_SHED_RETRY_AFTER_S
                         break
-            # 只信结构化来源与发送事实，绝不从上游/用户可控文本推断本地冷却。
-            # 曾经发送过任何一条腿（含连接失败/SSE 首包前失败）都不能宣称未尝试上游。
+            # Trust only structured sources and send facts; never infer a local cooldown from upstream/user-controllable text.
+            # If any leg was ever sent (including connection failure / failure before the first SSE packet), we must not claim upstream was not attempted.
             local_cooldown = (
                 not req.diagnostics.upstream_attempted
                 and auth_status is None
@@ -858,20 +858,20 @@ class Gateway:
                 upstream_attempted=False if local_cooldown else None,
             )
 
-        # 每圈每 provider 至多一次，由排除集自然收敛到 NoProviderAvailable。
-        # 不再另设 8 次截断：否则长链反复重试前缀，健康末腿始终不可达。
+        # At most once per provider per round, converging naturally to NoProviderAvailable through the exclusion set.
+        # No extra 8-attempt cap: otherwise a long chain keeps retrying the prefix and a healthy last leg is never reached.
         round_tried: set[str] = set()
-        # max_attempts<=1 保留单圈语义：仍可顺延其它腿，但不新增救援轮。
-        # 默认 max_attempts=3 仍允许最多 RESCUE_RETRIES 个救援轮。
+        # max_attempts<=1 keeps single-round semantics: other legs may still follow, but no rescue round is added.
+        # The default max_attempts=3 still allows up to RESCUE_RETRIES rescue rounds.
         rescue_left = RESCUE_RETRIES if self.max_attempts > 1 else 0
-        # 这些失败在本请求内不可安全重撞：AUTH/真实额度/本请求削峰。
-        # 其它 provider 在新一轮重新走完整路由准入；每一轮仍由 round_tried 保证至多一次。
+        # These failures cannot be safely re-hit within this request: AUTH / real quota / this request's load shedding.
+        # Other providers go through full routing admission again in the new round; each round still guarantees at most one attempt via round_tried.
         no_retry: set[str] = set()
 
         while True:
-            # 每轮重选都把「本轮已失败的」排除掉；不可安全重撞的 provider
-            # 跨轮保留排除。这样每轮每 provider 至多一次，同时新一轮会从路由
-            # 入口重新检查协议、额度、钱闸、disabled 与 breaker。
+            # Every re-selection excludes the legs "that failed this round"; providers that cannot be safely re-hit
+            # stay excluded across rounds. So each provider is tried at most once per round, while each new round re-checks protocol,
+            # quota, money gate, disabled and breaker from the routing entry.
             req = replace(
                 req,
                 exclude=frozenset(round_tried | no_retry),
@@ -881,17 +881,17 @@ class Gateway:
                 decision = self.router.select(req)
             except NoProviderAvailable as exc:
                 all_reasons = attempts + list(exc.reasons)
-                # 救援：选不出腿 = 其余全在冷却，而刚失败的那几条被本轮排除在外。
-                # 若其中是**瞬时类**失败，此刻重选一次很可能就通（事故形态就是全链 503，
-                # 而抖动本身只有几百毫秒）。只救瞬时类，轮数有界，不会拖成长挂起。
+                # Rescue: nothing selectable = the rest are all in cooldown, while the legs that just failed are excluded from this round.
+                # If among them there are **transient** failures, re-selecting now will very likely succeed (the incident shape was a whole-chain 503
+                # while the jitter itself lasted only a few hundred milliseconds). Rescue only transient failures, with a bounded number of rounds, so it never becomes a long hang.
                 transient = {
                     pid for pid, cls in failed_class.items()
                     if cls in _RESCUE_CLASSES and pid not in no_retry
                 }
                 transient_cooldowns = self.router.transient_cooldowns(req.model_alias)
-                # 本请求已经试过并确认被削峰的腿：不要在同一个请求里再重撞它们。
-                # 若是**新请求**碰上前一个请求留下的短冷却（failed_class 为空），则仍
-                # 等待冷却后救援，避免将临时让路误报成 503。
+                # Legs already tried in this request and confirmed to be load-shed: do not re-hit them within the same request.
+                # If a **new request** runs into a short cooldown left by a previous request (failed_class is empty), we still
+                # wait for the cooldown and then rescue, to avoid reporting a temporary yield as a 503.
                 failed_capacity = {
                     pid for pid, cls in failed_class.items() if cls == CAPACITY_SHED
                 }
@@ -904,15 +904,15 @@ class Gateway:
                     rescue_left -= 1
                     round_tried.clear()
                     log.warning(
-                        "全链不可用，%.1fs 后救援 %s alias=%s session=%s: %s",
+                        "Whole chain unavailable; rescuing in %.1fs providers=%s alias=%s session=%s: %s",
                         delay, ",".join(sorted(transient)), req.model_alias,
                         req.session_id, (" | ".join(all_reasons))[:600],
                     )
                     await asyncio.sleep(delay)
                     continue
-                # 让 503 能在 journal 里被查到：此前它只回给客户端，日志里只有一行
-                # 访问记录的「503 Service Unavailable」，看不出是谁挡的。
-                log.warning("无可用渠道 alias=%s session=%s: %s",
+                # Make the 503 findable in the journal: before this it was returned only to the client, and the log had just one
+                # access-log line "503 Service Unavailable", which did not show who blocked it.
+                log.warning("No available channel alias=%s session=%s: %s",
                             req.model_alias, req.session_id,
                             (" | ".join(all_reasons))[:1000])
                 final_class = AUTH if auth_status else (
@@ -920,25 +920,25 @@ class Gateway:
                         last_class if tried else "no_provider_available"
                     )
                 )
-                # 被削峰的腿已经全部试过了（`tried` 非空、last_class=capacity_shed）时，
-                # `had_capacity_shed` 是被刻意清掉的 —— 但**对客户端**仍然是「等 1 秒再来」，
-                # 所以退避提示要按**最终类别**给，不能只按「还没试过的短冷却」给。
+                # When the load-shed legs have all been tried (`tried` non-empty, last_class=capacity_shed),
+                # `had_capacity_shed` is deliberately cleared -- but **to the client** it is still "wait 1 second and come back",
+                # so the backoff hint must be given by the **final class**, not only by "short cooldowns not yet tried".
                 shed_for_client = final_class == CAPACITY_SHED or had_capacity_shed
                 raise terminal_error(
                     auth_status or (429 if shed_for_client else (last_status if tried else 503)),
                     final_class,
                     " | ".join(all_reasons),
-                    # 削峰时给一个**短**提示：上游的「2h」是投影，实测几秒后就恢复。
+                    # For load shedding give a **short** hint: the upstream's "2h" is a projection; measured, it recovers within a few seconds.
                     retry_after_s=CAPACITY_SHED_RETRY_AFTER_S if shed_for_client else None,
                 ) from exc
 
-            # 控制面：只在落到兜底档时才有 O(1) 的记账动作（首次进入立刻告警，
-            # 之后每 30 分钟补一次）。⛔ 这里不做任何网络/磁盘 IO —— 它跑在请求路径上。
+            # Control plane: only when landing on the fallback tier is there an O(1) bookkeeping action (alert immediately on first entry,
+            # then re-alert every 30 minutes). ⛔ No network/disk IO here -- it runs on the request path.
             self.control.note_request(
                 decision.provider,
                 is_fallback=alias_has_plan and not decision.provider.is_plan,
-                # 为什么没能留在 plan 上 —— 逐字带上，⛔ 不要在这里概括成
-                # 「额度不足」之类：那正是这条告警此前读不出病因的原因。
+                # Why it could not stay on plan -- carried verbatim, ⛔ do not summarize here as
+                # something like "insufficient quota": that is exactly why this alert previously could not show the cause.
                 plan_rejections=decision.plan_rejections,
             )
 
@@ -953,8 +953,8 @@ class Gateway:
                     upstream_retryable_classes.add(exc.error_class)
                 if exc.error_class == QUOTA_EXHAUSTED and decision.provider.is_plan:
                     quota_exhausted.add(decision.provider.id)
-                # 只有明确的瞬时类允许跨轮再探；鉴权、真实额度、削峰以及
-                # 请求/响应本身的问题都留在本请求的 no_retry 集合中。
+                # Only clearly transient failures may be re-probed across rounds; auth, real quota, load shedding and
+                # problems with the request/response itself all stay in this request's no_retry set.
                 if exc.error_class not in _RESCUE_CLASSES:
                     no_retry.add(decision.provider.id)
                 attempts.append(_attempt_reason(decision.provider.id, exc))
@@ -962,43 +962,43 @@ class Gateway:
                     decision.provider, exc.error_class, exc.retry_after_s
                 )
                 if exc.error_class == AUTH:
-                    # 鉴权失败单列：它不计入熔断（换 key 才行），最容易被静默吞掉 ——
-                    # 一次「谁都没报错、请求全 401」的事故就是这么来的。
+                    # Auth failure is listed separately: it does not count toward the breaker (only a new key helps) and is the easiest to be silently swallowed --
+                    # an incident of "nobody reported an error, yet every request was 401" came about exactly this way.
                     auth_status = exc.status
                     self.control.note_auth_failure(decision.provider, exc.reason)
                 last_status, last_class = exc.status, exc.error_class
-                # 继续本圈；全圈耗尽只在 NoProviderAvailable 出口处理一次。
-                # 长链的腿间退避封顶，不能随候选数量无限指数增长。
+                # Continue this round; exhausting the whole round is handled once at the NoProviderAvailable exit.
+                # Inter-leg backoff on a long chain is capped and must not grow exponentially with the number of candidates.
                 await asyncio.sleep(self.retry_backoff_s * (2 ** min(len(round_tried) - 1, 3)))
                 continue
             except _Fatal as exc:
-                # 只有「请求本身错」走到这里 —— 换谁都没用，直接还回去
+                # Only "the request itself is wrong" reaches here -- no other choice would help, hand it straight back
                 raise GatewayError(exc.status, exc.error_class, exc.reason) from exc
 
             result.decision_reason = decision.reason
-            # 跨协议时把「翻过」这件事写进 reason 头：排障时要能一眼看出
-            # 这次不是字节直通（字段名都变了，日志里的上游报文会完全不同）。
+            # On cross-protocol calls write the fact that it "was translated" into the reason header: when troubleshooting it must be obvious at a glance
+            # that this was not a byte pass-through (field names changed, so the upstream payload in the logs will look completely different).
             if decision.protocol and decision.protocol != protocol:
                 result.decision_reason += (
                     f" translate:{protocol}->{decision.protocol}"
                 )
             result.provider_id = decision.provider.id
-            # 三个诊断头缺一不可：别名背后的**真实模型名**只有这里知道 ——
-            # 客户端发的是 "smart"，排障时要知道它到底打到了哪个模型。
+            # All three diagnostic headers are indispensable: the **real model name** behind the alias is known only here --
+            # the client sent "smart", and when troubleshooting you need to know which model it actually hit.
             result.model = decision.model
             return result
 
-    # ------------------------------------------------------------------ 单次调用
+    # ------------------------------------------------------------------ Single call
 
     async def _invoke(
         self, decision: Decision, protocol: str, body: dict, req: GatewayRequest
     ) -> EngineResult:
-        """单条腿的调用入口。
+        """Entry point for calling a single leg.
 
-        未声明 `cliproxy` 的渠道**原样**走 `_invoke_once`（旧行为逐位不变）；
-        声明了的则先在同一 provider 内选一个 CPA 账号，再把 `prefix/model` 作为
-        **wire model** 交给执行体。Decision / provider / 公开 model / 记账身份
-        全部保持路由选出来的那一个，⛔ 不为了传 prefix 去改 Decision。
+        Channels without `cliproxy` go through `_invoke_once` **as is** (legacy behavior bit-for-bit unchanged);
+        declared ones first pick a CPA account within the same provider, then hand `prefix/model` to the executor as the
+        **wire model**. Decision / provider / public model / accounting identity
+        all stay as the router chose them, ⛔ and the Decision is not modified just to pass the prefix.
         """
         token = uuid.uuid4().hex
         req.request_context.pop("_cpa_account", None)
@@ -1037,20 +1037,20 @@ class Gateway:
     async def _invoke_cpa(
         self, decision: Decision, protocol: str, body: dict, req: GatewayRequest
     ) -> EngineResult:
-        """在同一 provider 的 CPA 账号间做**有界**选择与必要换号。
+        """Make a **bounded** selection and, if needed, a bounded account switch among CPA accounts within the same provider.
 
-        失败只记到账号（AUTH 账号级、其余模型级，由 CpaAccountAffinity 负责），
-        `Decision.provider` 不变 ⇒ 外层看到的仍是同一条腿。已知耗尽或长冷却直接换号；
-        短暂限流／服务故障可在同一绑定有界等待，冷却有效期内不逐请求复探。
+        Failures are recorded only against the account (AUTH at account level, others at model level, handled by CpaAccountAffinity),
+        `Decision.provider` is unchanged => the outer layer still sees the same leg. Known-exhausted or long-cooldown accounts are switched immediately;
+        short rate limits / service faults may wait on the same binding for a bounded time, and within the cooldown window we do not re-probe on every request.
         """
         spec = decision.provider
         cp = spec.cliproxy
         assert cp is not None
         affinity = self._cpa_affinity
-        if affinity is None:  # 配置层保证有 cliproxy ⇒ 必然存在，仅防御手工构造
+        if affinity is None:  # the config layer guarantees cliproxy => it must exist; this only guards against hand-built configs
             raise _Retryable(
                 "cpa_affinity_missing", AUTH, None,
-                f"{spec.id}: 未初始化 CPA 粘滞库", status=500,
+                f"{spec.id}: CPA affinity store is not initialized", status=500,
             )
 
         deadline = time.time() + max(0.0, float(spec.timeout_s))
@@ -1063,14 +1063,14 @@ class Gateway:
 
         while True:
             now = time.time()
-            # deadline 不只约束「等冷却」：换号之间也要检查，否则 N 个账号
-            # 各自再吃一次完整 timeout ⇒ 单次客户端请求可拖到 N × timeout。
+            # The deadline constrains not just "waiting for cooldown": it must also be checked between account switches, otherwise N accounts
+            # each taking a full timeout => a single client request could drag on for N x timeout.
             if failures and now >= deadline:
                 if last_exc is not None:
                     raise last_exc
                 raise _Retryable(
                     "cpa_deadline", TIMEOUT, None,
-                    f"{spec.id}: 换号总时长超过渠道超时 {spec.timeout_s:.0f}s",
+                    f"{spec.id}: total account-switch time exceeded channel timeout {spec.timeout_s:.0f}s",
                     status=504,
                 )
             states = self._cpa_states(spec, decision.model, now)
@@ -1082,36 +1082,36 @@ class Gateway:
 
             if choice.prefix is None:
                 if choice.wait_s > 0.0:
-                    # 短冷却（<=120s）由 affinity 返回 wait_s 而不是换号；
-                    # 等到期后重选，仍是同一绑定。等待有截止，不把请求挂死。
+                    # Short cooldown (<=120s): affinity returns wait_s instead of switching accounts;
+                    # re-select after the wait expires, still on the same binding. The wait has a deadline so the request is not hung.
                     if now + choice.wait_s > deadline:
                         if last_exc is not None:
                             raise last_exc
-                        # 纯冷却挡住、本次请求一次都没打出去 ⇒ 这条腿在本次超时内
-                        # 不可用。⛔ 不能报 RATE_LIMIT：它在救援类别里，外层会把它
-                        # 从 tried 移除后**再撞同一条腿**（实测 2026-11-09：Opus 的
-                        # 额度 5.6 天后重置，每个请求都先在这里空转 0.5~1s 才换腿）。
-                        # 内部仍按额度耗尽控制 ⇒ 不救援、沿用已有 Plan 下沉判据。
-                        # 对外诊断独立标记本地冷却；最终出口还须确认整请求未发送上游。
+                        # Blocked purely by cooldown and not a single upstream call was made in this request => this leg
+                        # is unavailable within this timeout. ⛔ It must not be reported as RATE_LIMIT: that is in the rescue classes, and the outer layer would
+                        # remove it from tried and **hit the same leg again** (measured 2026-11-09: Opus quota
+                        # resets in 5.6 days, and every request first spun here for 0.5~1s before switching legs).
+                        # Internally still controlled as quota exhaustion => no rescue, reusing the existing Plan demotion criterion.
+                        # Externally the diagnostic is marked separately as a local cooldown; the final exit must also confirm the whole request never reached upstream.
                         raise _Retryable(
                             "cpa_wait_timeout", QUOTA_EXHAUSTED,
                             choice.wait_s,
-                            f"{spec.id}: 账号冷却 {choice.wait_s:.1f}s 超过渠道超时，"
-                            "按本请求不可用换下一条腿",
+                            f"{spec.id}: account cooldown {choice.wait_s:.1f}s exceeds channel timeout, "
+                            "treating this leg as unavailable for this request and moving to the next leg",
                             status=429,
                             diagnostic_code="local_account_cooldown", source="gateway",
                         )
                     await asyncio.sleep(choice.wait_s)
                     continue
                 if last_exc is not None:
-                    # 真实账号错误仍交给外层择路，不制造本地占位故障。
+                    # Real account errors are still handed to the outer layer for route selection; no local placeholder fault is fabricated.
                     raise last_exc
                 auth_blocked = bool(states) and all(
                     state.disabled or state.invalid for state in states.values()
                 )
                 raise _Retryable(
                     "no_cpa_account", AUTH if auth_blocked else QUOTA_EXHAUSTED, None,
-                    f"{spec.id}: 没有可用 CPA 账号（禁用、耗尽或模型不可用）",
+                    f"{spec.id}: no usable CPA account (disabled, exhausted, or model unavailable)",
                     status=401 if auth_blocked else 429,
                     diagnostic_code="local_account_cooldown", source="gateway",
                 )
@@ -1129,16 +1129,16 @@ class Gateway:
             except asyncio.TimeoutError as exc:
                 raise _Retryable(
                     "cpa_deadline", TIMEOUT, None,
-                    f"{spec.id}: 换号总时长超过渠道超时 {spec.timeout_s:.0f}s",
+                    f"{spec.id}: total account-switch time exceeded channel timeout {spec.timeout_s:.0f}s",
                     status=504,
                 ) from exc
             except _Retryable as exc:
-                # 本地凭据缺失 / 网关自己的预占拒绝 / 空文本都不是账号问题：
-                # 换号只会把同一把错误 key 重试 N 次，还可能污染账号冷却。
+                # Missing local credentials / the gateway's own reservation rejection / empty text are not account problems:
+                # switching accounts would only retry the same wrong key N times and could also pollute account cooldowns.
                 if exc.reason in _CPA_NO_ACCOUNT_FAILOVER:
                     raise
                 last_exc = exc
-                # 请求截止只限制本次等待，不改变上游真实的账户恢复时间。
+                # The request deadline limits only this wait; it does not change the upstream's real account recovery time.
                 cooldown_until = affinity.note_failure(
                     cp.group, prefix, decision.model, exc.error_class,
                     exc.retry_after_s,
@@ -1158,8 +1158,8 @@ class Gateway:
             if result.stream is None:
                 affinity.note_success(cp.group, prefix, decision.model)
                 return result
-            # 流式：_invoke_stream 只 prime 了首包，**整流是否成功**要等消费结束。
-            # ⛔ 打开流就 note_success 会把「半截断开」误记成账号健康。
+            # Streaming: _invoke_stream only primes the first packet; **whether the whole stream succeeds** is known only after consumption ends.
+            # ⛔ Calling note_success on opening the stream would record a "half-way disconnect" as account health.
             result.stream = self._note_cpa_stream(
                 result.stream, cp.group, prefix, decision.model
             )
@@ -1169,10 +1169,10 @@ class Gateway:
     async def _note_cpa_stream(
         self, stream: AsyncIterator[bytes], group: str, prefix: str, model: str
     ) -> AsyncIterator[bytes]:
-        """消费结束后才清账号冷却；中途异常/客户端断开不算成功。"""
+        """Clear the account cooldown only after consumption ends; a mid-stream exception / client disconnect does not count as success."""
         completed = False
         try:
-            # 内部启动哨兵：提前步进生成器，未消费时关闭也能向下级传递 aclose
+            # Internal startup sentinel: step the generator early so that closing before consumption still propagates aclose downstream
             yield b""
             async for chunk in stream:
                 yield chunk
@@ -1186,10 +1186,10 @@ class Gateway:
     def _cpa_states(
         self, spec: ProviderSpec, model: str, now: float
     ) -> dict[str, AccountState]:
-        """把最近一次 CPA 官方读数变成选账号输入。
+        """Turn the latest CPA official reading into account-selection input.
 
-        读数缺失或 stale ⇒ `remaining_fraction=None`（unknown），⛔ 不填 1.0：
-        「没读到」不是「满额」。disabled 来自采集器的显式判定，原样保留。
+        A missing or stale reading => `remaining_fraction=None` (unknown), ⛔ not filled with 1.0:
+        "not read" is not "full quota". disabled comes from the collector's explicit judgment and is kept as is.
         """
         cp = spec.cliproxy
         assert cp is not None
@@ -1207,7 +1207,7 @@ class Gateway:
                 if now - (window.observed_at if window.observed_at is not None
                           else read.fetched_at) <= stale_after
             ]
-            # 一个已耗尽的窗口足以拒绝账户；一个健康窗口不代表所有窗口都健康。
+            # One exhausted window is enough to reject an account; one healthy window does not mean all windows are healthy.
             exhausted = [window for window in windows.values()
                          if window.percent >= self.cfg.control.admit_max_percent
                          and (window.reset_at is None or window.reset_at > now)]
@@ -1241,7 +1241,7 @@ class Gateway:
         return value if isinstance(value, dict) else {value.name: value}
 
     def account_pools(self, now: float | None = None) -> dict[str, Any]:
-        """从实际 selector 输入投影账户状态；不刷新额度、不改变绑定。"""
+        """Project account state from the actual selector input; does not refresh quota or change the binding."""
         now = time.time() if now is None else now
         pools: dict[str, Any] = {}
         for spec in self.cfg.providers.values():
@@ -1260,7 +1260,7 @@ class Gateway:
                     cp.group, model, self._cpa_states(spec, model, now), now=now,
                 )
             else:
-                # 旧 runtime 未配置唯一前缀，不能声称网关已经锁定账户。
+                # The old runtime has no unique prefix configured, so we cannot claim the gateway has locked the account.
                 import hashlib
                 rows = [{"id": prefix, "remaining_fraction": None,
                          "eligible": False, "reason": "unmanaged",
@@ -1301,23 +1301,23 @@ class Gateway:
         *, wire_model: str | None = None,
     ) -> EngineResult:
         spec = decision.provider
-        # 凭据缺失是**配置错误**，不是上游故障：必须先走可重试路径换下一条腿。
-        # 放在 `prepare` 里抛 RuntimeError 会直接穿到 ASGI，变成 500 —— 实测
-        # 2026-11-02：proxy.env 的 `API_KEY` 被写成 `cdAPI_KEY`，smart-cc 每次
-        # 都在 antigravity_gemini 上 500，后面的 Opus / DeepSeek 兜底一次都没走到，
-        # 客户端只看到「还有额度却一直 500」。放在这里也避开了额度预占泄漏
-        # （reserve 在 prepare 之前）。
+        # Missing credentials are a **configuration error**, not an upstream fault: they must first take the retryable path to the next leg.
+        # Raising RuntimeError inside `prepare` would pass straight through to ASGI and become a 500 -- measured
+        # 2026-11-02: `API_KEY` in proxy.env was written as `cdAPI_KEY`, so smart-cc got a 500
+        # on antigravity_gemini every time, the Opus / DeepSeek fallbacks behind it were never reached,
+        # and the client only saw "quota remaining but constant 500". Placing it here also avoids a quota-reservation leak
+        # (reserve happens before prepare).
         api_key = self.cfg.api_key(spec)
         if not api_key:
-            log.warning("凭据缺失 provider=%s env=%s（跳过该腿，换下一条）",
+            log.warning("Credentials missing provider=%s env=%s (skipping this leg, moving to the next)",
                         spec.id, spec.api_key_env or "api_key")
             raise _Retryable(
                 "missing_credential", AUTH, None,
-                f"{spec.id}: 环境变量 {spec.api_key_env or 'api_key'} 未设置",
+                f"{spec.id}: environment variable {spec.api_key_env or 'api_key'} is not set",
                 status=401,
             )
-        # 出口协议：None / 与入口相同 = 同协议直通（旧行为，字节原样转发）；
-        # 不同 = 经 IR + codec 转换（provider 上显式 translate: true 才会出现）。
+        # Outbound protocol: None / same as inbound = same-protocol pass-through (legacy behavior, bytes forwarded as is);
+        # different = converted via IR + codec (appears only when the provider explicitly sets translate: true).
         outbound_proto = decision.protocol or protocol
         translating = outbound_proto != protocol
         ctx = MiddlewareContext(
@@ -1335,17 +1335,17 @@ class Gateway:
             try:
                 ireq = self.middleware.request(ctx, in_codec.read(body))
             except (AttributeError, TypeError, ValueError, OverflowError) as exc:
-                raise _Fatal(400, "invalid_request", f"请求字段无法解析：{exc}") from exc
-            # 工具交换不变式：孤儿/重复结果发出去会被上游 400；Anthropic 还必须
-            # 用它的合法 id 字符集（可逆编码，客户端收回来的仍是自己的 id）。
+                raise _Fatal(400, "invalid_request", f"Request fields could not be parsed: {exc}") from exc
+            # Tool-exchange invariants: orphan/duplicate results sent out would be rejected with 400 by the upstream; Anthropic must also
+            # use its legal id character set (reversible encoding; the client gets back its own id).
             ireq.messages, dropped_tools = core_tools.repair(ireq.messages)
             if dropped_tools:
                 log.info(
-                    "跨协议翻译 provider=%s 丢弃无法配对的工具结果：%s",
+                    "Cross-protocol translation provider=%s dropped unpairable tool results: %s",
                     spec.id, ", ".join(dropped_tools[:8]),
                 )
             if outbound_proto == "anthropic":
-                # OpenAI reasoning_content 没有 Anthropic 签名，不能作为 thinking 回放。
+                # OpenAI reasoning_content has no Anthropic signature and cannot be replayed as thinking.
                 ireq.messages = [
                     replace(message, parts=[
                         part for part in message.parts
@@ -1354,11 +1354,11 @@ class Gateway:
                     for message in ireq.messages
                 ]
                 ireq.messages = core_tools.sanitize_ids(ireq.messages)
-            # 不能静默丢语义：无法在出口协议表达的字段必须留痕。
+            # Semantics must not be silently dropped: fields that cannot be expressed in the outbound protocol must leave a trace.
             lost = fidelity_losses(ireq, outbound_proto)
             if lost:
                 log.info(
-                    "跨协议翻译 provider=%s %s→%s 无法表达：%s",
+                    "Cross-protocol translation provider=%s %s->%s cannot express: %s",
                     spec.id, protocol, outbound_proto, describe_losses(lost),
                 )
 
@@ -1366,19 +1366,19 @@ class Gateway:
         if adapter.protocol != outbound_proto:
             raise _Fatal(
                 502, "protocol_mismatch",
-                f"出口协议是 {outbound_proto}，但 {spec.id} 的适配器是 {adapter.protocol}",
+                f"Outbound protocol is {outbound_proto}, but the adapter of {spec.id} is {adapter.protocol}",
             )
 
-        # 会话 id 要一路带到出站头：有些渠道（OpenCode Go 的 x-opencode-session）
-        # 靠它做路由与 prompt 缓存，缺了直接 400。网关本来就有会话概念，
-        # 顺手把它发出去，不需要 Agent 侧做任何事。
-        # query 同理必须原样带走：Claude Code 发的是 `POST /v1/messages?beta=true`，
-        # 丢掉这一截不报错，只是上游的 beta 能力悄悄不生效。
-        # 推理模型的 max_tokens 同时包含 thinking 和可见答案；流式请求若预算过小，
-        # 上游会合法返回 200 + 只有 thinking，客户端随后显示「Empty text removed」。
-        # 流已经开始后无法换 provider，因此在发出首字节前给推理模型留出最小答案空间。
+        # The session id must be carried all the way to the outbound headers: some channels (OpenCode Go's x-opencode-session)
+        # rely on it for routing and prompt caching, and without it they return 400. The gateway already has a session concept,
+        # so it sends it along for free and the agent side needs to do nothing.
+        # The query must likewise be carried as is: Claude Code sends `POST /v1/messages?beta=true`,
+        # and dropping that part raises no error, it just silently disables the upstream's beta capabilities.
+        # A reasoning model's max_tokens covers both thinking and the visible answer; if a streaming request's budget is too small,
+        # the upstream may legally return 200 with only thinking, and the client then shows "Empty text removed".
+        # Once a stream has started the provider cannot be switched, so we reserve a minimum answer space for reasoning models before emitting the first byte.
         model_spec = spec.models.get(decision.model)
-        # 跨协议时预算要写在 IR 上，再由出口 codec 渲染；同协议仍是原 body。
+        # On cross-protocol calls the budget is written on the IR and then rendered by the outbound codec; same-protocol still uses the original body.
         if translating:
             requested_max = ireq.max_tokens
             if (
@@ -1410,8 +1410,8 @@ class Gateway:
         rid = self.quota.reserve(spec, req.estimated_usage)
         t0 = time.time()
 
-        # ⛔ prepare 使用 wire model；Decision.model 始终是公开模型名。
-        # 它在预占之后、真正发请求之前，任何异常都必须把冻结额度退回。
+        # ⛔ prepare uses the wire model; Decision.model is always the public model name.
+        # Between reservation and actually sending the request, any exception must refund the frozen quota.
         outbound_model = decision.model if wire_model is None else wire_model
 
         if req.stream:
@@ -1432,12 +1432,12 @@ class Gateway:
                 translator=translator,
             )
 
-        # ⭐ 只出 thinking、没有可见 text（`stop_reason=max_tokens`）是**预算问题**，
-        # 不是渠道故障：同一个渠道把 max_tokens 调大就能出话。实测（2026-10-24）：
-        # Claude Code 的小请求把每条腿都打成 empty_text，各记一次失败 ⇒ 四条腿
-        # 全部熔断冷却 ⇒ 粘滞会话 503 `status=cooldown`。
-        # ⇒ 先在**本渠道**上加预算重试（最多两档），仍空才换渠道，且 empty_text
-        #   不计入熔断（`NO_COUNT`）。
+        # ⭐ Only thinking and no visible text (`stop_reason=max_tokens`) is a **budget problem**,
+        # not a channel fault: the same channel produces text once max_tokens is raised. Measured (2026-10-24):
+        # small Claude Code requests turned every leg into empty_text and each recorded one failure => all four legs
+        # tripped their breakers into cooldown => sticky sessions got 503 `status=cooldown`.
+        # => First retry **on this channel** with a larger budget (at most two steps); only if still empty switch channel, and empty_text
+        #   does not count toward the breaker (`NO_COUNT`).
         base_max = outbound_body.get("max_tokens")
         bump = 0
         while True:
@@ -1469,7 +1469,7 @@ class Gateway:
 
             latency = time.time() - t0
             payload = _safe_json(resp.content)
-            # classify_error 对 200 固定返回 ok；不要只为取前缀完整解码大回复。
+            # classify_error always returns ok for 200; do not fully decode a large reply just to get the prefix.
             eclass = classify_error(
                 resp.status_code, payload,
                 "" if resp.status_code == 200 else resp.text[:500],
@@ -1486,31 +1486,31 @@ class Gateway:
                     retry_after = retry_after_from_text(err_text)
                 eclass = self._effective_class(spec, eclass, err_text)
                 if eclass in FATAL_CLIENT:
-                    log.warning("上游拒绝 provider=%s status=%s class=%s: %s",
+                    log.warning("Upstream rejected provider=%s status=%s class=%s: %s",
                                 spec.id, resp.status_code, eclass, err_text[:300])
                     self.router.on_error(spec, eclass, retry_after)
                     self._log(req, spec, decision.model, resp.status_code, eclass,
                               latency, None, 0.0, decision.reason)
                     raise _Fatal(resp.status_code, eclass, err_text)
-                log.warning("上游错误 provider=%s status=%s class=%s: %s",
+                log.warning("Upstream error provider=%s status=%s class=%s: %s",
                             spec.id, resp.status_code, eclass, err_text[:300])
                 self._log(req, spec, decision.model, resp.status_code, eclass, latency, None, 0.0, decision.reason)
                 raise _Retryable(eclass, eclass, retry_after, err_text,
                                  status=self._client_status(resp.status_code, eclass))
 
-            # 跨协议时「回复」来自出口协议，先折成 IR 再渲染成客户端的协议。
+            # On cross-protocol calls the "reply" comes from the outbound protocol; fold it into IR first, then render it into the client's protocol.
             ir_result = None
             if translating:
-                # ⛔ 解析 + 渲染都在**结算之前**，且失败必须退回预占：
-                #    一个形状异常的上游 200 不该变成 500，也不该留下 open_reservations。
+                # ⛔ Parsing + rendering both happen **before settlement**, and a failure must refund the reservation:
+                #    an upstream 200 with an abnormal shape must not become a 500, nor leave open_reservations.
                 try:
                     if not isinstance(payload, dict):
-                        raise ValueError("上游 200 的正文不是 JSON object")
+                        raise ValueError("Upstream 200 body is not a JSON object")
                     ir_result = out_codec.read_response(payload)
                     ir_result = self.middleware.result(ctx, ir_result)
                     thinking_only = _ir_thinking_only(ir_result)
-                    # 未签名的推理块不能发给 Anthropic 客户端：官方会校验签名，
-                    # 一旦被回放就是 400。跨协议一律丢弃（不伪造签名）。
+                    # Unsigned reasoning blocks must not be sent to Anthropic clients: the official API validates signatures,
+                    # and a replay would be a 400. Always dropped across protocols (no signature is forged).
                     if in_codec.protocol == "anthropic" and out_codec.protocol != "anthropic":
                         kept = [
                             p for p in ir_result.parts
@@ -1518,11 +1518,11 @@ class Gateway:
                         ]
                         if len(kept) != len(ir_result.parts):
                             log.info(
-                                "跨协议翻译 provider=%s 丢弃无签名推理块 %d 个",
+                                "Cross-protocol translation provider=%s dropped %d unsigned reasoning blocks",
                                 spec.id, len(ir_result.parts) - len(kept),
                             )
                             ir_result = replace(ir_result, parts=kept)
-                    # 没读到 usage 时写 None（未知），⛔ 不补零冒充「实测 0」。
+                    # When usage was not read, write None (unknown), ⛔ do not fill zero as if "measured 0".
                     reply_usage = (
                         usage_to_ledger(ir_result.usage)
                         if ir_result.saw_usage else None
@@ -1531,12 +1531,12 @@ class Gateway:
                 except Exception as exc:
                     self.quota.release(rid)
                     log.warning(
-                        "上游回复无法翻译 provider=%s status=%s: %s",
+                        "Upstream reply could not be translated provider=%s status=%s: %s",
                         spec.id, resp.status_code, resp.text[:200],
                     )
                     raise _Retryable(
                         "bad_upstream_reply", SERVER_ERROR, None,
-                        f"上游 200 回复无法解析为 {outbound_proto}：{exc}",
+                        f"Upstream 200 reply could not be parsed as {outbound_proto}: {exc}",
                         status=502,
                     ) from exc
             else:
@@ -1544,8 +1544,8 @@ class Gateway:
                 try:
                     reply_usage = adapter.parse_usage(payload)
                 except (TypeError, ValueError, OverflowError):
-                    # 用量未知不等于正文失败；沿用估计结算，不重放有效生成。
-                    log.warning("上游用量无法解析 provider=%s；保留 unknown 并按估计结算", spec.id)
+                    # Unknown usage does not mean the body failed; settle with the estimate and do not replay a valid generation.
+                    log.warning("Upstream usage could not be parsed provider=%s; keeping unknown and settling by estimate", spec.id)
                     reply_usage = None
                 body_out = (
                     payload if isinstance(payload, dict) else {"raw": resp.text}
@@ -1556,23 +1556,23 @@ class Gateway:
                 or payload.get("status") not in {"completed", "incomplete"}
                 or payload.get("error") is not None
             ):
-                # 200 内的失败/未知生成状态不能变成成功，也不能触发跨目标重放。
+                # A failed/unknown generation state inside a 200 must not become success, nor trigger a cross-target replay.
                 amount = self.quota.settle(rid, spec, reply_usage, req.estimated_usage)
                 self._log(req, spec, decision.model, 502, SERVER_ERROR,
                           latency, reply_usage, amount, decision.reason)
-                raise _Fatal(502, "upstream_response_failed", "上游 Responses 未返回有效终态；不会重放请求")
+                raise _Fatal(502, "upstream_response_failed", "Upstream Responses returned no valid terminal state; the request will not be replayed")
 
             if thinking_only:
-                # 有效推理输出仍消耗上游额度；重试不能把上一发的真实用量退掉。
+                # Valid reasoning output still consumes upstream quota; a retry must not refund the previous attempt's real usage.
                 amount = self.quota.settle(rid, spec, reply_usage, req.estimated_usage)
-                # 每条真实上游响应都必须留一行：bump 重试会 continue、终态会
-                # raise，两条路径都不能吞掉这次 200+thinking-only 的 usage。
+                # Every real upstream response must leave one row: the bump retry will `continue` and the terminal state will
+                # `raise`, and neither path may swallow this 200 + thinking-only usage.
                 self._log(req, spec, decision.model, resp.status_code, EMPTY_TEXT,
                           latency, reply_usage, amount,
                           decision.reason)
                 if isinstance(base_max, int) and base_max > 0 and bump < 2:
                     if not spec.is_plan and not spec.is_free:
-                        # 上一发已结算；内部预算重试同样不能越过显式钱闸或换目标重放。
+                        # The previous attempt has settled; an internal budget retry likewise must not cross an explicit money gate or replay on another target.
                         allowed, why = self.lifecycle.can_accept_new_session(spec)
                         if not allowed:
                             raise _Fatal(429, "payg_hard_limit", why)
@@ -1593,7 +1593,7 @@ class Gateway:
                     continue
                 raise _Retryable(
                     "empty_text", EMPTY_TEXT, None,
-                    "上游在 max_tokens 内只生成 thinking，没有可见 text",
+                    "Upstream generated only thinking within max_tokens, with no visible text",
                     status=502,
                 )
 
@@ -1608,11 +1608,11 @@ class Gateway:
         rid: str, t0: float, reason: str,
         *, translator: StreamTranslator | None = None,
     ) -> EngineResult:
-        """流式调用。
+        """Streaming call.
 
-        ⚠️ 关键：**先取到第一个字节再返回**。一旦 StreamingResponse 开始向客户端
-        发头，就没法再换 provider 了；把首包拉进来，失败就能在 handle() 里正常重试。
-        首包之后出错则一律让请求失败 —— 半截换 provider 会产生重复文本/坏 tool call。
+        ⚠️ Key point: **obtain the first byte before returning**. Once StreamingResponse starts sending
+        headers to the client, the provider can no longer be switched; pulling the first packet in lets a failure be retried normally in handle().
+        Any error after the first packet makes the request fail -- switching providers mid-way would produce duplicated text / broken tool calls.
         """
         client = await self._client_for(spec)
         try:
@@ -1639,7 +1639,7 @@ class Gateway:
                     await ctx.__aexit__(None, None, None)
                 raise
             except _TRANSPORT_ERRORS as exc:
-                # 连**错误体**都读不下来 ⇒ 这条腿的处置与连不上没有区别
+                # Not even the **error body** could be read => handling this leg is no different from being unable to connect
                 self.quota.release(rid)
                 with contextlib.suppress(Exception):
                     await ctx.__aexit__(None, None, None)
@@ -1662,13 +1662,13 @@ class Gateway:
             eclass = self._effective_class(spec, eclass, err_text)
             latency = time.time() - t0
             if eclass in FATAL_CLIENT:
-                log.warning("上游拒绝 provider=%s status=%s class=%s: %s",
+                log.warning("Upstream rejected provider=%s status=%s class=%s: %s",
                             spec.id, resp.status_code, eclass, err_text[:300])
                 self.router.on_error(spec, eclass, retry_after)
                 self._log(req, spec, model, resp.status_code, eclass,
                           latency, None, 0.0, reason)
                 raise _Fatal(resp.status_code, eclass, err_text)
-            log.warning("上游错误 provider=%s status=%s class=%s: %s",
+            log.warning("Upstream error provider=%s status=%s class=%s: %s",
                         spec.id, resp.status_code, eclass, err_text[:300])
             self._log(req, spec, model, resp.status_code, eclass,
                       latency, None, 0.0, reason)
@@ -1679,9 +1679,9 @@ class Gateway:
         prime: list[bytes] = []
         primed_bytes = 0
         usage_collector = adapter.stream_usage_collector() if translator is None else None
-        # 只给重写了整流解析的旧适配器保留有界正文捕获；内置适配器只累计用量。
+        # Keep bounded body capture only for legacy adapters that override whole-stream parsing; built-in adapters only accumulate usage.
         captured = bytearray() if translator is None and usage_collector is None else None
-        # 直通只观察事件，输出仍是原始字节；翻译复用同一个收集器。
+        # Pass-through only observes events and the output is still the original bytes; translation reuses the same collector.
         observer = translator.collector if translator is not None else Collector(capture_parts=False)
         splitter = SSESplitter()
         responses_state = ResponsesStreamState() if adapter.protocol == PROTOCOL_RESPONSES else None
@@ -1735,7 +1735,7 @@ class Gateway:
                             observer.error.text or observer.error.code, status=status,
                         )
                     if not saw_events and primed_bytes >= MAX_STREAM_CAPTURE:
-                        raise ValueError("上游没有可解析的 SSE 事件")
+                        raise ValueError("Upstream has no parseable SSE events")
                 except Exception as exc:
                     failed_usage = usage_collector.usage if responses_state is not None and usage_collector is not None else None
                     if responses_state is not None:
@@ -1760,7 +1760,7 @@ class Gateway:
             nonlocal settled
             status, eclass = 200, "ok"
             try:
-                # 内部启动哨兵：提前步进生成器，使消费者尚未开始时调用 aclose 也能触发 finally 释放额度
+                # Internal startup sentinel: step the generator early so that calling aclose before the consumer starts can still trigger the finally that releases quota
                 yield b""
                 for frame in prime:
                     yield frame
@@ -1772,11 +1772,11 @@ class Gateway:
                             yield frame
                         if observer.error is not None:
                             status, eclass = _stream_error_status(observer.error)
-                            raise RuntimeError(f"上游流内错误：{observer.error.text}")
+                            raise RuntimeError(f"In-stream upstream error: {observer.error.text}")
                 if translator is not None:
                     final_frames = translator.finish()
                     if not translator.complete and observer.error is None:
-                        raise RuntimeError("上游 SSE 未给出结束事件即断流")
+                        raise RuntimeError("Upstream SSE disconnected without an end event")
                     for frame in final_frames:
                         yield frame
                 else:
@@ -1787,10 +1787,10 @@ class Gateway:
                         if event is not None:
                             observer.add(event)
                     if responses_state is not None and not responses_state.terminal and observer.error is None:
-                        raise RuntimeError("Responses SSE 缺少终态；不重放请求")
+                        raise RuntimeError("Responses SSE is missing a terminal state; the request will not be replayed")
                 if observer.error is not None:
                     status, eclass = _stream_error_status(observer.error)
-                    raise RuntimeError(f"上游流内错误：{observer.error.text}")
+                    raise RuntimeError(f"In-stream upstream error: {observer.error.text}")
             except asyncio.CancelledError:
                 status, eclass = 499, "cancelled"
                 raise
@@ -1800,7 +1800,7 @@ class Gateway:
             except _TRANSPORT_ERRORS as exc:
                 status, eclass = 502, "server_error"
                 self._log_transport(spec, "stream_mid", exc)
-                raise RuntimeError(f"流式传输中断（provider 已锁定，不再切换）：{exc}") from exc
+                raise RuntimeError(f"Streaming transport interrupted (provider locked, no further switching): {exc}") from exc
             except Exception:
                 if eclass == "ok":
                     status, eclass = 502, SERVER_ERROR
@@ -1815,7 +1815,7 @@ class Gateway:
                             if translator.saw_usage else None
                         )
                     elif usage_collector is not None:
-                        # 也覆盖无终止空行的末帧和取消时已读到的完整 JSON。
+                        # Also covers a last frame without a terminating blank line and complete JSON already read when cancelled.
                         for data in splitter.flush():
                             usage_collector.add(data)
                         usage = usage_collector.usage
@@ -1828,10 +1828,10 @@ class Gateway:
                             self._record_headers(spec, resp.headers)
                     elif eclass != "cancelled":
                         self.router.on_error(spec, eclass)
-                    # reason 用**选路时**那一个，⛔ 不要写成字面量 "stream"：这个
-                    # 字段是「为什么是它」，写成传输形态等于把病因字段填成噪声
-                    # （实测：流式请求在 /admin/health 里一律读成 reason="stream"，
-                    # 于是「为什么这次落到兜底」在这张表里查不出来）。
+                    # reason uses the one from **route-selection time**, ⛔ do not write the literal "stream": this
+                    # field is "why this one", and writing the transport form fills the cause field with noise
+                    # (measured: streaming requests in /admin/health all read reason="stream",
+                    # so "why did this land on the fallback" could not be looked up in that table).
                     self._log(req, spec, model, status, eclass, latency, usage, amount,
                               reason)
                 await ctx.__aexit__(None, None, None)
@@ -1841,20 +1841,20 @@ class Gateway:
             await ctx.__aexit__(None, None, None)
             self._log(req, spec, model, 502, SERVER_ERROR, time.time() - t0,
                       None, 0.0, reason)
-            raise _Retryable("empty_stream", SERVER_ERROR, None, "上游 SSE 没有可用事件", status=502)
+            raise _Retryable("empty_stream", SERVER_ERROR, None, "Upstream SSE has no usable events", status=502)
 
         stream = gen()
         await stream.__anext__()
         return EngineResult(status=200, stream=stream)
 
-    # ------------------------------------------------------------------ 辅助
+    # ------------------------------------------------------------------ Helpers
 
     def _adapter_for(self, decision: Decision, api_key: str):
-        """按 Decision 的出口协议选适配器。
+        """Pick the adapter by the Decision's outbound protocol.
 
-        普通腿：沿用 `spec.adapter`（旧行为，含自定义适配器）。
-        声明了 `protocols` 的腿：用**该协议的适配器类** + 覆盖后的 base_url，
-        这样同一个 provider/同一把 key 可以原生说两种协议。
+        Ordinary legs: keep using `spec.adapter` (legacy behavior, including custom adapters).
+        Legs that declare `protocols`: use the **adapter class of that protocol** + the overridden base_url,
+        so the same provider / same key can natively speak two protocols.
         """
         spec = decision.provider
         if decision.base_url:
@@ -1862,28 +1862,28 @@ class Gateway:
             if cls is None:
                 raise _Fatal(
                     502, "protocol_mismatch",
-                    f"{spec.id}: 没有 {decision.protocol!r} 协议的适配器；"
-                    f"可用：{sorted(REGISTRY)}",
+                    f"{spec.id}: no adapter for protocol {decision.protocol!r}; "
+                    f"available: {sorted(REGISTRY)}",
                 )
             return cls(replace(spec, base_url=decision.base_url), api_key)
         return build_adapter(spec, api_key)
 
     def _log_transport(self, spec: ProviderSpec, where: str, exc: BaseException) -> None:
-        """传输层异常留痕。
+        """Leave a trace for transport-layer exceptions.
 
-        ⚠️ 它印的是**被兜住的真实异常类型**，不是一句「连接失败」：这一类里最容易
-        被读错的就是 `ssl.SSLError`（出口/代理坏了）与 `httpx.ConnectError`
-        （对端没起）——两者的处置完全不同，而它们在「网关报 5xx」这个现象上同形。
+        ⚠️ It prints the **real exception type that was caught**, not a generic "connection failed": the easiest pair to misread in this class
+        is `ssl.SSLError` (egress/proxy broken) and `httpx.ConnectError`
+        (peer not started) -- handled completely differently, yet identical in the "gateway reports 5xx" symptom.
         """
-        log.warning("上游传输层异常 provider=%s where=%s type=%s: %s",
+        log.warning("Upstream transport-layer exception provider=%s where=%s type=%s: %s",
                     spec.id, where, type(exc).__name__, exc, exc_info=True)
 
     def _effective_class(self, spec: ProviderSpec, eclass: str, err_text: str) -> str:
-        """纠正代理包装的认证失效、短暂 OAuth 401 与容量削峰。"""
+        """Correct proxy-wrapped auth failures, transient OAuth 401s and capacity load shedding."""
         if (spec.cliproxy is not None and eclass == SERVER_ERROR
                 and "no auth available" in err_text.lower()
                 and "refresh_token_invalidated" in err_text.lower()):
-            # CPA 的 503 外壳不改变明确的账号认证失效；不能短冷却后反复撞同一账号。
+            # CPA's 503 wrapper does not change an explicit account auth failure; we must not short-cool and then hit the same account repeatedly.
             return AUTH
         if (
             eclass == AUTH
@@ -1891,23 +1891,23 @@ class Gateway:
             and spec.usage.live_readout
             and "Make sure Antigravity is running with a valid token" in err_text
         ):
-            # Antigravity 代理的 Google token refresh 竞态会偶发 401；现场曾仅有一次
-            # 401，却让该模型腿进入 900s AUTH 熔断，而后续真实 POST 200。把这句特定的
-            # OAuth token 错误当瞬时上游故障（≤120s breaker），静态 API_KEY 错误仍是 AUTH。
+            # The Antigravity proxy's Google token refresh race occasionally yields a 401; in the field a single
+            # 401 once put that model leg into a 900s AUTH breaker, while the following real POST returned 200. Treat this specific
+            # OAuth token error as a transient upstream fault (breaker <=120s); a static API_KEY error is still AUTH.
             return SERVER_ERROR
         if eclass in (QUOTA_EXHAUSTED, RATE_LIMIT) and self.router.capacity_shed(spec):
-            # 上游把 `RESOURCE_EXHAUSTED` 包成 400；实时余量尚足时这是容量削峰，不是
-            # 用户额度耗尽。改成内部 CAPACITY_SHED：这请求换腿一次，不重撞这条腿。
+            # The upstream wraps `RESOURCE_EXHAUSTED` as a 400; when real-time headroom is still sufficient this is capacity load shedding, not
+            # user quota exhaustion. Change it to internal CAPACITY_SHED: this request switches legs once and does not re-hit this leg.
             return CAPACITY_SHED
         return eclass
 
     @staticmethod
     def _client_status(upstream_status: int, eclass: str) -> int:
-        """交给客户端的状态码：限流/额度类一律 429（客户端会退避重试），其余照上游。
+        """Status code handed to the client: rate-limit/quota classes are always 429 (clients back off and retry); everything else follows the upstream.
 
-        ⚠️ 上游把 429 译成 400 的情况必须在这里纠正 —— 400 在客户端语义里是
-        「你请求写错了」，重试没有意义，于是整条会话卡死（实测 2026-10-28：
-        Antigravity 代理把 RESOURCE_EXHAUSTED 包装成 `400 invalid_request_error`）。
+        ⚠️ Cases where the upstream translates a 429 into a 400 must be corrected here -- in client semantics 400 means
+        "your request is wrong", retrying is pointless, and the whole session stalls (measured 2026-10-28:
+        the Antigravity proxy wraps RESOURCE_EXHAUSTED as `400 invalid_request_error`).
         """
         if eclass in (RATE_LIMIT, CAPACITY_SHED, QUOTA_EXHAUSTED):
             return 429
@@ -1951,8 +1951,8 @@ class Gateway:
                 usage_known=usage_known,
             )
         )
-        # 持久流水与内存 deque 是**两套**读取面：前者供 /admin/requests 追溯，
-        # 后者保持既有 stats 格式。usage 缺失时必须写 None，⛔ 不补零冒充已知。
+        # The persistent ledger and the in-memory deque are **two separate** read surfaces: the former serves /admin/requests tracing,
+        # the latter keeps the existing stats format. When usage is missing, write None, ⛔ do not fill zero as if known.
         record = {
             "request_id": req.request_id,
             "ts": time.time(),
@@ -1973,9 +1973,9 @@ class Gateway:
                 record[key] = value
         try:
             self.ledger.record_request(record)
-        except Exception:  # noqa: BLE001 —— 审计写失败不能让正常请求失败
+        except Exception:  # noqa: BLE001 -- an audit write failure must not fail a normal request
             log.warning(
-                "请求流水写入失败 request_id=%s provider=%s",
+                "Request ledger write failed request_id=%s provider=%s",
                 req.request_id, provider, exc_info=True,
             )
 
@@ -2027,8 +2027,8 @@ class Gateway:
             "total_requests": len(recs),
             "by_provider": by_provider,
             "active": active,
-            # 响应头只带得下**最终**那次决策，整条尝试链只有这里看得到 ——
-            # 「为什么这次切了」全靠它，所以必须真的露出来，⛔ 不能只留在内存里。
+            # Response headers carry only the **final** decision; the whole attempt chain is visible only here --
+            # "why did it switch this time" depends entirely on it, so it must really be exposed, ⛔ it cannot stay only in memory.
             "recent": [
                 {
                     "ts": round(r.ts, 3),
@@ -2041,8 +2041,8 @@ class Gateway:
                     "latency_s": round(r.latency_s, 3),
                     "reason": r.reason,
                     "account": r.account,
-                    # 追加字段，旧字段一个不删：排障时同一行就能拿到归因身份，
-                    # 再到 /admin/requests 按 project/run/task 过滤查持久流水。
+                    # Append fields without deleting any old ones: on the same line you can get the attribution identity while troubleshooting,
+                    # then filter the persistent ledger in /admin/requests by project/run/task.
                     "request_id": r.request_id,
                     "project_id": r.project_id,
                     "mission_id": r.mission_id,
@@ -2053,47 +2053,47 @@ class Gateway:
                 }
                 for r in recs[-50:]
             ],
-            # 换过渠道的会话次数（每次 = 一次全额 cache miss）。它在这里露出来，
-            # 是为了让「怎么老在换」有一个**机器算出来的**数，而不是感觉。
+            # Number of sessions that changed channel (each = one full cache miss). It is exposed here
+            # so "why does it keep switching" has a **machine-computed** number rather than a feeling.
             "rebinds": self.router.rebinds,
             "ledger": self.ledger.stats(),
         }
 
 
-# --------------------------------------------------------------------------- 内部异常
+# --------------------------------------------------------------------------- Internal exceptions
 
 def _cpa_affinity_path(ledger_path: str | Path) -> Path:
-    """CPA 粘滞库的默认落点：**已有 ledger 旁边**的 `.cpa-affinity.sqlite3`。
+    """Default location of the CPA affinity store: `.cpa-affinity.sqlite3` **next to the existing ledger**.
 
-    ⛔ `ledger_path=":memory:"` 时无法派生持久路径：SQLite 的 `:memory:` 没有父目录，
-    退化成当前目录下的同名磁盘文件等于悄悄改了语义。这里明确要求调用方提供
-    持久 ledger 路径，或注入一个 `CpaAccountAffinity`。
+    ⛔ When `ledger_path=":memory:"` no persistent path can be derived: SQLite's `:memory:` has no parent directory,
+    and degrading to a same-named disk file in the current directory would silently change the semantics. Here the caller is explicitly required to provide
+    a persistent ledger path, or inject a `CpaAccountAffinity`.
     """
     raw = str(ledger_path)
     if raw == ":memory:":
         raise ValueError(
-            "配置了 cliproxy（CPA 路径）但 ledger_path=':memory:'："
-            "CPA 账号粘滞需要持久库，请提供持久 ledger_path，"
-            "或注入 Gateway(cpa_affinity=...)"
+            "cliproxy (CPA path) is configured but ledger_path=':memory:': "
+            "CPA account affinity needs a persistent store; provide a persistent ledger_path, "
+            "or inject Gateway(cpa_affinity=...)"
         )
     return Path(raw).expanduser().parent / ".cpa-affinity.sqlite3"
 
 
 def _attempt_reason(provider_id: str, exc: "_Retryable") -> str:
-    """客户端看到的那一行落选理由：**带上游原话**。
+    """The one-line rejection reason the client sees: **carries the upstream's own words**.
 
-    只写 `provider: invalid_request` 时，排障只能去翻 journal —— 实测（2026-10-29）
-    客户端拿到的整条链是「deepseek_anthropic: invalid_request | …」，而真正的病因
+    With only `provider: invalid_request`, troubleshooting means digging through the journal -- measured (2026-10-29):
+    the whole chain the client got was "deepseek_anthropic: invalid_request | ...", while the real cause
     `The content[].thinking in the thinking mode must be passed back to the API`
-    只存在于日志里。上游原话截 200 字、压成一行（它要进 HTTP 响应体与日志）。
+    existed only in the logs. The upstream's own words are cut to 200 characters and squashed into one line (they go into the HTTP response body and logs).
     """
     detail = " ".join(str(exc)[:400].split())[:200]
-    suffix = f"（{detail}）" if detail and detail != exc.reason else ""
+    suffix = f" ({detail})" if detail and detail != exc.reason else ""
     return f"{provider_id}: {exc.reason}{suffix}"
 
 
 class _Retryable(Exception):
-    """换一个 provider 可能就好的失败 —— 本次请求内记住它，然后接着试。"""
+    """A failure that switching to another provider might fix -- remembered within this request, then we keep trying."""
 
     def __init__(self, reason: str, error_class: str, retry_after_s: float | None,
                  detail: str = "", status: int = 502, *,
@@ -2115,7 +2115,7 @@ class _Fatal(Exception):
         self.reason = reason
 
 
-# --------------------------------------------------------------------------- 工具
+# --------------------------------------------------------------------------- Utilities
 
 def _text_of(content: Any) -> str:
     if content is None:
@@ -2150,7 +2150,7 @@ def _has_image(content: Any) -> bool:
 
 
 def _thinking_only_truncation(payload: Any) -> bool:
-    """识别 200 但只有 thinking 的推理模型截断响应。"""
+    """Recognize a truncated response from a reasoning model that returned 200 with only thinking."""
     if not isinstance(payload, dict) or payload.get("stop_reason") != "max_tokens":
         return False
     content = payload.get("content")
@@ -2173,10 +2173,10 @@ def _thinking_only_truncation(payload: Any) -> bool:
 
 
 def _ir_thinking_only(result) -> bool:
-    """IR 版的 thinking-only 截断判据（与 `_thinking_only_truncation` 同义）。
+    """IR version of the thinking-only truncation criterion (synonymous with `_thinking_only_truncation`).
 
-    两条判据必须同时存在：同协议直通读原始 JSON，跨协议只有 IR。
-    它们回答的是同一个问题，所以任何一边改动都要同步另一边。
+    Both criteria must exist together: same-protocol pass-through reads the raw JSON, while cross-protocol has only IR.
+    They answer the same question, so any change on one side must be mirrored on the other.
     """
     if result.stop != "max_tokens":
         return False
@@ -2187,7 +2187,7 @@ def _ir_thinking_only(result) -> bool:
 
 
 def _stream_error_event(data: str) -> Event | None:
-    """原生流只观察错误信封，不经语义 codec、更不重写字节。"""
+    """A native stream only observes the error envelope; it does not go through the semantic codec, let alone rewrite bytes."""
     payload = _safe_json(data.encode("utf-8"))
     if not isinstance(payload, dict) or not (payload.get("error") or payload.get("type") == "error"):
         return None
@@ -2201,7 +2201,7 @@ def _stream_error_event(data: str) -> Event | None:
 
 
 def _stream_error_status(event: Event) -> tuple[int, str]:
-    """流内错误没有 HTTP 状态时，按协议错误类型补状态，不把 HTTP 200 当成功。"""
+    """When an in-stream error has no HTTP status, supply one from the protocol error type; never treat HTTP 200 as success."""
     status = event.status if event.status >= 400 else {
         "rate_limit_error": 429,
         "rate_limit_exceeded": 429,
@@ -2225,10 +2225,10 @@ def _safe_json(raw: bytes) -> Any:
 def _named_retry_after(
     status: int, headers: Any, payload: Any, text: str
 ) -> float | None:
-    """上游**自己说出**的重置时长（头 > 正文），没有就 None。
+    """The reset duration the upstream **itself states** (header > body), None if absent.
 
-    ⛔ 只取「有出处」的读数：`core.rest.rest_for` 在没有任何上游读数时会给出
-    一个本地兜底值，那个值由 Router 的退避策略负责，不能在这里冒充上游读数。
+    ⛔ Take only readings "with provenance": `core.rest.rest_for` yields a local fallback value when there is no upstream reading,
+    and that value is the Router's backoff policy's business; it must not pose as an upstream reading here.
     """
     from .core.rest import rest_for
 

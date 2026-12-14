@@ -1,9 +1,9 @@
-"""Orchestra —— 原生 Harness 的执行策略、协作派工与资源调度层。
+"""Orchestra: execution policy, collaborative dispatch and resource scheduling for native Harnesses.
 
-Gateway、原生会话、SeatMux 可选后端与 PraxisMesh 集成各有独立边界。
+Gateway, native sessions, optional SeatMux backend and PraxisMesh integration retain independent boundaries.
 
-转发路径不修改 Agent 的 settings.json；部署命令在服务就绪后合并客户端接线，
-不修改原生登录、权限、hooks 或接管其他网关。
+Forwarding leaves Agent settings.json unchanged; deployment merges client wiring after service readiness,
+without changing native login/permissions/hooks or taking over other gateways.
 """
 from .config import GatewayConfig
 from .engine import Gateway, GatewayError

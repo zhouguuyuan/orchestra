@@ -1,4 +1,4 @@
-// 部署控制台只使用合成数据；不会写入真实设置、重启或调用模型。
+// Synthetic deployment diagnostics only: no real settings writes, restarts or model calls.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { createServer } from 'node:http';
@@ -33,7 +33,7 @@ async function open(options = {}) {
     let body = {}, status = 200;
     if (path === '/admin/deployment') {
       attempt++;
-      if (options.failOnce && attempt === 1) { status = 404; body = { detail: '旧版缺少部署诊断' }; } else body = data;
+      if (options.failOnce && attempt === 1) { status = 404; body = { detail: 'Legacy version lacks deployment diagnostics' }; } else body = data;
     } else if (path === '/admin/model-config') body = { revision: 'a'.repeat(64), running: {}, candidate: { providers: [], execution_targets: [], model_pools: {} }, diff: { changed: false } };
     else if (path === '/admin/quota') body = { providers: {}, official: {} };
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -42,64 +42,64 @@ async function open(options = {}) {
   await page.goto(base + '/channels');
   return { page, calls, errors, data };
 }
-test('本机真实状态分层展示，打开不执行写入或模型调用', async () => {
+test('Local status is layered; opening performs no writes or model calls', async () => {
   const { page, calls, errors } = await open();
   try {
-    await page.locator('#deployment-client').filter({ hasText: '接入字段与本实例一致' }).waitFor();
+    await page.locator('#deployment-client').filter({ hasText: 'Connection fields match this instance' }).waitFor();
     assert.match(await page.locator('#deployment-command').inputValue(), /--mode local$/);
-    assert.match(await page.locator('#deployment-generation').textContent(), /未验证/);
-    assert.match(await page.locator('#deployment-details').textContent(), /私有设置备份/);
+    assert.match(await page.locator('#deployment-generation').textContent(), /Unverified/);
+    assert.match(await page.locator('#deployment-details').textContent(), /Private settings backup/);
     assert.equal(calls.some(call => call.method !== 'GET'), false);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('漂移只展示键名，活动会话明确阻止安全重启声明', async () => {
+test('Drift exposes key names only; active sessions prevent a safe-restart claim', async () => {
   const { page, errors } = await open({ modify(data) { data.client.status = 'drifted'; data.client.drift = ['env.ANTHROPIC_BASE_URL']; data.runtime.restart_safe = false; data.runtime.active_native_sessions = 1; } });
   try {
     await page.locator('#deployment-client').filter({ hasText: 'env.ANTHROPIC_BASE_URL' }).waitFor();
-    assert.match(await page.locator('#deployment-warnings').textContent(), /不要重启/);
-    assert.equal(await page.getByRole('button', { name: '重启服务', exact: true }).count(), 0);
+    assert.match(await page.locator('#deployment-warnings').textContent(), /Do not restart/);
+    assert.equal(await page.getByRole('button', { name: 'Restart service', exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('仅服务模式与旁路实例不承诺修改访问者电脑', async () => {
+test('Service-only and sidecar modes never promise to modify the visitor computer', async () => {
   const { page, calls } = await open({ modify(data) { data.client.mode = 'service-only'; data.client.status = 'skipped'; data.client.reason = 'service_only'; } });
   try {
     await page.locator('#deployment-command').filter({ visible: true }).waitFor();
     await page.waitForFunction(() => document.getElementById('deployment-command').value.endsWith('--mode service-only'));
     assert.equal(await page.locator('#deployment-scenario').inputValue(), 'remote');
-    assert.match(await page.locator('#deployment-scenario-help').textContent(), /浏览器不能修改访问者电脑/);
+    assert.match(await page.locator('#deployment-scenario-help').textContent(), /browser cannot modify the visitor computer/);
     await page.locator('#deployment-scenario').selectOption('sidecar');
     assert.match(await page.locator('#deployment-command').inputValue(), /--mode service-only$/);
-    assert.match(await page.locator('#deployment-scenario-help').textContent(), /不会抢占/);
+    assert.match(await page.locator('#deployment-scenario-help').textContent(), /does not take over/);
     assert.equal(calls.some(call => call.method !== 'GET'), false);
   } finally { await page.close(); }
 });
-test('旧版接口失败清空状态，重试成功后恢复而不使用缓存猜测', async () => {
+test('Legacy API failure clears state; retry recovers without guessing from cached values', async () => {
   const { page, calls, errors } = await open({ failOnce: true });
   try {
-    await page.locator('#deployment-error').filter({ hasText: '旧版缺少部署诊断' }).waitFor();
+    await page.locator('#deployment-error').filter({ hasText: 'Legacy version lacks deployment diagnostics' }).waitFor();
     assert.equal(await page.locator('#deployment-command').inputValue(), '');
     assert.equal(await page.locator('#copy-deployment').isDisabled(), true);
     await page.locator('#retry-deployment').click();
-    await page.locator('#deployment-client').filter({ hasText: '接入字段与本实例一致' }).waitFor();
+    await page.locator('#deployment-client').filter({ hasText: 'Connection fields match this instance' }).waitFor();
     assert.equal(await page.locator('#deployment-error').isVisible(), false);
     assert.equal(calls.filter(call => call.path === '/admin/deployment').length, 2);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('首次空配置有下一步，不能显示生成或接线成功', async () => {
+test('Initial empty configuration has a next action, not fake generation or binding success', async () => {
   const { page } = await open({ modify(data) { data.configuration.status = 'setup'; data.client.status = 'skipped'; data.client.reason = 'canonical_pools_unavailable'; } });
   try {
-    await page.locator('#deployment-configuration').filter({ hasText: '首次设置' }).waitFor();
-    assert.match(await page.locator('#deployment-client').textContent(), /尚不能作为 Messages/);
-    assert.match(await page.locator('#deployment-generation').textContent(), /未验证/);
+    await page.locator('#deployment-configuration').filter({ hasText: 'First setup' }).waitFor();
+    assert.match(await page.locator('#deployment-client').textContent(), /not ready to serve as a Messages/);
+    assert.match(await page.locator('#deployment-generation').textContent(), /Unverified/);
   } finally { await page.close(); }
 });
-test('深色手机布局无页面横向溢出且动态内容不执行 HTML', async () => {
+test('Dark mobile layout has no horizontal overflow and dynamic content cannot execute HTML', async () => {
   const { page, errors } = await open({ mobile: true, modify(data) { data.warnings = ['<img src=x onerror="window.injected=true">']; } });
   try {
-    await page.locator('#deployment-client').filter({ hasText: '接入字段与本实例一致' }).waitFor();
+    await page.locator('#deployment-client').filter({ hasText: 'Connection fields match this instance' }).waitFor();
     await page.locator('#deployment').scrollIntoViewIfNeeded();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     assert.equal(await page.evaluate(() => window.injected), undefined);

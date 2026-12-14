@@ -1,4 +1,4 @@
-"""可选镜像缓存写入失败不能打断刷新；手工声明写入仍严格失败。"""
+"""Optional mirror-cache failures must not interrupt refresh; explicitly requested writes still fail strictly."""
 from __future__ import annotations
 
 import asyncio
@@ -38,7 +38,7 @@ def test_cache_failure_preserves_previous_file_and_reports_error(tmp_path, monke
         with caplog.at_level(logging.WARNING):
             save_cache(path, {"g": {"new": "new.json"}}, {"g": {"new.json"}}, now=2)
     assert path.read_bytes() == before
-    assert list(tmp_path.iterdir()) == [path], "只清理本次未完成临时文件"
+    assert list(tmp_path.iterdir()) == [path], "Clean only this attempt’s incomplete temporary file"
     assert load_cache(path) == ({"g": {"old": "old.json"}}, {"g": {"old.json"}})
     assert "OSError" in caplog.text
     assert "synthetic-private-path-and-key" not in caplog.text
@@ -74,7 +74,7 @@ def test_successful_refresh_invalidates_old_reads_even_if_cache_cannot_be_create
                     result = await gateway.refresh_cpa_accounts()
             assert result == {"g": "ok(1)"}
             assert gateway._cpa_accounts(gateway.cfg.providers["cpa"]) == {"new": "new.json"}
-            assert gateway._cpa_reads == {}, "新镜像不能继续消费旧账号额度读数"
+            assert gateway._cpa_reads == {}, "New mirrors must not consume old-account quota readings"
             assert "OSError" in caplog.text
             assert gateway.ledger.stats() == {"charges": 0, "open_reservations": 0}
         finally:

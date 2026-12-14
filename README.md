@@ -7,7 +7,7 @@ An execution and routing workspace for native AI clients, with configurable Supe
 [![CI](https://github.com/zhouguuyuan/orchestra/actions/workflows/ci.yml/badge.svg)](https://github.com/zhouguuyuan/orchestra/actions/workflows/ci.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Quick start](#quick-start) · [Delegate a task](#delegate-a-task) · [Deployment](docs/local-entry.md) · [Contributing](CONTRIBUTING.md) · [简体中文](README.zh-CN.md)
+[Quick start](#quick-start) · [Delegate a task](#delegate-a-task) · [Deployment](docs/local-entry.md) · [Usage guide](docs/usage.md) · [Contributing](CONTRIBUTING.md)
 
 Orchestra helps developers run a primary agent session and delegate bounded work through an explicitly configured set of execution targets. Native clients keep their authentication and permission systems; Orchestra owns its instance configuration, routing policies, and local ledger.
 
@@ -92,6 +92,7 @@ Each instance owns its registry, configuration, candidate, ledger, and backups. 
 | Bound resource use and concurrency | [Resource admission](docs/resource-admission.md) · [Native concurrency](docs/native-concurrency.md) |
 | Understand dispatch permissions | [Sub permissions](docs/sub-permissions.md) |
 | Inspect failure and fallback behavior | [Failover state machine](docs/failover-state-machine.md) |
+| Publish configuration and read quota semantics | [Usage guide](docs/usage.md) |
 
 ## Trust and verification
 
@@ -99,7 +100,7 @@ Official clients retain their login, hooks, sandbox, and approval systems. Nativ
 
 Quota displays distinguish official readings, local estimates, stale data, and unavailable values. Configuration validity, authentication, HTTP health, and task completion are separate facts. Model IDs identify requests unless the backend supplies evidence of the served model.
 
-The [Chinese operations reference](docs/usage.zh-CN.md) includes configuration publication, ledger migration, and historical migration notes. Archived scripts are historical references, not current release gates.
+The [usage guide](docs/usage.md) covers configuration publication, ledger migration, and historical migration notes. Archived scripts are historical references, not current release gates.
 
 ## Contribute
 

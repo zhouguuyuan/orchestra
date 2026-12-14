@@ -1,4 +1,4 @@
-"""官方登录前端后端契约：只使用合成 CLI，验证 URL、输入、取消、超时和退出。"""
+"""Official login frontend/backend contract: synthetic CLI URL/input/cancel/timeout/exit only."""
 from __future__ import annotations
 
 import asyncio
@@ -115,12 +115,12 @@ def test_native_login_url_reply_and_verified_status_never_expose_output(tmp_path
             waiting = await wait_until(manager, session_id, lambda row: row["authorization_url"] is not None)
             assert waiting["authorization_url"] == "https://claude.ai/oauth/authorize?state=SYNTHETIC"
             assert "PRIVATE" not in json.dumps(waiting)
-            with pytest.raises(AuthFlowError, match="已有官方登录"):
+            with pytest.raises(AuthFlowError, match="An official sign-in is already in progress"):
                 await manager.start()
             assert not marker.exists()
             manager.reply(session_id, "SYNTHETIC_CALLBACK_CODE")
             result = await wait_until(manager, session_id, lambda row: row["phase"] != "waiting")
-            # 等待清理结束，认证成功不能仅以进程退出推断。
+            # Wait for cleanup; process exit alone cannot establish authentication success.
             await manager.sessions[session_id].task
             assert result["phase"] == "authenticated", result
             assert marker.exists() and result["native_exit_code"] == 0
@@ -171,7 +171,7 @@ def test_input_validation_does_not_forward_password_or_multiline(tmp_path, monke
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='使用 Linux /proc 检查本次后代是否仍在运行')
+@pytest.mark.skipif(sys.platform != 'linux', reason='Inspect only this run’s active descendants through Linux /proc')
 def test_login_cleanup_kills_descendant_even_after_native_leader_exits(tmp_path, monkeypatch):
     marker = fake_cli(tmp_path, monkeypatch, 'descendant')
     async def scenario():
@@ -193,7 +193,7 @@ def test_login_cleanup_kills_descendant_even_after_native_leader_exits(tmp_path,
                     break
                 await asyncio.sleep(0.02)
             else:
-                pytest.fail('登录组长退出后仍有本次活动后代')
+                pytest.fail('Active owned descendants remain after login leader exit')
         finally:
             await manager.close()
     asyncio.run(scenario())

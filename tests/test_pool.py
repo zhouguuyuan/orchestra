@@ -1,14 +1,14 @@
-"""账号池测试。
+"""Account-pool tests.
 
-这一层要挡住的是**静默退化**，而不是「功能不工作」：
-  · 顺序写反（先读 env 再读内联 key）⇒ 所有变体拿到同一把 key，池子退化成
-    一个账号，路由照常出词、看板照常满 —— 不报错。
-  · cache_domain 不随账号变 ⇒ 粘滞把「换了账号」记成「没换」。
-  · 池子空了静默退回模板 ⇒ 拿一个池子不知道的账号答题，额度记错实体。
-    （本仓最忌讳的一类：答对了，但记在别人账上。）
+Prevent silent degradation rather than only nonworking features:
+  * Reading env before inline keys gives every variant the same key, reducing the pool to
+    one account while output/dashboard appear healthy without errors.
+  * An unchanged cache_domain misreports account switches as no switch.
+  * An empty pool falling back to its template uses an unknown account and attributes quota incorrectly.
+    The dangerous failure is a correct answer charged to another entity.
 
-所以断言里除了「变体长什么样」，还有一条**反向**的：给模板的 env 变量塞一把
-假 key，变体**必须仍然用它自己的**。
+Assertions therefore check variant shape and a negative control: put a fake key in the template env,
+while every variant must retain its own key.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from orchestra.quota.ledger import Ledger
 from orchestra.quota.manager import QuotaManager
 
 
-# --------------------------------------------------------------------------- 夹具
+# --------------------------------------------------------------------------- Fixtures
 
 TEMPLATE_YAML = """
 providers:
@@ -95,10 +95,10 @@ def build(tmp_path: Path, accounts_path: Path, providers: str = "[go_a, go_b]") 
     return cfg_path
 
 
-# --------------------------------------------------------------------------- 向后兼容
+# --------------------------------------------------------------------------- Backward compatibility
 
 def test_without_pool_section_nothing_changes(tmp_path, monkeypatch):
-    """没配 pool: 段 ⇒ 逐位不变（模板还在、别名还是三个目标、key 仍读 env）。"""
+    """No pool section preserves exact behavior: template, three alias targets and env-based keys."""
     monkeypatch.setenv("GO_KEY", "sk-from-env")
     cfg_path = tmp_path / "cfg.yaml"
     cfg_path.write_text(TEMPLATE_YAML, encoding="utf-8")
@@ -112,7 +112,7 @@ def test_without_pool_section_nothing_changes(tmp_path, monkeypatch):
     assert cfg.missing_keys() == ["BACKUP_KEY"]
 
 
-# --------------------------------------------------------------------------- 展开
+# --------------------------------------------------------------------------- Expansion
 
 def test_expansion_splits_templates_into_one_variant_per_account(tmp_path, monkeypatch):
     monkeypatch.delenv("GO_KEY", raising=False)
@@ -120,9 +120,9 @@ def test_expansion_splits_templates_into_one_variant_per_account(tmp_path, monke
 
     cfg = GatewayConfig.load(build(tmp_path, accounts))
 
-    # 模板被**替换**掉，不是追加 —— 留着它，一份额度会被当成两条候选。
+    # Replace the template rather than append; retaining it would duplicate one quota as two candidates.
     assert "go_a" not in cfg.providers and "go_b" not in cfg.providers
-    # 不在池里的渠道不受影响。
+    # Channels outside the pool stay unchanged.
     assert "backup" in cfg.providers
     assert sorted(cfg.providers) == [
         "backup", "go_a__oc1", "go_a__oc2", "go_b__oc1", "go_b__oc2",
@@ -131,7 +131,7 @@ def test_expansion_splits_templates_into_one_variant_per_account(tmp_path, monke
 
 
 def test_each_variant_carries_its_own_key_and_cache_domain(tmp_path, monkeypatch):
-    """cache_domain 不随账号变 ⇒ 粘滞会把「换账号」读成「没换」。"""
+    """An unchanged cache_domain would misreport an account switch as unchanged affinity."""
     monkeypatch.setenv("GO_KEY", "sk-should-not-be-used")
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1"), acct("oc2", "sk-2")])
 
@@ -142,17 +142,17 @@ def test_each_variant_carries_its_own_key_and_cache_domain(tmp_path, monkeypatch
     domains = {pid: s.cache_domain for pid, s in cfg.providers.items()}
     assert len(set(domains.values())) == len(domains), domains
     assert domains["go_a__oc1"] == "dom_a__oc1"
-    # 渠道属性逐字继承：变体之间除了 id / key / domain 不该有别的不一样。
+    # Inherit channel attributes exactly; only id/key/domain differ between variants.
     a1, a2 = cfg.providers["go_a__oc1"], cfg.providers["go_a__oc2"]
     assert a1.base_url == a2.base_url == "https://example.invalid/zen/go"
     assert a1.windows == a2.windows and a1.meter == a2.meter
 
 
 def test_env_var_does_not_leak_into_variant_keys(tmp_path, monkeypatch):
-    """反向护栏：env 里那把 key 是**模板**的，变体必须用自己的。
+    """Negative control: env key belongs to the template; variants must use their own.
 
-    顺序写反（先 env 后内联）时，这里会看到 sk-from-env 出现两次 —— 池子
-    静默退化成一个账号，而所有别的断言仍然全绿。
+    Reading env before inline keys would produce sk-from-env twice, silently reducing
+    the pool to one account while other assertions still pass.
     """
     monkeypatch.setenv("GO_KEY", "sk-from-env")
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1"), acct("oc2", "sk-2")])
@@ -162,11 +162,11 @@ def test_env_var_does_not_leak_into_variant_keys(tmp_path, monkeypatch):
     keys = {cfg.api_key(s) for s in cfg.providers.values() if s.id.startswith("go_a__")}
     assert keys == {"sk-1", "sk-2"}
     assert "sk-from-env" not in keys
-    assert cfg.missing_keys() == ["BACKUP_KEY"], "池里的 key 是内联的，不该再被算成缺环境变量"
+    assert cfg.missing_keys() == ["BACKUP_KEY"], "Inline pool keys must not be counted as missing environment variables"
 
 
 def test_alias_expands_in_template_order(tmp_path, monkeypatch):
-    """展开后每个模板的账号排在一起，模板之间原有次序不变。"""
+    """Expanded accounts remain grouped by template, preserving original template order."""
     monkeypatch.delenv("GO_KEY", raising=False)
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1"), acct("oc2", "sk-2")])
 
@@ -193,34 +193,34 @@ def test_only_active_accounts_enter_the_pool_and_skips_are_counted(tmp_path, mon
     assert [p.id for p, _ in cfg.candidates("smart")] == [
         "go_a__oc1", "go_b__oc1", "backup",
     ]
-    assert cfg.pool_skipped == 1, "被跳过的条数必须留痕，否则「池子空了」和「文件本来就少」读数同形"
+    assert cfg.pool_skipped == 1, "Retain skipped-entry counts so an empty pool differs from a source with fewer entries"
 
 
-# --------------------------------------------------------------------------- 失效方向
+# --------------------------------------------------------------------------- Failure directions
 
 def test_missing_accounts_file_refuses_to_start(tmp_path):
-    """⛔ 不静默退回模板渠道：那等于拿一个池子不知道的账号去答题。"""
+    """Never silently fall back to template channels using an account unknown to the pool."""
     cfg_path = build(tmp_path, tmp_path / "nope.json")
-    with pytest.raises(PoolError, match="不存在"):
+    with pytest.raises(PoolError, match="does not exist"):
         GatewayConfig.load(cfg_path)
 
 
 def test_pool_with_no_active_account_refuses_to_start(tmp_path):
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1", status="invalid")])
-    with pytest.raises(ConfigError, match="没有一条 status=active"):
+    with pytest.raises(ConfigError, match="none has status=active"):
         GatewayConfig.load(build(tmp_path, accounts))
 
 
 def test_unknown_template_provider_is_rejected(tmp_path):
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1")])
-    with pytest.raises(ConfigError, match="未知模板 provider"):
+    with pytest.raises(ConfigError, match="unknown template provider"):
         GatewayConfig.load(build(tmp_path, accounts, providers="[go_a, nope]"))
 
 
 def test_duplicate_slug_is_rejected(tmp_path):
-    """重名 ⇒ id 与 cache_domain 都撞在一起，两份额度会被记成一份。"""
+    """Duplicate names collide in both id/cache_domain and merge separate quotas."""
     p = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1"), acct("oc1", "sk-2")])
-    with pytest.raises(PoolError, match="slug 重复"):
+    with pytest.raises(PoolError, match="duplicate slug"):
         load_accounts(p)
 
 
@@ -230,11 +230,11 @@ def test_duplicate_active_credentials_do_not_create_two_capacities(tmp_path, sec
         tmp_path / "acc.json", [acct("oc1", "test-key-only"), acct("oc2", second_key)],
     )
     original = accounts.read_bytes()
-    with pytest.raises(PoolError, match="重复凭据") as exc:
+    with pytest.raises(PoolError, match="duplicate credential") as exc:
         GatewayConfig.load(build(tmp_path, accounts))
     assert "oc1" in str(exc.value) and "oc2" in str(exc.value)
     assert "test-key-only" not in str(exc.value)
-    assert accounts.read_bytes() == original, "消费端不能静默重写账号池"
+    assert accounts.read_bytes() == original, "Consumers must not silently rewrite the account pool"
 
 
 @pytest.mark.parametrize("status", ["invalid", "exhausted"])
@@ -250,13 +250,13 @@ def test_inactive_duplicate_credentials_preserve_history_without_extra_capacity(
     cfg = GatewayConfig.load(build(tmp_path, accounts))
     assert [item.slug for item in cfg.pool_accounts] == ["current"]
     assert cfg.pool_skipped == 1
-    assert len(cfg.providers) == 3  # 两条协议腿共用一个账号，另加既有 backup。
+    assert len(cfg.providers) == 3  # Two protocol legs share one account, plus existing backup.
     assert accounts.read_bytes() == original
 
 
 @pytest.mark.parametrize("slug", ["中文", "has space", "-leading", "", "x" * 33])
 def test_non_ascii_or_malformed_slug_is_rejected(tmp_path, slug):
-    """slug 会进 `x-gateway-provider` 响应头 —— 头只能是 latin-1。"""
+    """Slugs enter `x-gateway-provider` response headers, which support only latin-1."""
     p = write_accounts(tmp_path / "acc.json", [acct(slug, "sk-1")])
     with pytest.raises(PoolError, match="slug"):
         load_accounts(p)
@@ -264,17 +264,17 @@ def test_non_ascii_or_malformed_slug_is_rejected(tmp_path, slug):
 
 def test_empty_api_key_is_rejected(tmp_path):
     p = write_accounts(tmp_path / "acc.json", [acct("oc1", "   ")])
-    with pytest.raises(PoolError, match="api_key 为空"):
+    with pytest.raises(PoolError, match="empty api_key"):
         load_accounts(p)
 
 
-# --------------------------------------------------------------------------- 额度真的分家
+# --------------------------------------------------------------------------- Actual quota isolation
 
 def test_variants_keep_separate_quota_books(tmp_path, monkeypatch):
-    """池子的全部意义在这一条：一个账号耗尽**不影响**另一个。
+    """The pool’s central contract: exhausting one account does not affect another.
 
-    共用一个账本时，A 的 5h 用满会把 B 也判死，而看板上两个 provider 都显示
-    100% —— 一个「一直满、然后突然不满」的假平稳。
+    A shared ledger would make A’s full 5h usage reject B while both dashboard providers show
+    100%, a false steady state before sudden simultaneous exhaustion.
     """
     monkeypatch.delenv("GO_KEY", raising=False)
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1"), acct("oc2", "sk-2")])
@@ -286,19 +286,19 @@ def test_variants_keep_separate_quota_books(tmp_path, monkeypatch):
     qm.register(a1)
     qm.register(a2)
 
-    # 把 oc1 的 5h 窗花光（limit 3.0 美元；meter 默认 1 ⇒ 单位按 token 算，
-    # 所以直接按额度单位记账：3e6 token 级）。
+    # Exhaust oc1’s 5h quota, limit 3.0 dollars; default meter=1 means token units,
+    # so record directly in quota units at the 3e6-token scale.
     rid = qm.reserve(a1, 3.0e6)
     qm.settle(rid, a1, None, 3.0e6)
 
     ok_a, why_a = qm.can_reserve(a1, 1.0)
     ok_b, why_b = qm.can_reserve(a2, 1.0)
-    assert not ok_a and "window 5h 不足" in why_a
+    assert not ok_a and "window 5h insufficient" in why_a
     assert ok_b, why_b
     assert qm.headroom(a1) < 0.01 and qm.headroom(a2) == 1.0
 
 
-# ------------------------------------------- 同一个账号的**多条协议腿**共用一份额度
+# ------------------------------------------- Multiple protocol legs share one account quota
 
 TWO_LEG_YAML = """
 providers:
@@ -342,14 +342,14 @@ def build_two_legs(tmp_path: Path, accounts_path: Path, providers: str = "[go_x,
 
 
 def test_two_protocol_legs_of_one_account_share_one_quota_book(tmp_path, monkeypatch):
-    """⭐⭐ 上游按**账号**给额度，不按协议入口给 —— 同一个账号的两条腿必须共用一本账。
+    """Upstream grants quota per account, not protocol endpoint; same-account legs must share one ledger.
 
-    这就是修的那个缺陷：Go 的 openai 腿与 anthropic 腿各记一份账时，每条腿只看
-    得见自己那一半用量 ⇒ **双双低估**、闸门迟迟不关，最后靠上游 402 兜底
-    （实测：go2 的 anthropic 腿记 0.2566、openai 腿记 0.0000，真实是两者之和）。
+    Separate Go OpenAI/Anthropic ledgers each saw only half of account usage,
+    underestimating both and delaying admission closure until upstream HTTP 402.
+    Historical go2 readings were Anthropic 0.2566 and OpenAI 0.0000; actual account usage was their sum.
 
-    这一条同时钉住**反向**：不能因为有共享就把两个**账号**也并成一本 ——
-    池子的全部意义就是 A 用满不影响 B。
+    Negative control: sharing within one account must not merge two separate accounts;
+    A exhausting its quota must not affect B.
     """
     monkeypatch.delenv("GO_KEY", raising=False)
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1"), acct("oc2", "sk-2")])
@@ -361,10 +361,10 @@ def test_two_protocol_legs_of_one_account_share_one_quota_book(tmp_path, monkeyp
     openai_leg = cfg.providers["go_x__oc1"]
     cc_leg = cfg.providers["go_x_cc__oc1"]
 
-    # 账本键 = **账号 slug**：同一个账号的两条腿相同，两个账号不同
+    # Ledger key is account slug: same for one account’s protocol legs, different across accounts.
     assert openai_leg.ledger_key == cc_leg.ledger_key == "oc1"
     assert cfg.providers["go_x__oc2"].ledger_key == "oc2"
-    # ⛔ 但**身份**仍是按腿的：粘滞 / 熔断 / 排除集 / 响应头 / 协议过滤都不能合
+    # Leg identities remain distinct for affinity/breakers/exclusions/headers/protocol filtering.
     assert openai_leg.id != cc_leg.id
     assert openai_leg.cache_domain != cc_leg.cache_domain
     assert openai_leg.adapter != cc_leg.adapter
@@ -373,26 +373,26 @@ def test_two_protocol_legs_of_one_account_share_one_quota_book(tmp_path, monkeyp
     for p in cfg.providers.values():
         qm.register(p)
 
-    # 从 openai 腿花掉 5h 窗的全部 3.0（meter 默认 1 ⇒ 单位按 token 算）
+    # Spend the full 5h quota of 3.0 through OpenAI; default meter=1 means token units.
     rid = qm.reserve(openai_leg, 3.0e6)
     qm.settle(rid, openai_leg, None, 3.0e6)
 
-    # ① 另一条腿立刻看见（这就是修的那条）
+    # 1. The other leg immediately observes it: the repaired contract.
     used = {s.window: s.used for s in qm.snapshots(cc_leg)}
-    assert used["5h"] == pytest.approx(3.0e6), "anthropic 腿必须看见 openai 腿花掉的 3.0"
+    assert used["5h"] == pytest.approx(3.0e6), "Anthropic leg must observe the 3.0 spent by OpenAI"
     ok_cc, why_cc = qm.can_reserve(cc_leg, 1.0)
     assert not ok_cc and "window 5h" in why_cc, why_cc
-    # ② 另一个账号一点都没被牵连（池子的意义，别一起塌掉）
+    # 2. The other account remains unaffected; account isolation must not collapse.
     ok_other, why_other = qm.can_reserve(cfg.providers["go_x__oc2"], 1.0)
     assert ok_other, why_other
     assert qm.headroom(cfg.providers["go_x__oc2"]) == 1.0
 
 
 def test_exhausted_marker_is_account_scoped(tmp_path, monkeypatch):
-    """上游按账号封，不按协议入口封：一条腿撞 429 后，同一账号的另一条腿也不能选。
+    """Upstream exhaustion is account-wide: after one leg hits 429, the same account’s other leg is unavailable.
 
-    记在腿上时，路由下一轮可以经**另一条协议腿**把请求送进已知耗尽的额度里 ——
-    闸门形同不存在，而且它长得像「换了个渠道」的正常降级。
+    Per-leg tracking would route through another protocol into known exhausted quota,
+    making the gate ineffective while resembling ordinary channel fallback.
     """
     monkeypatch.delenv("GO_KEY", raising=False)
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1")])
@@ -411,10 +411,10 @@ def test_exhausted_marker_is_account_scoped(tmp_path, monkeypatch):
 
 
 def test_ledger_migration_merges_the_legs_of_one_account(tmp_path, monkeypatch):
-    """⭐ 迁移的验收判据：并完之后**从任一条腿读出来**的用量 == 两条腿原先之和。
+    """Migration criterion: reading through either leg after merging equals the sum previously recorded on both.
 
-    ⛔ 判据不是「总额不变」—— `UPDATE` 一个文本列保住 `SUM(amount)` 是恒真的，
-    那种核对什么也没验。要验的是**映射对不对**：并错了键，读数立刻对不上。
+    The criterion is not merely an unchanged total: `UPDATE` preserving a text column’s `SUM(amount)` is tautological;
+    check mappings: a wrong ledger key immediately changes per-leg readings.
     """
     monkeypatch.delenv("GO_KEY", raising=False)
     accounts = write_accounts(tmp_path / "acc.json", [acct("oc1", "sk-1")])
@@ -422,10 +422,10 @@ def test_ledger_migration_merges_the_legs_of_one_account(tmp_path, monkeypatch):
 
     led = Ledger(tmp_path / "l.db")
     now = time.time()
-    led.record("go_x__oc1", 2.0, now=now - 10)        # 旧世界：两条腿各记各的
+    led.record("go_x__oc1", 2.0, now=now - 10)        # Legacy: separate accounting on each leg.
     led.record("go_x_cc__oc1", 5.0, now=now - 10)
-    led.record("go_retired__oc1", 1.0, now=now - 10)  # 退役模板，账号还在
-    led.record("deepseek", 7.0, now=now - 10)         # 单腿渠道：⛔ 不许被碰
+    led.record("go_retired__oc1", 1.0, now=now - 10)  # Retired template, account retained.
+    led.record("deepseek", 7.0, now=now - 10)         # Single-leg channel must remain unchanged.
 
     mapping = ledger_key_migration(cfg, led.providers())
     assert mapping == {
@@ -438,5 +438,5 @@ def test_ledger_migration_merges_the_legs_of_one_account(tmp_path, monkeypatch):
     assert led.usage("oc1", 0.0, now, now) == pytest.approx(sum(before.values()))
     assert led.usage("oc1", 0.0, now, now) == pytest.approx(8.0)
     assert led.usage("deepseek", 0.0, now, now) == pytest.approx(7.0)
-    # 幂等：再跑一次是空操作（第二次没有可迁的名字）
+    # Idempotency: rerunning is a no-op with no old names left to migrate.
     assert ledger_key_migration(cfg, led.providers()) == {}

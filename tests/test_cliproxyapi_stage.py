@@ -1,6 +1,6 @@
-"""固定版官方 CPA 零凭据隔离启动切片的最小测试。
+"""Minimal tests for the pinned official CPA zero-credential isolated launcher.
 
-只跑：
+Run only:
     .venv/bin/python -B -m pytest -o addopts= -q tests/test_cliproxyapi_stage.py
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ def _wait_file(path: Path, timeout: float = 8.0) -> str:
         if path.is_file():
             return path.read_text(encoding="utf-8")
         time.sleep(0.05)
-    raise AssertionError(f"等待文件超时：{path}")
+    raise AssertionError(f"Timed out waiting for file: {path}")
 
 
 def _pid_alive(pid: int) -> bool:
@@ -82,7 +82,7 @@ time.sleep(60)
 
 def test_landlock_abi_is_available() -> None:
     abi = cpa.require_landlock()
-    assert abi >= 4, f"Landlock ABI={abi} 不支持 TCP connect 规则"
+    assert abi >= 4, f"Landlock ABI={abi} does not support TCP connect rules"
 
 
 def test_tampered_binary_is_rejected_before_exec(tmp_path: Path) -> None:
@@ -104,8 +104,8 @@ time.sleep(60)
         ):
             pass
 
-    assert not marker.exists(), "SHA 不匹配的 binary 仍被执行了"
-    assert not runtime_root.exists(), "核验失败前不应创建运行目录"
+    assert not marker.exists(), "Binary executed despite SHA mismatch"
+    assert not runtime_root.exists(), "No runtime directory should exist before verification succeeds"
 
 
 def test_protected_ports_and_non_loopback_are_rejected(tmp_path: Path) -> None:
@@ -175,7 +175,7 @@ def test_private_permissions_cwd_and_env(tmp_path: Path, monkeypatch) -> None:
         for forbidden in ("PGSTORE", "GITSTORE", "OBJECTSTORE",
                           "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
                           "CLIPROXYAPI_PLUGIN_DIR", "PYTHONPATH"):
-            assert forbidden not in env, f"{forbidden} 泄漏进 CPA 环境"
+            assert forbidden not in env, f"{forbidden} Leaked into CPA environment"
         assert env["HOME"] != "/should/not/leak"
         assert env.get("PATH")
 
@@ -195,8 +195,8 @@ def test_private_permissions_cwd_and_env(tmp_path: Path, monkeypatch) -> None:
         pid = stack.cpa_proc.pid
         assert stack.cpa_proc.poll() is None
 
-    assert stack.cpa_proc.poll() is not None, "CPA 进程未在退出时清理"
-    assert not stack.runtime_dir.exists(), "私有运行目录未清理"
+    assert stack.cpa_proc.poll() is not None, "CPA process not cleaned up at exit"
+    assert not stack.runtime_dir.exists(), "Private runtime directory not cleaned up"
     assert not _pid_alive(pid)
     assert _pids_with_token(token) == []
 
@@ -277,12 +277,12 @@ raise SystemExit(3)
             pass
 
     message = str(excinfo.value)
-    assert "启动失败" in message or "rc=3" in message
+    assert "Startup failed" in message or "rc=3" in message
     assert pid_path.is_file()
     pid = int(pid_path.read_text(encoding="utf-8"))
-    assert not _pid_alive(pid), "失败的 CPA 进程未清理"
-    assert _pids_with_token(token) == [], "mock 进程未清理"
-    assert not any(runtime_root.iterdir()), "运行目录未清理"
+    assert not _pid_alive(pid), "Failed CPA process not cleaned up"
+    assert _pids_with_token(token) == [], "Mock process not cleaned up"
+    assert not any(runtime_root.iterdir()), "Runtime directory not cleaned up"
 
 
 CHAT_SSE_CHUNK = {
@@ -299,7 +299,7 @@ CHAT_SSE_CHUNK = {
 
 @contextlib.contextmanager
 def _one_shot_sse(body: bytes):
-    """合成一个只回一次 SSE 响应的 loopback 服务，供探针负控使用。"""
+    """Synthetic loopback server returning one SSE response for probe negative controls."""
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -331,12 +331,12 @@ def _one_shot_sse(body: bytes):
 
 
 def test_chat_sse_without_done_is_rejected() -> None:
-    """成功正文齐全但缺 [DONE]：必须失败，不能被当作成功收尾。"""
+    """Complete success text without [DONE] must fail rather than appear cleanly terminated."""
     body = (
         f"data: {json.dumps(CHAT_SSE_CHUNK)}\n\n".encode("utf-8")
     )
     with _one_shot_sse(body) as base_url:
-        with pytest.raises(cpa.ProbeError, match="缺少终止事件"):
+        with pytest.raises(cpa.ProbeError, match="lacks the terminal event"):
             cpa._probe_chat_sse(
                 base_url, "sk-mock-negative", cpa.DEFAULT_MODEL,
                 f"hello from {cpa.DEFAULT_MOCK_NAME}", 5.0,
@@ -344,7 +344,7 @@ def test_chat_sse_without_done_is_rejected() -> None:
 
 
 def test_chat_sse_truncated_stream_is_rejected() -> None:
-    """上游在事件中途断开、没有 [DONE]：必须失败而非补成功结尾。"""
+    """Upstream disconnect during an event without [DONE] must fail; never append a success ending."""
     complete = f"data: {json.dumps(CHAT_SSE_CHUNK)}\n\n"
     truncated = (
         'data: {"id":"chatcmpl-negative","object":"chat.completion.chunk",'
@@ -352,7 +352,7 @@ def test_chat_sse_truncated_stream_is_rejected() -> None:
         '"delta":{"content":"tail-cut'
     )
     with _one_shot_sse((complete + truncated).encode("utf-8")) as base_url:
-        with pytest.raises(cpa.ProbeError, match="缺少终止事件"):
+        with pytest.raises(cpa.ProbeError, match="lacks the terminal event"):
             cpa._probe_chat_sse(
                 base_url, "sk-mock-negative", cpa.DEFAULT_MODEL,
                 f"hello from {cpa.DEFAULT_MOCK_NAME}", 5.0,
@@ -360,11 +360,11 @@ def test_chat_sse_truncated_stream_is_rejected() -> None:
 
 
 def test_real_cpa_minimal_roundtrips() -> None:
-    """不 mock CPA：真实固定 binary + 既有 mock 上游，四连最小往返。"""
-    assert cpa.DEFAULT_BINARY.is_file(), f"固定 binary 缺失：{cpa.DEFAULT_BINARY}"
+    """Do not mock CPA: execute the pinned binary with the existing mock upstream for four minimal round trips."""
+    assert cpa.DEFAULT_BINARY.is_file(), f"Pinned binary missing: {cpa.DEFAULT_BINARY}"
     with cpa.run_isolated() as stack:
         assert stack.binary_sha256 == cpa.EXPECTED_SHA256
-        # 直连既有 mock：不存在第二个 mock 服务，兼容字段与真实端口相等。
+        # Direct existing mock connection: no second mock service; compatibility field equals actual port.
         assert stack.mock_internal_port == stack.mock_port
         ports = {stack.mock_port, stack.cpa_port}
         assert len(ports) == 2

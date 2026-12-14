@@ -1,8 +1,8 @@
-# 原生-only 示例，不包含凭据，不替换现有生产配置或默认渠道。
-# 在网关目录、已有依赖环境中查看目录（不启动认证或任务）：
+# Native-only example; contains no credentials and does not replace existing production configuration or default channels.
+# List the catalog from the gateway directory in an environment with dependencies installed (starts no authentication or task):
 # python -m orchestra.cli super --config config/providers.native.example.yaml --list-targets
-# 主动启动官方会话：同样的 --config，改用 --target claude-personal --cwd /path/to/project。
-# 浏览器渠道页由 serve 提供；服务的配置和账本应使用独立路径，不覆盖现有实例。
+# To start an official session: same --config, with --target claude-personal --cwd /path/to/project instead.
+# serve provides the browser channel page; give the service its own configuration and ledger paths so no existing instance is overwritten.
 settings:
   env_file: null
 providers: {}

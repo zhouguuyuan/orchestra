@@ -1,4 +1,4 @@
-"""可选资源准入：真实跨进程竞争与入口行为，不调用模型/认证。"""
+"""Optional resource admission: actual interprocess competition/entrypoint behavior without models/authentication."""
 import io
 import json
 import os
@@ -63,7 +63,7 @@ def test_same_process_limits_use_strictest_active_policy_and_release():
         with resources.resource_admission(ExecutionPolicy(max_concurrent_tasks=64)) as evidence:
             assert evidence['effective_max_concurrent_tasks'] == 2
             assert evidence['active_tasks_before'] == 1
-            with pytest.raises(resources.ResourceDenied, match='并发上限'), resources.resource_admission(ExecutionPolicy(max_concurrent_tasks=64)):
+            with pytest.raises(resources.ResourceDenied, match='concurrency limit'), resources.resource_admission(ExecutionPolicy(max_concurrent_tasks=64)):
                 pytest.fail('must not admit')
         with pytest.raises(resources.ResourceDenied), resources.resource_admission(ExecutionPolicy(max_concurrent_tasks=1)):
             pytest.fail('caller cannot tighten below active count')

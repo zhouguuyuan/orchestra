@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# 测试区入口：候选配置 → 验收 → 晋升。生产只在 promote 这一步被写。
+# Archived staging entrypoint: candidate -> acceptance -> promotion; production writes occur only during promotion.
 #
-#   ./stage.sh status      候选 vs 生产的差异、最近一次验收、staging 实例
-#   ./stage.sh reset       用生产配置覆盖候选（覆盖前备份候选）
-#   ./stage.sh check       候选配置能否加载（不联网、不需要 key）
-#   ./stage.sh accept      确定性验收：路由 / 额度 / E2E（mock 上游，零外网）
-#   ./stage.sh verify --unified-sub-migration  严格一次性迁移：保留配置不变，真实CPA/Hydrogen文件任务
-#   ./stage.sh promote --unified-sub-migration 匹配范围与任务证据通过后，仅重启网关
-#   ./stage.sh verify --external-sub   仅SeatMux → agy → Hydrogen；不请求CPA
-#   ./stage.sh promote --external-sub  独立通道证据通过且HTTP配置不变时晋升
+#   ./stage.sh status      Candidate/production differences, latest acceptance and staging instance
+#   ./stage.sh reset       Back up the candidate, then replace it with production configuration
+#   ./stage.sh check       Load candidate configuration offline, without keys
+#   ./stage.sh accept      Deterministic routing/quota/E2E checks with mock upstreams, no external network
+#   ./stage.sh verify --unified-sub-migration  Strict one-time migration: unchanged configuration, real CPA/Hydrogen file tasks
+#   ./stage.sh promote --unified-sub-migration Restart only the gateway after matching scope/task evidence passes
+#   ./stage.sh verify --external-sub   SeatMux -> agy -> Hydrogen only, without CPA requests
+#   ./stage.sh promote --external-sub  Promote with independent-channel evidence and unchanged HTTP configuration
 #   ./stage.sh verify [--cpa-manifest PATH]
-#                          隔离实例 127.0.0.1:8010 + 真实最小推理（每条别名 1 次）；
-#                          给 --cpa-manifest 时追加 CPA 逐腿证据并绑定 manifest
-#   ./stage.sh promote [--approved-degraded]  验收通过，或明确授权降级上线后，覆盖生产并网关重启
-#   ./stage.sh rollback    恢复最近一次生产备份并网关重启
+#                          Isolated 127.0.0.1:8010 instance, one real minimal inference per alias;
+#                          --cpa-manifest adds per-leg CPA evidence and manifest bindings
+#   ./stage.sh promote [--approved-degraded]  Replace production and restart the gateway after acceptance or explicit degraded-release approval
+#   ./stage.sh rollback    Restore the latest production backup and restart the gateway
 #
-# 隔离边界（见 README.md）：候选配置独立、端口 8010、账本 staging/ledger.db。
-# ⛔ 本脚本**不会**在 verify/accept 期间碰生产服务；只有 promote/rollback 会重启它。
+# Isolation: independent candidate, port 8010 and staging/ledger.db; see historical README.
+# verify/accept never touch production services; only promote/rollback restart them.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,24 +29,24 @@ PY="$REPO/.venv/bin/python"
 PORT=8010
 BASE="http://127.0.0.1:$PORT"
 
-# verify 从 canonical Sub 池派生单目标 HTTP 入口；旧配置默认 smart-cc。
-# 付费兜底腿要显式 --with-paid；未知入口在发请求前硬失败。
-# CLI-only 目标由完整任务验证消费，不放进 HTTP 探测列表。
+# verify derives single-target HTTP aliases from the canonical Sub pool; legacy default: smart-cc.
+# Paid fallback requires explicit --with-paid; unknown aliases fail before requests.
+# CLI-only targets belong to full-task verification, not HTTP probe lists.
 ALIASES_WITH_PAID="cc fallback"
 ALIASES_WITH_GPT="gpt"
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 sha()  { sha256sum "$1" | cut -d' ' -f1; }
-# 代码也要绑进证据：`promote` 只认「同一个候选配置 + 同一份代码」下测出来的结论。
-# 只看配置哈希的话，改完代码再 promote 会带上**旧代码**的验收结果。
+# Bind code identity into evidence:`promote` accepts only conclusions measured against the same candidate and code.
+# A configuration hash alone would let changed code reuse acceptance from old code.
 code_sha() {
   (
     set -o pipefail
     cd "$REPO" || exit 1
     export LC_ALL=C
-    # 绑定实际执行的第一方入口；不递归 staging 的结果、runtime 或下载树。
-    # NUL 分隔保留空白/换行文件名；文件链接按实际目标内容绑定。
+    # Bind executed first-party entrypoints; do not recurse into staging results, runtimes or downloaded trees.
+    # NUL delimiters preserve whitespace/newline filenames; symlinks bind actual target contents.
     {
       find orchestra \( -name '*.py' -o -name '*.html' \) \( -type f -o -type l \) -print0 || exit 1
       find staging -maxdepth 1 \( -name '*.py' -o -name '*.sh' \) \
@@ -59,10 +59,10 @@ ts()   { date +%Y%m%d-%H%M%S; }
 latest() { ls -1 "$RESDIR"/$1-*.txt 2>/dev/null | sort | tail -1; }
 
 need_cand() {
-  [ -f "$CAND" ] || { warn "⛔ 没有候选配置：$CAND（先跑 $0 reset）"; return 2; }
+  [ -f "$CAND" ] || { warn "Candidate configuration missing: $CAND (run $0 reset first)"; return 2; }
 }
 
-# 独立进程装载同一候选，包含 canonical 派生入口；不污染父进程环境、不联网。
+# Load the same candidate and canonical derived aliases in an independent process; no parent-environment changes or network.
 cand_aliases() {
   "$PY" - "$CAND" "$REPO" "${1:-all}" <<'PY'
 import sys
@@ -81,30 +81,30 @@ else:
 PY
 }
 
-# --------------------------------------------------------------------------- 子命令
+# --------------------------------------------------------------------------- Subcommands
 
 cmd_status() {
-  say "生产：$LIVE"
+  say "Production: $LIVE"
   say "  sha=$(sha "$LIVE")"
   if [ -f "$CAND" ]; then
-    say "候选：$CAND"
+    say "Candidate: $CAND"
     say "  sha=$(sha "$CAND")"
-    if cmp -s "$CAND" "$LIVE"; then say "  与生产**无差异**"
-    else say "  与生产差异行数：$(diff -u "$LIVE" "$CAND" | grep -cE '^[+-][^+-]')"; fi
+    if cmp -s "$CAND" "$LIVE"; then say "  No differences from production"
+    else say "  Changed lines compared with production: $(diff -u "$LIVE" "$CAND" | grep -cE '^[+-][^+-]')"; fi
   else
-    warn "候选：不存在（$0 reset 生成）"
+    warn "Candidate missing (create with $0 reset)"
   fi
   local a v p
   a="$(latest accept)"; v="$(latest verify)"; p="$(latest promotion)"
-  say "最近验收：${a:-（无）}  ${a:+→ $(tail -1 "$a")}"
-  say "最近验证：${v:-（无）}  ${v:+→ $(tail -1 "$v")}"
+  say "Latest acceptance: ${a:-(none)}  ${a:+→ $(tail -1 "$a")}"
+  say "Latest verification: ${v:-(none)}  ${v:+→ $(tail -1 "$v")}"
   if [ -n "$p" ]; then
-    say "最近上线：$p  → $(tail -1 "$p")"
+    say "Latest release: $p -> $(tail -1 "$p")"
   fi
   if curl --noproxy '*' -sf --max-time 2 -o /dev/null "$BASE/healthz"; then
-    say "staging 实例：在跑（$BASE）"
+    say "Staging instance running ($BASE)"
   else
-    say "staging 实例：未运行"
+    say "Staging instance stopped"
   fi
 }
 
@@ -114,20 +114,20 @@ cmd_reset() {
   if [ -f "$CAND" ]; then
     backup="$CAND.bak-$stamp"
     if ! cp -p "$CAND" "$backup"; then
-      warn "⛔ 候选备份失败；未覆盖候选，检查权限与磁盘后再操作"; return 4
+      warn "Candidate backup failed; candidate unchanged. Check permissions and disk before continuing"; return 4
     fi
-    say "候选已备份：$backup"
+    say "Candidate backed up: $backup"
   fi
   if ! cp -p "$LIVE" "$CAND"; then
-    warn "⛔ 候选写入失败；不计为 reset 成功"
+    warn "Candidate write failed; reset did not succeed"
     if [ -n "$backup" ] && cp -p "$backup" "$CAND"; then
-      warn "   已恢复原候选；备份保留于 $backup"
+      warn "   Original candidate restored; backup retained at $backup"
     else
-      warn "   ⛔ 候选恢复失败或无旧备份，状态未知；检查候选与备份后再操作"
+      warn "   Candidate restore failed or no backup exists; state unknown. Inspect candidate and backup before continuing"
     fi
     return 4
   fi
-  say "候选 = 生产（sha=$(sha "$CAND")）"
+  say "Candidate equals production (sha=$(sha "$CAND")）"
 }
 
 cmd_check() {
@@ -146,16 +146,16 @@ cmd_accept() {
     echo "at=$(date -Is)"
   } > "$out"
 
-  # 每批 ≤3 个测试文件：本机是 14G 内存、常有并行会话，整仓一次跑会把机器拖死。
+  # At most three test files per batch: this 14GiB host has concurrent sessions; whole-repository runs can exhaust resources.
   run_batch() {
     local name=$1; shift
     if "$PY" -m pytest -q "$@" >"$batch_log.$name" 2>&1; then
-      say "  批次 $name：PASS（$*）"; echo "batch $name=PASS" >> "$out"
+      say "  Batch $name: PASS ($*)"; echo "batch $name=PASS" >> "$out"
     else
-      say "  批次 $name：FAIL（$*）→ $batch_log.$name"; echo "batch $name=FAIL" >> "$out"; fail=1
+      say "  Batch $name: FAIL ($*) -> $batch_log.$name"; echo "batch $name=FAIL" >> "$out"; fail=1
     fi
   }
-  say "① 确定性验收（mock 上游，不联网）"
+  say "1. Deterministic acceptance with mock upstreams, no network"
   run_batch policy "$REPO/tests/test_policy.py" "$REPO/tests/test_router.py" "$REPO/tests/test_quota.py"
   run_batch gateway "$REPO/tests/test_gateway_e2e.py" "$REPO/tests/test_config.py" "$REPO/tests/test_thinking_echo.py"
   run_batch recovery "$REPO/tests/test_recovery_schedule.py" "$REPO/tests/test_dwell_review.py" "$REPO/tests/test_model_pools.py"
@@ -181,20 +181,20 @@ cmd_accept() {
   fi
 
   echo "RESULT=$([ "$fail" = 0 ] && echo PASS || echo FAIL)" >> "$out"
-  say "结果：$out → $(tail -1 "$out")"
+  say "Result: $out -> $(tail -1 "$out")"
   return "$fail"
 }
 
 stop_verify_server() {
   local pid="$1" i
   kill "$pid" 2>/dev/null || return 0
-  # 隔离实例可能仍在等待已取消的上游请求；清理不能因此无限阻塞验收回执。
+  # Isolated instances may still await canceled upstream requests; cleanup must not block receipts indefinitely.
   for i in {1..20}; do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done
   if kill -0 "$pid" 2>/dev/null; then
-    warn "隔离实例退出超时，终止本次验证子进程 pid=$pid（不影响生产）"
+    warn "Isolated instance exit timed out; terminate owned verification child pid=$pid without affecting production"
     kill -KILL "$pid" 2>/dev/null
   fi
   wait "$pid" 2>/dev/null || true
@@ -214,20 +214,20 @@ cmd_verify_external_sub() {
     echo "at=$(date -Is)"
     echo "scope=external-sub"
   } > "$out"
-  say "① 外部Sub契约验收（fake SeatMux，不请求CPA）"
+  say "1. External Sub contract acceptance with fake SeatMux, no CPA requests"
   if ! "$PY" -m pytest -c "$REPO/pyproject.toml" -q "$REPO/tests/test_external_sub.py" >"$log" 2>&1; then
     echo "external_sub_contract=FAIL" >> "$out"
     echo "RESULT=FAIL" >> "$out"
-    warn "⛔ 外部Sub契约未通过：$log"; return 1
+    warn "External Sub contract failed: $log"; return 1
   fi
   echo "external_sub_contract=PASS" >> "$out"
-  say "② SeatMux → agy → Hydrogen 实际连通验收（不经过CPA）"
+  say "2. Actual SeatMux -> agy -> Hydrogen connectivity acceptance, without CPA"
   if ! "$PY" "$REPO/staging/external_sub_release.py" verify \
       --candidate "$CAND" --live "$LIVE" --evidence "$evidence" \
       --candidate-sha "$(sha "$CAND")" --code-sha "$(code_sha)" >>"$log" 2>&1; then
     echo "external_sub_verify=FAIL" >> "$out"
     echo "RESULT=FAIL" >> "$out"
-    warn "⛔ 外部Sub实际验收未通过：$log；原始JSON：$evidence"; return 1
+    warn "External Sub runtime acceptance failed: $log; raw JSON: $evidence"; return 1
   fi
   {
     echo "external_sub_verify=PASS"
@@ -235,7 +235,7 @@ cmd_verify_external_sub() {
     echo "external_sub_evidence_sha256=$(sha "$evidence")"
     echo "RESULT=PASS"
   } >> "$out"
-  say "结果：$out → RESULT=PASS（仅外部Sub范围，不代表CPA健康）"
+  say "Result: $out -> RESULT=PASS (external Sub scope only; not CPA health)"
 }
 
 cmd_verify() {
@@ -252,13 +252,13 @@ cmd_verify() {
       --with-gpt)  with_gpt=1 ;;
       --aliases)   shift; custom="${1:-}" ;;
       --cpa-manifest) cpa_flag=1; shift; cpa_manifest="${1:-}" ;;
-      *) warn "未知参数：$1"; return 2 ;;
+      *) warn "Unknown argument: $1"; return 2 ;;
     esac
     shift
   done
   if [ "$native_messages" = 1 ]; then
     if [ "$workbuddy_removal" = 1 ] || [ "$unified_migration" = 1 ] || [ "$external_sub" = 1 ] || [ "$with_paid" = 1 ] || [ "$with_gpt" = 1 ] || [ -n "$custom" ] || [ -z "$cpa_manifest" ]; then
-      warn "⛔ 原生桥接范围仅接受 --cpa-manifest，不与其它范围/付费/自定义alias混用"; return 2
+      warn "Native bridge scope accepts only --cpa-manifest, not other scopes/paid/custom aliases"; return 2
     fi
     "$PY" "$REPO/staging/unified_sub_release.py" scope --native-messages --candidate "$CAND" --live "$LIVE" || return 2
     binding_args=(--binding-scope codex)
@@ -266,7 +266,7 @@ cmd_verify() {
   fi
   if [ "$workbuddy_removal" = 1 ]; then
     if [ "$unified_migration" = 1 ] || [ "$external_sub" = 1 ] || [ "$with_paid" = 1 ] || [ "$with_gpt" = 1 ] || [ -n "$custom" ] || [ -z "$cpa_manifest" ]; then
-      warn "⛔ WorkBuddy移除仅接受 --cpa-manifest，不与其它范围/付费/自定义alias混用"; return 2
+      warn "WorkBuddy removal accepts only --cpa-manifest, not other scopes/paid/custom aliases"; return 2
     fi
     "$PY" "$REPO/staging/unified_sub_release.py" scope --remove-workbuddy --candidate "$CAND" --live "$LIVE" || return 2
     binding_args=(--binding-scope codex)
@@ -274,24 +274,24 @@ cmd_verify() {
   fi
   if [ "$unified_migration" = 1 ]; then
     if [ "$external_sub" = 1 ] || [ "$with_paid" = 1 ] || [ "$with_gpt" = 1 ] || [ "$cpa_flag" = 1 ] || [ -n "$custom" ]; then
-      warn "⛔ 统一迁移范围不与其他验证范围混用"; return 2
+      warn "Unified migration cannot be combined with other verification scopes"; return 2
     fi
     "$PY" "$REPO/staging/unified_sub_release.py" scope --candidate "$CAND" --live "$LIVE" || return 2
   fi
   if [ "$external_sub" = 1 ]; then
     if [ "$with_paid" = 1 ] || [ "$with_gpt" = 1 ] || [ "$cpa_flag" = 1 ] || [ -n "$custom" ]; then
-      warn "⛔ --external-sub 不与HTTP/CPA验证参数混用"; return 2
+      warn "--external-sub cannot be combined with HTTP/CPA verification arguments"; return 2
     fi
     cmd_verify_external_sub
     return $?
   fi
   if [ "$cpa_flag" = 1 ] && [ -z "$cpa_manifest" ]; then
-    warn "⛔ --cpa-manifest 需要一个 manifest 路径"; return 2
+    warn "--cpa-manifest requires a manifest path"; return 2
   fi
   if [ -n "$cpa_manifest" ]; then
-    [ -f "$cpa_manifest" ] || { warn "⛔ --cpa-manifest 不存在：$cpa_manifest"; return 2; }
+    [ -f "$cpa_manifest" ] || { warn "--cpa-manifest does not exist: $cpa_manifest"; return 2; }
     cpa_manifest="$(realpath "$cpa_manifest")"
-    [ -n "$cpa_manifest" ] || { warn "⛔ --cpa-manifest 无法解析为绝对路径"; return 2; }
+    [ -n "$cpa_manifest" ] || { warn "--cpa-manifest cannot be resolved to an absolute path"; return 2; }
   fi
   mkdir -p "$RESDIR"
   local stamp; stamp="$(ts)"
@@ -305,7 +305,7 @@ cmd_verify() {
   elif [ -n "$custom" ]; then
     aliases="$custom"
   elif ! aliases="$(cand_aliases default)" || [ -z "$aliases" ]; then
-    warn "⛔ 无法从候选派生HTTP探测入口；未发出请求"; return 2
+    warn "Cannot derive HTTP probe aliases from the candidate; no requests sent"; return 2
   fi
   [ "$with_paid" = 1 ] && aliases="$aliases $ALIASES_WITH_PAID"
   [ "$with_gpt" = 1 ]  && aliases="$aliases $ALIASES_WITH_GPT"
@@ -324,17 +324,17 @@ cmd_verify() {
     fi
   } > "$out"
 
-  # 前置检查（可失败）：待探测的别名必须**真实存在于候选 model_aliases**。
-  # 别名集是 harness 的一部分；写错的别名（历史默认集里的 `go`）会让每条请求都
-  # 必然失败，但那是 harness 陈旧，不是渠道故障 —— 所以这里在起隔离实例、发出
-  # 任何真实请求之前就停下，并把原因写进证据文件。
+  # Preflight may fail: probe aliases must actually exist in candidate model_aliases.
+  # Alias selection is part of the harness; an invalid alias (such as the historical default `go`) makes every request
+  # fail, but indicates a stale harness rather than a channel failure. Stop before starting an isolated instance
+  # or sending any real requests and persist the reason in evidence.
   local known_aliases name
   local -a unknown=()
   if ! known_aliases="$(cand_aliases)"; then
     echo "reason=cannot_read_model_aliases" >> "$out"
     echo "RESULT=FAIL" >> "$out"
-    warn "⛔ harness 无法从候选读取 model_aliases：$CAND（$PY + PyYAML）"
-    warn "   harness 配置错误；不是渠道故障。未起隔离实例，未发出任何真实请求。"
+    warn "Harness cannot read candidate model_aliases: $CAND ($PY + PyYAML)"
+    warn "   Harness configuration error, not a channel failure. No isolated instance or real requests started."
     return 2
   fi
   for name in $aliases; do
@@ -345,37 +345,37 @@ cmd_verify() {
   if [ "${#unknown[@]}" -gt 0 ]; then
     for name in "${unknown[@]}"; do
       echo "reason=unknown_alias $name" >> "$out"
-      warn "⛔ harness 别名配置错误：$name 不在候选 model_aliases 中；不是渠道故障。"
+      warn "Harness alias configuration error: $name is absent from candidate model_aliases; not a channel failure."
     done
     echo "RESULT=FAIL" >> "$out"
-    warn "   候选现有别名：$(printf '%s ' $known_aliases)"
-    warn "   未起隔离实例，未发出任何真实请求；修正别名集后重跑 $0 verify"
+    warn "   Available candidate aliases: $(printf '%s ' $known_aliases)"
+    warn "   No isolated instance or real requests started; correct aliases and rerun $0 verify"
     return 2
   fi
 
-  # CPA 逐腿证据：用 cpa_verify 生成单腿 probe 配置（原候选只读）。
-  # 无 --cpa-manifest 时完全走旧路径，行为不变。
+  # Per-leg CPA evidence: cpa_verify generates single-leg probe configuration; candidate remains read-only.
+  # Without --cpa-manifest, preserve the historical path unchanged.
   if [ -n "$cpa_manifest" ]; then
     probe="$RESDIR/.cpa-probe-$stamp.yaml"
-    say "① CPA 逐腿：生成 probe 配置（原候选不改）"
+    say "1. CPA per-leg probe configuration; candidate unchanged"
     if ! "$PY" "$REPO/staging/cpa_verify.py" config \
         --candidate "$CAND" --output "$probe" >>"$log" 2>&1; then
       echo "reason=cpa_probe_config" >> "$out"
       echo "RESULT=FAIL" >> "$out"
-      warn "⛔ CPA probe 配置生成失败（见 $log）"
+      warn "CPA probe configuration generation failed; see $log"
       rm -f "$probe"
       return 2
     fi
   fi
 
-  say "② 起隔离实例 $BASE（账本 $STAGING_LEDGER，与生产分开）"
+  say "2. Start isolated instance $BASE with independent ledger $STAGING_LEDGER"
   local serve_cfg="$CAND"
   [ -n "$probe" ] && serve_cfg="$probe"
   ( cd "$REPO" && "$PY" -m orchestra.cli serve \
       --config "${serve_cfg#$REPO/}" --host 127.0.0.1 --port "$PORT" \
       --ledger "$STAGING_LEDGER" --log-level warning ) >"$log" 2>&1 &
   local pid=$!
-  # 任何出口（含提前 return）都要停掉隔离子进程并清理 owned probe 文件。
+  # Every exit, including early returns, must stop owned isolated children and remove owned probe files.
   trap "stop_verify_server $pid; rm -f '$probe'" EXIT
 
   local i
@@ -384,9 +384,9 @@ cmd_verify() {
     sleep 0.5
   done
   if ! curl --noproxy '*' -sf --max-time 2 -o /dev/null "$BASE/healthz"; then
-    echo "reason=staging 实例没起来（见 $log）" >> "$out"
+    echo "reason=Staging instance failed to start; see $log" >> "$out"
     echo "RESULT=FAIL" >> "$out"
-    warn "⛔ 隔离实例没起来：$log"; kill "$pid" 2>/dev/null; return 4
+    warn "Isolated instance failed to start: $log"; kill "$pid" 2>/dev/null; return 4
   fi
 
   if [ -n "$cpa_manifest" ] || [ "$unified_migration" = 1 ]; then
@@ -394,14 +394,14 @@ cmd_verify() {
         --candidate "$CAND" --base-url "$BASE" --control-ledger "$CONTROL_LEDGER" >>"$log" 2>&1; then
       echo "reason=provider_controls_sync_failed" >> "$out"
       echo "RESULT=FAIL" >> "$out"
-      warn "⛔ 生产启停状态同步失败；检查生产账本与隔离实例管理接口（见 $log）"
+      warn "Production channel-control synchronization failed; inspect production ledger and isolated management API; see $log"
       return 4
     fi
   fi
 
-  say "③ 真实最小推理（每别名 1 次，max_tokens=256；要求 200 + 可见 text）"
-  # 协议由别名决定：`go`/`smart`/`fallback`/`gpt` 是 chat；带 `-cc` / `cc` 的是 anthropic。
-  # ⛔ 拿 anthropic 请求打 chat 别名会得到「协议不匹配」—— 那是测试写错，不是渠道坏。
+  say "3. Real minimal inference: one request per alias, max_tokens=256, require HTTP 200 and visible text"
+  # Protocol depends on alias:`go`/`smart`/`fallback`/`gpt` uses chat; aliases containing `-cc` / `cc` use anthropic.
+  # Sending an Anthropic request to a chat alias produces a protocol mismatch: a test defect, not a channel failure.
   is_chat_alias() {
     case "$1" in
       smart|gpt|go|fallback|luna|sol|gpt6) return 0 ;;
@@ -436,10 +436,10 @@ cmd_verify() {
   done
   rm -f /tmp/stage_body.$$ /tmp/stage_hdr.$$
 
-  # CPA 逐腿证据：cpa_verify 已产出 required/cases/result，这里只复用它做绑定判据，
-  # 不复制协议解析。旧聚合 alias PASS 不能替代这一节。
+  # Per-leg CPA evidence: reuse cpa_verify required/cases/result for binding checks;
+  # do not duplicate parsing. Historical aggregate alias PASS cannot replace this step.
   if [ -n "$cpa_manifest" ]; then
-    say "④ CPA 逐腿证据（实际启用的 plan 腿 × 非流式 + SSE；停用项保留排除记录）"
+    say "4. Per-leg CPA evidence: enabled plan legs times non-streaming/SSE; retain explicit disabled exclusions"
     local cpa_out
     if cpa_out="$("$PY" "$REPO/staging/cpa_verify.py" run \
         --candidate "$CAND" --base-url "$BASE" \
@@ -448,7 +448,7 @@ cmd_verify() {
       printf '%s\n' "$cpa_out" >>"$log"
       case "$cpa_out" in
         *PASS_WITH_DEGRADED*)
-          # 上游额度/容量耗尽的腿记为 degraded：失败读数原样保留，不伪装成 PASS。
+          # Record upstream quota/capacity exhaustion as degraded, preserving failures rather than disguising PASS.
           echo "cpa_verify=PASS_WITH_DEGRADED" >> "$out" ;;
         *) echo "cpa_verify=PASS" >> "$out" ;;
       esac
@@ -477,7 +477,7 @@ cmd_verify() {
 
   if grep -qE '^execution_targets:' "$CAND"; then
     local unified_evidence="$RESDIR/unified-sub-$stamp.json"
-    say "⑤ 统一入口完整文件任务（CPA/官方CLI 与 SeatMux/agy）"
+    say "5. Complete file tasks through the unified entrypoint: CPA/official CLI and SeatMux/agy"
     if "$PY" "$REPO/staging/unified_sub_verify.py" verify \
         --candidate "$CAND" --gateway-url "$BASE" --evidence "$unified_evidence" "${task_args[@]}" >>"$log" 2>&1; then
       echo "unified_sub_tasks=PASS" >> "$out"
@@ -489,7 +489,7 @@ cmd_verify() {
   fi
   if [ "$native_messages" = 1 ]; then
     local native_evidence="$RESDIR/native-messages-$stamp.json"
-    say "⑥ 原生客户端→完整池→SeatMux：Read/Write/Read 逐字文件闭环"
+    say "6. Native client -> full pool -> SeatMux: exact Read/Write/Read file round trip"
     if "$PY" "$REPO/staging/verify_native_messages.py" --config "$CAND" --gateway-url "$BASE" \
         --candidate-sha "$(sha "$CAND")" --code-sha "$(code_sha)" --output "$native_evidence" >>"$log" 2>&1; then
       echo "native_messages=PASS" >> "$out"
@@ -499,7 +499,7 @@ cmd_verify() {
     echo "native_messages_evidence=$native_evidence" >> "$out"
     [ -f "$native_evidence" ] && echo "native_messages_evidence_sha256=$(sha "$native_evidence")" >> "$out"
     local search_evidence="$RESDIR/native-search-$stamp.json"
-    say "⑦ 真实客户端 WebSearch → SeatMux → 已注册 Exa MCP → 来源消费"
+    say "7. Real client WebSearch -> SeatMux -> registered Exa MCP -> source consumption"
     if "$PY" "$REPO/staging/verify_native_messages.py" --search --config "$CAND" --gateway-url "$BASE" \
         --candidate-sha "$(sha "$CAND")" --code-sha "$(code_sha)" --output "$search_evidence" >>"$log" 2>&1; then
       echo "native_search=PASS" >> "$out"
@@ -513,75 +513,75 @@ cmd_verify() {
   trap - EXIT
   rm -f "$probe"
   echo "RESULT=$([ "$fail" = 0 ] && echo PASS || echo FAIL)" >> "$out"
-  say "结果：$out → $(tail -1 "$out")"
+  say "Result: $out -> $(tail -1 "$out")"
   return "$fail"
 }
 
-# 门禁的 CPA 判定：**只读候选文本**，不调用外部命令。
-# provider 级 `cliproxy:` 键（缩进块式、带引号或流式书写）都算需要 CPA 逐腿证据。
-# 这样被裁剪的隔离夹具（只复制 stage.sh，没有 .venv / cpa_release.py）里普通候选
-# 仍按旧门禁走，不会再把 `needs-cpa` 打成不可读的 127。
+# Determine CPA gate requirements from candidate text only, without external commands.
+# Provider-level `cliproxy:` keys require per-leg CPA evidence, including indented, quoted and flow-style forms.
+# Reduced fixtures copying only stage.sh without .venv/cpa_release.py retain ordinary candidate
+# gate behavior, rather than turning `needs-cpa` into an unreadable exit 127.
 cand_needs_cpa() {
   grep -qE '^[[:space:]]+["'\'']?cliproxy["'\'']?:([[:space:]{]|$)' "$CAND"
 }
 
-# 门禁：结论必须**晚于**被验证的那一版（candidate_sha256 逐位相同）。
+# Evidence must match the exact verified candidate_sha256.
 gate_ok() {
   local allow_degraded="${1:-0}" external_sub="${2:-0}" unified_migration="${3:-0}" workbuddy_removal="${4:-0}" native_messages="${5:-0}"
   local -a binding_args=() task_args=()
   need_cand || return 2
-  # 候选与生产一致时仍允许晋升：那是**纯代码变更**，晋升动作 = 网关重启。
-  # 仍然要求证据存在且与当前代码/配置同版本（下面的哈希检查）。
+  # Identical candidate/production configuration still allows a code-only release: gateway restart only.
+  # Evidence must exist and match current code/configuration, checked below.
   local cur code
   if ! cur="$(sha "$CAND")" || ! code="$(code_sha)"; then
-    warn "⛔ 配置或代码指纹计算失败；保留原配置，修复文件与哈希工具后重新验收"; return 3
+    warn "Configuration/code fingerprint failed; configuration retained. Repair files/hash tools and rerun acceptance"; return 3
   fi
   local kind f cand_sha res
   for kind in accept verify; do
     f="$(latest "$kind")"
-    if [ -z "$f" ]; then warn "⛔ 没有 $kind 结果（先跑 $0 $kind）"; return 3; fi
+    if [ -z "$f" ]; then warn "No $kind result; run $0 $kind first"; return 3; fi
     cand_sha="$(grep -m1 '^candidate_sha256=' "$f" | cut -d= -f2)"
     res="$(tail -1 "$f")"
     if [ "$cand_sha" != "$cur" ]; then
-      warn "⛔ $kind 结果是**旧版配置**的（$f：$cand_sha ≠ 当前 $cur）—— 改完必须重跑"
+      warn "$kind result belongs to old configuration ($f: $cand_sha differs from current $cur); rerun after changes"
       return 3
     fi
     if [ "$(grep -m1 '^code_sha256=' "$f" | cut -d= -f2)" != "$code" ]; then
-      warn "⛔ $kind 结果是**旧版代码**的（$f）—— 代码改过，必须重跑"
+      warn "$kind result belongs to old code ($f); code changed, so rerun"
       return 3
     fi
     if [ "$res" = "RESULT=FAIL" ] && [ "$kind" = verify ] && [ "$allow_degraded" = 1 ]; then
-      warn "⚠️ verify 未通过，但已有明确的上线指令；保留失败证据，按降级批准继续。"
+      warn "Verification failed but explicit release approval exists; retain failures and proceed under degraded approval."
     elif [ "$res" != "RESULT=PASS" ]; then
-      warn "⛔ $kind 未通过：$f（$res）"
+      warn "$kind failed: $f ($res)"
       return 3
     fi
   done
 
-  # 显式独立通道：验证范围与晋升范围必须一致，不能冒充HTTP/CPA发布。
+  # Independent-channel verification and promotion scopes must match; never substitute for HTTP/CPA release evidence.
   local verify_file verify_scope
   verify_file="$(latest verify)"
   verify_scope="$(grep -m1 '^scope=' "$verify_file" | cut -d= -f2-)"
   if [ "$external_sub" = 1 ]; then
     if [ "$verify_scope" != external-sub ] || ! grep -qx 'external_sub_contract=PASS' "$verify_file" || ! grep -qx 'external_sub_verify=PASS' "$verify_file"; then
-      warn "⛔ 外部Sub晋升缺少匹配范围的契约/实际任务证据"; return 3
+      warn "External Sub promotion lacks matching contract/actual-task evidence"; return 3
     fi
     local evidence evidence_sha
     evidence="$(grep -m1 '^external_sub_evidence=' "$verify_file" | cut -d= -f2-)"
     evidence_sha="$(grep -m1 '^external_sub_evidence_sha256=' "$verify_file" | cut -d= -f2-)"
     if [ -z "$evidence" ] || [ ! -f "$evidence" ] || [ -z "$evidence_sha" ] || [ "$(sha "$evidence")" != "$evidence_sha" ]; then
-      warn "⛔ 外部Sub证据缺失或已变更"; return 3
+      warn "External Sub evidence missing or changed"; return 3
     fi
     if ! "$PY" "$REPO/staging/external_sub_release.py" check \
         --candidate "$CAND" --live "$LIVE" --evidence "$evidence" \
         --candidate-sha "$cur" --code-sha "$code"; then
-      warn "⛔ 外部Sub范围或实际任务证据不成立"; return 3
+      warn "External Sub scope or actual-task evidence is invalid"; return 3
     fi
     return 0
   fi
   if [ "$workbuddy_removal" = 1 ]; then
     if [ "$verify_scope" != workbuddy-removal ] || [ "$allow_degraded" = 1 ] || [ "$external_sub" = 1 ] || [ "$unified_migration" = 1 ]; then
-      warn "⛔ WorkBuddy移除证据范围不匹配或混用了豁免"; return 3
+      warn "WorkBuddy removal evidence scope mismatch or mixed exemptions"; return 3
     fi
     "$PY" "$REPO/staging/unified_sub_release.py" scope --remove-workbuddy --candidate "$CAND" --live "$LIVE" || return 3
     binding_args=(--binding-scope codex)
@@ -589,15 +589,15 @@ gate_ok() {
   fi
   if [ "$unified_migration" = 1 ]; then
     if [ "$verify_scope" != unified-sub-migration ] || [ "$allow_degraded" = 1 ]; then
-      warn "⛔ 统一迁移范围必须匹配，且不接受降级批准"; return 3
+      warn "Unified migration scope must match; degraded approval is forbidden"; return 3
     fi
   elif [ -n "$verify_scope" ] && [ "$workbuddy_removal" != 1 ] && [ "$native_messages" != 1 ]; then
-    warn "⛔ 外部范围证据不能用于默认HTTP/CPA晋升"; return 3
+    warn "External-scope evidence cannot authorize default HTTP/CPA promotion"; return 3
   fi
 
   if [ "$native_messages" = 1 ]; then
     if [ "$verify_scope" != native-messages ] || [ "$allow_degraded" = 1 ] || [ "$external_sub" = 1 ] || [ "$unified_migration" = 1 ] || [ "$workbuddy_removal" = 1 ]; then
-      warn "⛔ 原生桥接证据范围不匹配或混用了豁免"; return 3
+      warn "Native bridge evidence scope mismatch or mixed exemptions"; return 3
     fi
     "$PY" "$REPO/staging/unified_sub_release.py" scope --native-messages --candidate "$CAND" --live "$LIVE" || return 3
     binding_args=(--binding-scope codex)
@@ -607,22 +607,22 @@ gate_ok() {
     native_sha="$(grep -m1 '^native_messages_evidence_sha256=' "$verify_file" | cut -d= -f2-)"
     if ! grep -qx 'native_messages=PASS' "$verify_file" || [ -z "$native_sha" ] || \
         [ ! -f "$native_evidence" ] || [ "$(sha "$native_evidence")" != "$native_sha" ]; then
-      warn "⛔ 原生桥接工具闭环证据缺失或已变更"; return 3
+      warn "Native bridge tool round-trip evidence missing or changed"; return 3
     fi
     if ! "$PY" "$REPO/staging/verify_native_messages.py" --check --output "$native_evidence" \
         --candidate-sha "$cur" --code-sha "$code"; then
-      warn "⛔ 原生桥接工具闭环未通过"; return 3
+      warn "Native bridge tool round trip failed"; return 3
     fi
     local search_evidence search_sha
     search_evidence="$(grep -m1 '^native_search_evidence=' "$verify_file" | cut -d= -f2-)"
     search_sha="$(grep -m1 '^native_search_evidence_sha256=' "$verify_file" | cut -d= -f2-)"
     if ! grep -qx 'native_search=PASS' "$verify_file" || [ -z "$search_sha" ] || \
         [ ! -f "$search_evidence" ] || [ "$(sha "$search_evidence")" != "$search_sha" ]; then
-      warn "⛔ 原生搜索证据缺失或已变更"; return 3
+      warn "Native search evidence missing or changed"; return 3
     fi
     if ! "$PY" "$REPO/staging/verify_native_messages.py" --search --check --output "$search_evidence" \
         --candidate-sha "$cur" --code-sha "$code"; then
-      warn "⛔ 原生搜索来源消费验收未通过"; return 3
+      warn "Native search source-consumption acceptance failed"; return 3
     fi
   fi
 
@@ -632,55 +632,55 @@ gate_ok() {
     unified_sha="$(grep -m1 '^unified_sub_evidence_sha256=' "$verify_file" | cut -d= -f2-)"
     if ! grep -qx 'unified_sub_tasks=PASS' "$verify_file" || [ -z "$unified_sha" ] || \
         [ ! -f "$unified_evidence" ] || [ "$(sha "$unified_evidence")" != "$unified_sha" ]; then
-      warn "⛔ 统一池缺少完整任务证据，或证据已变更"; return 3
+      warn "Unified pool full-task evidence missing or changed"; return 3
     fi
     if ! "$PY" "$REPO/staging/unified_sub_verify.py" check \
         --candidate "$CAND" --evidence "$unified_evidence" "${task_args[@]}"; then
-      warn "⛔ 统一目标四属性或真实文件消费结果不匹配"; return 3
+      warn "Unified target attributes or actual file consumption mismatch"; return 3
     fi
   fi
 
   if [ "$unified_migration" = 1 ]; then
     if ! "$PY" "$REPO/staging/unified_sub_release.py" check \
         --candidate "$CAND" --live "$LIVE" --evidence "$unified_evidence"; then
-      warn "⛔ 统一迁移差异超出批准范围，或实际任务证据不成立"; return 3
+      warn "Unified migration differences exceed approved scope or actual-task evidence is invalid"; return 3
     fi
     return 0
   fi
 
-  # CPA 迁移候选：必须消费 verify 产出的**逐腿** JSON 证据。
-  # 判定来自候选文本；普通候选（无 cliproxy）完全走旧路径，不触碰任何 CPA 文件。
-  # ⛔ --approved-degraded 只豁免聚合 alias 的 FAIL，不能豁免这里的必需失败。
+  # CPA migration candidates must consume per-leg JSON evidence produced by verification.
+  # Determine requirements from candidate text; ordinary candidates without cliproxy do not touch CPA files.
+  # --approved-degraded exempts aggregate alias FAIL only, never required failures here.
   if cand_needs_cpa; then
-    # helper 缺失是硬失败：不能静默跳过，也不能让 python 报不可读的 127。
+    # Missing helpers fail hard, never silently skip or produce unreadable Python exit 127.
     if [ ! -x "$PY" ]; then
-      warn "⛔ 候选含 cliproxy，但 Python 不可执行：$PY"
-      warn "   下一步：修复 AgentOS/orchestra/.venv 后重跑 $0 promote"
+      warn "Candidate contains cliproxy but Python is not executable: $PY"
+      warn "   Next step: repair the repository .venv, then rerun $0 promote"
       return 3
     fi
     if [ ! -f "$REPO/staging/cpa_release.py" ]; then
-      warn "⛔ 候选含 cliproxy，但缺少 CPA 绑定 helper：$REPO/staging/cpa_release.py"
-      warn "   下一步：恢复 staging/cpa_release.py（见 staging/cpa_release.md 第 5 节）后重跑 $0 promote；"
-      warn "   被裁剪的隔离夹具不能晋升 cliproxy 候选"
+      warn "Candidate contains cliproxy but CPA binding helper is missing: $REPO/staging/cpa_release.py"
+      warn "   Next step: restore staging/cpa_release.py; see staging/cpa_release.md, then rerun $0 promote;"
+      warn "   a reduced isolated fixture cannot promote a cliproxy candidate"
       return 3
     fi
     local vf cpa_err
     vf="$(latest verify)"
     if [ -z "$vf" ]; then
-      warn "⛔ 候选含 cliproxy，但没有 verify 结果（先跑 $0 verify --cpa-manifest PATH）"
+      warn "Candidate contains cliproxy but no verify result exists; run $0 verify --cpa-manifest PATH first"
       return 3
     fi
     if ! grep -q '^cpa_evidence=' "$vf"; then
-      warn "⛔ 候选含 cliproxy，但最近 verify 是旧聚合 receipt（无 CPA 逐腿证据）：$vf"
-      warn "   旧聚合 alias PASS 不能当作全迁移验证；先跑 $0 verify --cpa-manifest PATH"
+      warn "Candidate contains cliproxy but latest verify is an old aggregate receipt without per-leg CPA evidence: $vf"
+      warn "   Old aggregate alias PASS is not full migration verification; run $0 verify --cpa-manifest PATH first"
       return 3
     fi
     if ! cpa_err="$("$PY" "$REPO/staging/cpa_release.py" check \
         --candidate "$CAND" --receipt "$vf" --control-ledger "$CONTROL_LEDGER" "${binding_args[@]}" 2>&1)"; then
-      warn "⛔ CPA 逐腿证据不成立：$vf → $cpa_err"
+      warn "Per-leg CPA evidence invalid: $vf -> $cpa_err"
       return 3
     fi
-    say "CPA 逐腿证据已绑定：$vf"
+    say "Per-leg CPA evidence bound: $vf"
   fi
   return 0
 }
@@ -694,20 +694,20 @@ cmd_promote() {
       --remove-workbuddy) workbuddy_removal=1 ;;
       --native-messages) native_messages=1 ;;
       --approved-degraded) approved_degraded=1 ;;
-      *) warn "未知参数：$arg"; return 2 ;;
+      *) warn "Unknown argument: $arg"; return 2 ;;
     esac
   done
   if [ "$workbuddy_removal" = 1 ] && { [ "$external_sub" = 1 ] || [ "$unified_migration" = 1 ] || [ "$approved_degraded" = 1 ]; }; then
-    warn "⛔ WorkBuddy移除不与其他范围或降级批准混用"; return 2
+    warn "WorkBuddy removal cannot be mixed with other scopes or degraded approval"; return 2
   fi
   if [ "$external_sub" = 1 ] && [ "$approved_degraded" = 1 ]; then
-    warn "⛔ --external-sub 不接受 --approved-degraded"; return 2
+    warn "--external-sub does not accept --approved-degraded"; return 2
   fi
   if [ "$unified_migration" = 1 ] && { [ "$external_sub" = 1 ] || [ "$approved_degraded" = 1 ]; }; then
-    warn "⛔ 统一迁移不与外部范围或降级批准混用"; return 2
+    warn "Unified migration cannot be mixed with external scope or degraded approval"; return 2
   fi
   if [ "$native_messages" = 1 ] && { [ "$external_sub" = 1 ] || [ "$unified_migration" = 1 ] || [ "$workbuddy_removal" = 1 ] || [ "$approved_degraded" = 1 ]; }; then
-    warn "⛔ 原生桥接不与其它范围或降级批准混用"; return 2
+    warn "Native bridge cannot be mixed with other scopes or degraded approval"; return 2
   fi
   gate_ok "$approved_degraded" "$external_sub" "$unified_migration" "$workbuddy_removal" "$native_messages" || return $?
 
@@ -726,56 +726,56 @@ cmd_promote() {
       echo "verify_result=$(tail -1 "$verify_file")"
       echo "at=$(date -Is)"
     } > "$receipt"
-    warn "⚠️ 按 --approved-degraded 声明的授权上线；本次验证原始证据保留于 $verify_file"
+    warn "Releasing under the authorization declared by --approved-degraded; raw verification evidence retained at $verify_file"
   fi
 
   local backup
   if cmp -s "$CAND" "$LIVE"; then
-    say "① 候选与生产一致 ⇒ 保留配置，只做网关重启"
+    say "1. Candidate equals production: retain configuration, restart gateway only"
   else
     backup="$LIVE.bak-$(ts)"
     if ! cp -p "$LIVE" "$backup"; then
-      warn "⛔ 生产配置备份失败；未写生产、未请求重启，检查权限与磁盘后再操作"
+      warn "Production configuration backup failed; no production write or restart requested. Check permissions and disk"
       if [ -n "${receipt:-}" ]; then printf 'RESULT=BACKUP_FAILED\n' >> "$receipt"; fi
       return 4
     fi
-    say "① 备份生产配置 → $backup"
+    say "1. Back up production configuration -> $backup"
     if ! cp "$CAND" "$LIVE"; then
-      warn "⛔ 生产配置写入失败；尝试恢复当次备份，不请求重启"
+      warn "Production configuration write failed; attempt restoration of this backup, without requesting restart"
       if cp -p "$backup" "$LIVE"; then
-        warn "   已恢复原配置；本次发布失败，未请求重启"
+        warn "   Original configuration restored; release failed and no restart was requested"
         if [ -n "${receipt:-}" ]; then printf 'RESULT=CONFIG_RESTORED_NO_RESTART\n' >> "$receipt"; fi
       else
-        warn "   ⛔ 生产配置恢复失败，状态未知；未请求重启，核对 $backup 与 $LIVE 后再操作"
+        warn "   Production configuration restore failed; state unknown, no restart requested. Inspect $backup and $LIVE before continuing"
         if [ -n "${receipt:-}" ]; then printf 'RESULT=ROLLBACK_FAILED\n' >> "$receipt"; fi
       fi
       return 4
     fi
-    say "② 写入生产配置（sha=$(sha "$LIVE")）"
+    say "2. Write production configuration (sha=$(sha "$LIVE")）"
   fi
   if "$REPO/gw.sh" restart --gateway-only >/tmp/stage_promote.$$ 2>&1 && \
      curl --noproxy '*' -sf --max-time 3 -o /dev/null "http://127.0.0.1:8000/healthz"; then
-    say "③ 网关重启命令成功；/healthz 200（不代表无损切换、代码版本或任务验收）"
+    say "3. Gateway restart command succeeded and /healthz returned 200; this does not prove lossless switching, code identity or task acceptance"
     if [ -n "${receipt:-}" ]; then
       printf 'RESULT=DEPLOYED_APPROVED_DEGRADED\n' >> "$receipt"
-      say "降级上线记录：$receipt"
+      say "Degraded release receipt: $receipt"
     fi
     rm -f /tmp/stage_promote.$$
     return 0
   fi
-  warn "⛔ 重启或健康检查失败 —— 自动回滚${backup:+到 $backup}"
+  warn "Restart or health check failed; automatically roll back${backup:+to $backup}"
   cat /tmp/stage_promote.$$ >&2; rm -f /tmp/stage_promote.$$
   if [ -n "${backup:-}" ] && ! cp -p "$backup" "$LIVE"; then
-    warn "   ⛔ 生产配置恢复失败，状态未知；不再次重启，核对 $backup 与 $LIVE 后再操作"
+    warn "   Production configuration restore failed; state unknown. Do not restart again; inspect $backup and $LIVE"
     if [ -n "${receipt:-}" ]; then printf 'RESULT=ROLLBACK_FAILED\n' >> "$receipt"; fi
     return 4
   fi
   if "$REPO/gw.sh" restart --gateway-only >/dev/null 2>&1 && \
      curl --noproxy '*' -sf --max-time 3 -o /dev/null "http://127.0.0.1:8000/healthz"; then
-    warn "   回滚重启命令成功且 /healthz 200；业务任务状态仍需独立确认"
+    warn "   Rollback restart command succeeded and /healthz returned 200; business-task state requires independent confirmation"
     if [ -n "${receipt:-}" ]; then printf 'RESULT=ROLLED_BACK\n' >> "$receipt"; fi
   else
-    warn "   ⛔ 回滚重启或健康检查失败，服务状态未知：看 ./gw.sh log"
+    warn "   Rollback restart or health check failed; service state unknown. Inspect ./gw.sh log"
     if [ -n "${receipt:-}" ]; then printf 'RESULT=ROLLBACK_FAILED\n' >> "$receipt"; fi
   fi
   return 4
@@ -784,16 +784,16 @@ cmd_promote() {
 cmd_rollback() {
   local backup
   backup="$(ls -1 "$LIVE".bak-* 2>/dev/null | sort | tail -1)"
-  [ -n "$backup" ] || { warn "⛔ 没有生产配置备份"; return 2; }
+  [ -n "$backup" ] || { warn "No production configuration backup exists"; return 2; }
   if ! cp -p "$backup" "$LIVE"; then
-    warn "⛔ 生产配置恢复失败，状态未知；未请求重启，核对 $backup 与 $LIVE 后再操作"; return 4
+    warn "Production configuration restore failed; state unknown, no restart requested. Inspect $backup and $LIVE before continuing"; return 4
   fi
-  say "已恢复 $backup → $LIVE"
+  say "Restored $backup -> $LIVE"
   if ! "$REPO/gw.sh" restart --gateway-only >/dev/null 2>&1; then
-    warn "⛔ 回滚重启命令失败，服务状态未知：看 ./gw.sh log"; return 3
+    warn "Rollback restart command failed; service state unknown. Inspect ./gw.sh log"; return 3
   fi
   curl --noproxy '*' -sf --max-time 3 -o /dev/null "http://127.0.0.1:8000/healthz" \
-    && say "/healthz 200 ✅" || { warn "⛔ /healthz 不通"; return 3; }
+    && say "/healthz 200 ✅" || { warn "/healthz is unreachable"; return 3; }
 }
 
 case "${1:-status}" in
@@ -805,5 +805,5 @@ case "${1:-status}" in
   promote)  shift; cmd_promote "$@" ;;
   rollback) cmd_rollback ;;
   -h|--help|help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \?//' ;;
-  *) warn "未知子命令：$1"; sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 2 ;;
+  *) warn "Unknown subcommand: $1"; sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 2 ;;
 esac

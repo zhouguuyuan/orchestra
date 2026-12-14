@@ -1,4 +1,4 @@
-"""发布证据必须绑定实际消费的第一方代码；仅运行临时脚本副本。"""
+"""Release evidence binds executed first-party code; run temporary script copies only."""
 import pytest
 
 from test_staging_promote import promote, refresh_code_receipts, stage_code_sha
@@ -21,10 +21,10 @@ def test_changed_release_code_rejects_old_receipts(staging, changed):
     (script.parent / "linked_helper.py").symlink_to(target)
     page = root / "orchestra" / "web" / "channels.html"
     page.parent.mkdir()
-    page.write_text('<!doctype html><title>原渠道页</title>')
+    page.write_text('<!doctype html><title>Original channel page</title>')
     before_hash = refresh_code_receipts(staging)
     if changed == "channel_page":
-        page.write_text('<!doctype html><title>已修改渠道页</title>')
+        page.write_text('<!doctype html><title>Modified channel page</title>')
     elif changed == "package":
         (root / "orchestra" / "stub.py").write_text("# changed\n")
     elif changed == "stage_python":
@@ -43,7 +43,7 @@ def test_changed_release_code_rejects_old_receipts(staging, changed):
         (script.parent / "new_helper.py").write_text("# added\n")
     result = promote(staging, "--approved-degraded")
     assert result.returncode == 3, result.stdout + result.stderr
-    assert "旧版代码" in result.stderr
+    assert "old code" in result.stderr
     assert live.read_text() == "original\n"
     assert not list(results.glob("promotion-*.txt"))
     assert stage_code_sha(script) != before_hash
@@ -82,5 +82,5 @@ def test_hash_command_failure_cannot_reuse_plausible_output(staging):
     binary.chmod(0o700)
     result = promote(staging, "--approved-degraded")
     assert result.returncode == 3, result.stdout + result.stderr
-    assert "指纹计算失败" in result.stderr
+    assert "fingerprint failed" in result.stderr
     assert staging[2].read_text() == "original\n"

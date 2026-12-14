@@ -1,12 +1,12 @@
-"""本地假上游：让整条网关链路在**没有真实 API key** 的情况下跑通并产出读数。
+"""Local mock upstream for exercising the entire gateway without real API keys and producing readings.
 
-它模拟的是真实渠道的可观测行为：
-  · 正常返回 usage + rate-limit 响应头
-  · 到达 --exhaust-after 之后开始返 429（区分「限流」与「额度耗尽」两种）
-  · 可选注入 500 / 401 / 延迟
-  · 支持 SSE 流式（含 include_usage 的末包）
+Simulated observable behavior:
+  - Normal usage and rate-limit response headers
+  -429 after --exhaust-after, distinguishing rate limits from quota exhaustion
+  - Optional500 /401 / delay injection
+  - SSE streaming with an include_usage final packet
 
-用法：
+Usage:
     python -m orchestra.mock_upstream --port 9101 --name plan_a --exhaust-after 3
 """
 from __future__ import annotations
@@ -31,16 +31,16 @@ class MockState:
         self.token_limit_per_min = token_limit_per_min
         self.count = 0
         self.tokens_used = 0
-        # 按协议分开计数：这是「anthropic 请求有没有打到 openai 端点」的直接读数。
-        # 只看响应体反推不可靠 —— 协议错了也可能碰巧返回 200。
+        # Count protocols separately to verify whether Anthropic requests reached OpenAI endpoints.
+        # Response bodies alone are insufficient: a wrong-protocol request might still receive200.
         self.paths = {"anthropic": 0, "openai": 0}
-        # 最后一次收到的**请求头**。网关侧的新机制（按渠道自定义出站头、
-        # session 占位符替换）只有在这里才可证伪：断言只能读「上游到底收到了什么」，
-        # 从网关对象上读自己的字段等于拿自己证明自己。
+        # Last received request headers verify per-channel outbound headers and session substitution.
+        # Assert what upstream actually received, not gateway objects describing its own intentions.
+        # Reading gateway fields alone would be circular evidence.
         self.last_headers: dict[str, str] = {}
         self.last_body: dict = {}
-        # 同理，最后一次收到的 **query string**（不含 "?"）。query 透传只能在这一侧
-        # 取证 —— 网关自己记的 query 是「我打算发什么」，不是「上游收到了什么」。
+        # Likewise retain the last received query string, excluding "?". Query passthrough needs evidence
+        # from upstream; the gateway’s own query records only intent, not receipt.
         self.last_query: str = ""
 
     def rate_headers(self) -> dict[str, str]:
@@ -55,13 +55,13 @@ class MockState:
         }
 
     def next_verdict(self) -> tuple[int, dict | None, dict]:
-        """返回 (status, error_body, extra_headers)。"""
+        """Return (status, error_body, extra_headers)."""
         self.count += 1
         if self.fail_mode == "500":
             return 500, {"error": {"type": "server_error", "message": "boom"}}, {}
         if self.fail_mode == "500_once":
-            # 只抖一次：用来证明「整条链刚全灭、但故障只是瞬时」不会变成 503。
-            # 第二次起回落到正常路径（count 在函数入口已自增）。
+            # Inject one transient failure to verify temporary total route failure does not become503.
+            # Later requests follow the normal path; count already incremented on function entry.
             if self.count <= 1:
                 return 500, {"error": {"type": "server_error", "message": "blip"}}, {}
             return 200, None, {}
@@ -81,8 +81,8 @@ class MockState:
             return 400, {"error": {"type": "invalid_request_error",
                                    "message": "messages: field required"}}, {}
         if self.fail_mode == "400_resource_exhausted":
-            # Google/Antigravity 的真实形状（实测 2026-10-24）：**额度耗尽裹在 400 里**。
-            # 曾经被判成 invalid_request（不可重试）⇒ 客户端直接拿到 400。
+            # Observed Google/Antigravity response shape on 2026-10-24: quota exhaustion wrapped in400.
+            # Previously classified as nonretryable invalid_request, returning400 directly to the client.
             return 400, {"type": "error", "error": {
                 "type": "invalid_request_error",
                 "message": "400 RESOURCE_EXHAUSTED: You have exhausted your capacity "
@@ -120,9 +120,9 @@ def build_app(state: MockState) -> FastAPI:
                 return JSONResponse({"error": {"type": "invalid_request_error",
                     "message": "messages[4].content: unknown variant `tool_definition`, expected `tool_reference`"}}, status_code=422)
         if state.fail_mode == "400_thinking_echo" and not _echoes_thinking(body):
-            # DeepSeek `/anthropic` 端点的真实判据（实测 2026-10-29）：thinking
-            # 模式下**最后一轮 assistant** 带 tool_use 却没有 thinking 块 ⇒ 400。
-            # 用它来证明网关会在出站前补齐，而不是让整条兜底链吃这一发 400。
+            # DeepSeek `/anthropic` Endpoint criterion observed on 2026-10-29: thinking
+            # with tool_use but no thinking block in the last assistant turn produces 400.
+            # Verify outbound placeholder insertion rather than a400 exhausting the entire fallback chain.
             return JSONResponse({"error": {"type": "invalid_request_error",
                 "message": "The `content[].thinking` in the thinking mode must be "
                            "passed back to the API."}}, status_code=400)
@@ -135,8 +135,8 @@ def build_app(state: MockState) -> FastAPI:
             headers.update(extra)
             return JSONResponse(err, status_code=status, headers=headers)
 
-        # 推理模型的行为：预算太小时 200 但只有 thinking，没有可见 text。
-        # 网关必须**在本渠道加大 max_tokens 重试**，而不是把这条腿记为故障。
+        # Reasoning models may return 200 with thinking only and no visible text under insufficient budgets.
+        # Increase max_tokens and retry on this channel; do not record the route as failed.
         if (
             state.fail_mode == "thinking_only_small"
             and protocol == "anthropic"
@@ -239,9 +239,9 @@ def build_app(state: MockState) -> FastAPI:
                                      "model": body.get("model"),
                                      "choices": [{"index": 0, "delta": {"content": piece},
                                                   "finish_reason": None}]})
-                # OpenAI SSE 成功路径必须显式带一个 finish_reason；否则兼容
-                # 客户端（如 cli-proxy-api）会判定流未正常结束。错误/断流路径
-                # 不走这里，不得为异常补成功收尾。
+                # OpenAI successful SSE must include an explicit finish_reason; compatible clients
+                # such as cli-proxy-api otherwise consider the stream incomplete. Error/interruption paths
+                # bypass this branch; never synthesize successful termination for failures.
                 yield _ev(None, {"id": "chatcmpl-x", "object": "chat.completion.chunk",
                                  "model": body.get("model"),
                                  "choices": [{"index": 0, "delta": {},
@@ -259,15 +259,15 @@ def build_app(state: MockState) -> FastAPI:
 
     @app.get("/account-limits")
     async def account_limits():
-        """Antigravity 代理的额度端点：**永远报「余量充足」**。
+        """Antigravity proxy quota endpoint: always reports ample capacity.
 
-        存在的理由是让 `usage.format: antigravity_limits` + `live_readout` 那条路径
-        能在 E2E 里被走通：上游 400 说「额度耗尽」、读数说「还有 100%」⇒ 这正是
-        「削峰」的判据（见 router.capacity_shed）。⛔ 不要让它随 fail_mode 变 ——
-        那会把「读数和错误打架」这个被测条件自己抹掉。
+        This permits the `usage.format: antigravity_limits` + `live_readout` path
+        to run in E2E: upstream400 says exhausted quota while readings say100% remains,
+        which is the capacity-shedding criterion in router.capacity_shed. Never vary it with fail_mode,
+        which would erase the contradictory-readings condition under test.
         """
-        # 键名 = E2E 配置里那条腿的模型名（`write_config` 的 models 是
-        # `claude-opus-4-6`）；`parse_antigravity_limits` 按模型名取读数。
+        # Keys match the route model names in E2E configuration; `write_config` has models
+        # `claude-opus-4-6`); `parse_antigravity_limits` and reads quota by model name.
         model = "claude-opus-4-6"
         return {
             "accounts": [{
@@ -304,10 +304,10 @@ def build_app(state: MockState) -> FastAPI:
 
     @app.post("/_mock/fail")
     async def fail(mode: str = "none", exhaust_after: int | None = None):
-        """运行期改判词：`--fail-mode` 是启动参数，改不了**已经起来的**假上游。
+        """Change mock failure behavior at runtime:`--fail-mode` is a startup argument and cannot modify an already running mock upstream.
 
-        要测的是「上游先坏、后来好了」这条路径（兜底之后能不能回到 plan），
-        而它要求同一条腿在同一个测试里先失败后成功 —— 只能靠这个入口。
+        Recovery tests need the same route to fail then succeed in one test,
+        so this endpoint enables testing return to Plan after fallback.
         """
         state.fail_mode = mode
         if exhaust_after is not None:
@@ -324,8 +324,8 @@ def _ev(name: str | None, obj: dict) -> str:
 
 
 def _echoes_thinking(body: dict) -> bool:
-    """`400_thinking_echo` 的判据：thinking 模式下最后一轮 assistant 带 tool_use
-    就必须回传 thinking 块（与 DeepSeek `/anthropic` 端点的实测行为一致）。"""
+    """`400_thinking_echo` criterion: thinking mode with tool_use in the final assistant turn
+    requires a replayed thinking block, matching observed DeepSeek `/anthropic` endpoint behavior."""
     thinking = body.get("thinking")
     if not (isinstance(thinking, dict) and thinking.get("type") == "enabled"):
         return True
@@ -367,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--name", default="mock")
     ap.add_argument("--exhaust-after", type=int, default=None,
-                    help="第 N 次请求之后返回 429 额度耗尽")
+                    help="Return429 quota exhaustion after request N")
     ap.add_argument("--fail-mode", default="none", choices=FAIL_MODES)
     ap.add_argument("--delay", type=float, default=0.0)
     ap.add_argument("--token-limit", type=int, default=1_000_000)

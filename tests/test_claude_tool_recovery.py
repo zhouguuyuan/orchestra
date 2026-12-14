@@ -39,7 +39,7 @@ def test_expired_claude_tool_round_recovers_from_results_without_tools(tmp_path,
                 limited = await client.post("/v1/messages", json={**request, "stream": True}, headers=owner)
                 assert limited.status_code == 200, limited.text
                 assert limited.headers["x-gateway-reason"] == "canonical-plan-history:backup"
-                assert "后继保留上下文" in limited.text and "event: message_stop" in limited.text
+                assert "Successor retains context" in limited.text and "event: message_stop" in limited.text
                 assert len(backup_calls) == 1
                 sent = backup_calls[0]
                 assert not sent.get("tools") and not sent.get("tool_choice")

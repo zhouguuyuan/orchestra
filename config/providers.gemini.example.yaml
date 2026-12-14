@@ -1,5 +1,5 @@
-# Gemini CLI 独立安装并管理自己的认证；此文件不存凭据、不创建 HTTP provider。
-# 请将 your-entitled-native-model 替换为该客户端实际可用的模型 ID 后再执行任务。
+# Gemini CLI is installed separately and manages its own authentication; this file stores no credentials and creates no HTTP provider.
+# Replace your-entitled-native-model with a model ID that client can actually use before running tasks.
 settings:
   env_file: ''
 providers: {}

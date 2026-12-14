@@ -1,13 +1,13 @@
-"""本地额度账本（SQLite）。
+"""Local SQLite quota ledger.
 
-设计要点（对应「不要等请求结束再扣额度」）：
-    可用 = limit - (已结算 charges + 未过期 open reservations)
+Design for reservation before request completion:
+    available = limit - (settled charges + unexpired open reservations)
 
-reserve 与 settle 分两步，中间那笔钱是**冻结**状态；每次冻结／结算写入
-使用事务。can_reserve 的额度判定由 QuotaManager 单独读取，本类不提供
-跨进程的「检查并冻结」原子准入保证，不能把 SQLite 写入原子性当作不会超卖。
+Reserve and settle separately; intermediate funds are frozen, with transactional
+writes. QuotaManager separately reads admission through can_reserve; this class provides no
+cross-process atomic check-and-reserve guarantee. Atomic SQLite writes do not prove no overselling.
 
-⚠️ 单文件 SQLite 允许多进程读写；check_same_thread=False + WAL。
+Single-file multiprocess SQLite with check_same_thread=False and WAL.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from pathlib import Path
 
 
 def read_disabled_providers(path: str | Path | None) -> frozenset[str]:
-    """只读原生停用状态；显式指定的账本不可读时失败，不创建或修改账本。"""
+    """Read native disabled state only; an explicit unreadable ledger fails without creating/modifying it."""
     if path is None:
         return frozenset()
     try:
@@ -34,7 +34,7 @@ def read_disabled_providers(path: str | Path | None) -> frozenset[str]:
         finally:
             connection.close()
     except (OSError, sqlite3.Error) as exc:
-        raise ValueError("无法读取生产渠道停用状态；请检查账本路径及读取权限") from exc
+        raise ValueError("Cannot read production channel disabled state; inspect ledger path/read permissions") from exc
 
 
 SCHEMA = """
@@ -56,15 +56,15 @@ CREATE TABLE IF NOT EXISTS reservations (
 );
 CREATE INDEX IF NOT EXISTS idx_res_provider_state ON reservations(provider, state);
 
--- 人工启停控制：只存「被停用」的 provider。
--- ⛔ 没有行 = 启用（默认），这样历史账本/首次启动无需迁移或补数据。
+-- Manual controls persist disabled providers only.
+-- Missing row means enabled, avoiding backfill for historical/first-start ledgers.
 CREATE TABLE IF NOT EXISTS provider_controls (
     provider_id TEXT PRIMARY KEY,
     disabled    INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1))
 );
 
--- 请求尝试流水：只做审计/追溯，不参与额度计算。
--- payload 保留调用方原始 record 的完整 JSON（usage=null 也原样保留，不猜测）。
+-- Request-attempt records are audit/provenance only, not quota inputs.
+-- Preserve the entire caller record JSON, including usage=null without inference.
 CREATE TABLE IF NOT EXISTS request_attempts (
     id          TEXT PRIMARY KEY,
     request_id  TEXT NOT NULL,
@@ -81,36 +81,36 @@ CREATE INDEX IF NOT EXISTS idx_request_attempts_run ON request_attempts(run_id);
 CREATE INDEX IF NOT EXISTS idx_request_attempts_task ON request_attempts(task_id);
 """
 
-# 可持久化的安全标识：ASCII 白名单、最长 128，避免控制字符/路径分隔符/注入面。
+# Persistable safe IDs: ASCII allowlist, at most 128 characters, no controls/path separators/injection.
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 def _validated_id(value: object, field: str) -> str:
-    """校验并返回安全标识；None/非字符串/非法字符一律 ValueError。"""
+    """Validate and return a safe ID; None/nonstrings/invalid characters raise ValueError."""
     if not isinstance(value, str) or not value:
-        raise ValueError(f"{field} 必须是非空字符串")
+        raise ValueError(f"{field} must be a nonempty string")
     if not _SAFE_ID_RE.fullmatch(value):
         raise ValueError(
-            f"{field} 仅允许 ASCII [A-Za-z0-9_.:-]，最长 128: {value!r}"
+            f"{field} allows ASCII [A-Za-z0-9_.:-] only, at most 128 characters: {value!r}"
         )
     return value
 
 
 def _optional_id(value: object, field: str) -> str | None:
-    """可空标识：None 原样返回，否则走安全校验。"""
+    """Nullable ID: retain None, otherwise validate."""
     if value is None:
         return None
     return _validated_id(value, field)
 
 
 def _finite_number(value: object, field: str) -> float:
-    """写事务之前转换数值；避免 NaN→NULL 或溢出留下半完成事务。"""
+    """Convert numbers before write transactions so NaN-to-NULL/overflow cannot leave partial writes."""
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{field} 必须是有限数值") from exc
+        raise ValueError(f"{field} must be a finite number") from exc
     if not math.isfinite(number):
-        raise ValueError(f"{field} 必须是有限数值")
+        raise ValueError(f"{field} must be a finite number")
     return number
 
 
@@ -123,13 +123,13 @@ class Ledger:
         self._lock = threading.Lock()
         if read_only:
             if self.path == ":memory:":
-                raise ValueError("只读账本必须是已存在的数据库文件")
+                raise ValueError("Read-only ledger must be an existing database file")
             uri = Path(self.path).expanduser().resolve().as_uri() + "?mode=ro"
             self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
             return
-        # 默认落点是 ./.orchestra/ledger.db，第一次跑时那个目录还不存在。
-        # sqlite 不会替你建目录，只会甩一句 "unable to open database file" ——
-        # 一句和「额度」毫无关系的错误，足以让首次启动卡住。
+        # Default ./.orchestra/ledger.db may have no parent directory on first run.
+        # SQLite does not create directories and otherwise emits "unable to open database file" --
+        # an unrelated-looking error that blocks first startup.
         if self.path != ":memory:":
             Path(self.path).expanduser().parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
@@ -140,10 +140,10 @@ class Ledger:
     def close(self) -> None:
         self._conn.close()
 
-    # ------------------------------------------------------------------ 写
+    # ------------------------------------------------------------------ Writes
 
     def purge_expired(self, now: float | None = None) -> int:
-        """过期的冻结额度直接释放 —— 否则一次异常退出会永久漏额。"""
+        """Release expired reservations; a crashed request must not permanently leak quota."""
         now = _finite_number(time.time() if now is None else now, "now")
         with self._lock:
             cur = self._conn.execute(
@@ -158,7 +158,7 @@ class Ledger:
         self, provider: str, amount: float, ttl_s: float | None = None,
         now: float | None = None,
     ) -> str:
-        """冻结额度。调用方须先 can_reserve 判过，但这里的写是原子的。"""
+        """Reserve quota atomically after caller can_reserve checks; the preceding check is separate."""
         now = _finite_number(time.time() if now is None else now, "now")
         amount = _finite_number(amount, "amount")
         ttl = _finite_number(self.default_ttl_s if ttl_s is None else ttl_s, "ttl_s")
@@ -175,7 +175,7 @@ class Ledger:
         return rid
 
     def settle(self, rid: str, actual: float, now: float | None = None) -> None:
-        """结算：冻结转成实际扣费。actual 来自上游 usage，没有就用估计值。"""
+        """Settle reserved funds into actual charges from upstream usage, or estimates when usage is absent."""
         now = _finite_number(time.time() if now is None else now, "now")
         actual = _finite_number(actual, "actual")
         with self._lock:
@@ -196,7 +196,7 @@ class Ledger:
             self._conn.commit()
 
     def release(self, rid: str) -> None:
-        """失败路径：把冻结原样退回。"""
+        """Failure path: return the full reservation."""
         with self._lock:
             self._conn.execute(
                 "UPDATE reservations SET state='released' WHERE id=? AND state='open'",
@@ -205,7 +205,7 @@ class Ledger:
             self._conn.commit()
 
     def record(self, provider: str, amount: float, now: float | None = None) -> None:
-        """直接记一笔已结算消耗（用于外部对账 / 手工回填）。"""
+        """Direct settled consumption for external reconciliation/manual backfill."""
         now = _finite_number(time.time() if now is None else now, "now")
         amount = _finite_number(amount, "amount")
         with self._lock:
@@ -215,21 +215,21 @@ class Ledger:
             )
             self._conn.commit()
 
-    # ------------------------------------------------------- 请求尝试流水
+    # ------------------------------------------------------- Request-attempt records
 
     def record_request(self, record: dict) -> str:
-        """持久化一次请求尝试（含重试），返回本次流水 id。
+        """Persist one request attempt, including retries, and return its record ID.
 
-        - `id` 缺省为 uuid4 hex；调用方显式给 id 时重复即拒绝（ValueError），
-          保证重试记录各自独立、不会被重复计数。
-        - `request_id` 必填且须为安全标识；project/mission/task/run/role 可空。
-        - `ts` 缺省 time.time()；显式给值必须是有限数值（NaN/±inf 与 bool 拒绝），
-          但 0 和有限负值（合法 epoch）允许。
-        - `payload` 原样保存整个 record 的 JSON：usage 为 null 就保持 null，
-          绝不猜测或补值。
+        - `id` Default uuid4 hex; explicitly duplicated IDs reject with ValueError,
+          keeping retry records independent without double counting.
+        - `request_id` Required safe ID; project/mission/task/run/role may be null.
+        - `ts` Default time.time(); explicit timestamps must be finite numbers, rejecting NaN/inf/bool,
+          while allowing zero and finite negative epochs.
+        - `payload` Preserve full record JSON and retain usage=null as None,
+          never guess or fill missing values.
         """
         if not isinstance(record, dict):
-            raise TypeError("record 必须是 dict")
+            raise TypeError("record must be dict")
         raw = dict(record)
 
         rid = raw.get("id")
@@ -244,18 +244,18 @@ class Ledger:
         if ts is None:
             ts = time.time()
         else:
-            # 在任何事务/写入之前拒绝非有限 ts：NaN 写入 SQLite 会变成 NULL，
-            # ±inf 则污染排序与时间窗。bool 是 int 子类，也一并拒绝。
+            # Reject nonfinite timestamps before any transaction/write: NaN becomes SQLite NULL,
+            # inf corrupts ordering/windows, and bool is rejected despite being an int subclass.
             if isinstance(ts, bool):
-                raise ValueError("ts必须有限（bool 不接受）")
+                raise ValueError("ts must be finite; bool rejected")
             try:
                 ts = float(ts)
             except (TypeError, ValueError) as exc:
-                raise ValueError("ts必须有限") from exc
+                raise ValueError("ts must be finite") from exc
             if not math.isfinite(ts):
-                raise ValueError("ts必须有限")
+                raise ValueError("ts must be finite")
 
-        # ensure_ascii=False 保留原文；sort_keys 让同内容稳定可比较。
+        # ensure_ascii=False preserves original text; sort_keys makes equal content stable/comparable.
         payload = json.dumps(raw, ensure_ascii=False, sort_keys=True)
 
         with self._lock:
@@ -270,15 +270,15 @@ class Ledger:
                 )
             except sqlite3.IntegrityError as exc:
                 self._conn.rollback()
-                # 只有主键冲突才可以标成「重复 id」；其余完整性错误
-                # （NOT NULL/CHECK 等）保留 SQLite 的真实原因，不得谎称重复。
+                # Only primary-key conflicts mean duplicate IDs; other integrity failures
+                # such as NOT NULL/CHECK retain actual SQLite reasons rather than false duplicate claims.
                 message = str(exc)
                 is_duplicate_id = (
                     getattr(exc, "sqlite_errorname", "") == "SQLITE_CONSTRAINT_PRIMARYKEY"
                     or "UNIQUE constraint failed: request_attempts.id" in message
                 )
                 if is_duplicate_id:
-                    raise ValueError(f"重复的请求尝试 id: {rid}") from exc
+                    raise ValueError(f"Duplicate request-attempt ID: {rid}") from exc
                 raise
             except Exception:
                 self._conn.rollback()
@@ -290,15 +290,15 @@ class Ledger:
         self, *, project_id: str | None = None, run_id: str | None = None,
         task_id: str | None = None, limit: int = 100,
     ) -> list[dict]:
-        """按过滤条件读取请求尝试，最新 ts 优先（同 ts 按 id 倒序）。
+        """Read attempts by filters, newest timestamp first, then descending ID.
 
-        过滤值全部参数化绑定，绝不拼进 SQL；`limit` 严格为 int（bool 拒绝），
-        范围 1..1000。payload 以解析后的 dict 返回，usage=null 仍是 None。
+        Bind every filter parameter, never interpolate into SQL; `limit` must be int, not bool,
+        within 1..1000. Parsed payloads return dictionaries, retaining usage=null as None.
         """
         if isinstance(limit, bool) or not isinstance(limit, int):
-            raise TypeError("limit 必须是 int（bool 不接受）")
+            raise TypeError("limit must be int; bool rejected")
         if not 1 <= limit <= 1000:
-            raise ValueError("limit 必须在 1..1000")
+            raise ValueError("limit must be within 1..1000")
 
         clauses: list[str] = []
         params: list[object] = []
@@ -309,7 +309,7 @@ class Ledger:
         ):
             if value is None:
                 continue
-            clauses.append(f"{column}=?")  # column 来自固定白名单，不是用户输入
+            clauses.append(f"{column}=?")  # column comes from a fixed allowlist, never user input.
             params.append(_validated_id(value, column))
 
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -341,11 +341,11 @@ class Ledger:
             })
         return out
 
-    # ------------------------------------------------------------------ 读
+    # ------------------------------------------------------------------ Reads
 
     def usage(self, provider: str, start: float, end: float,
               now: float | None = None) -> float:
-        """窗内已消耗 = 已结算 + 未过期冻结。"""
+        """Window consumption equals settled charges plus unexpired reservations."""
         now = time.time() if now is None else now
         with self._lock:
             c = self._conn.execute(
@@ -362,7 +362,7 @@ class Ledger:
 
     def oldest_charge_ts(self, provider: str, start: float, end: float,
                          now: float | None = None) -> float | None:
-        """窗内最早一笔的时刻 —— 滚动窗的 reset_at 由它推出。"""
+        """Oldest charge time within the window determines rolling reset_at."""
         now = time.time() if now is None else now
         with self._lock:
             a = self._conn.execute(
@@ -385,12 +385,12 @@ class Ledger:
             ).fetchone()[0]
         return {"charges": int(ch), "open_reservations": int(op)}
 
-    # ------------------------------------------------------------------ 维护
+    # ------------------------------------------------------------------ Maintenance
 
     def providers(self) -> list[str]:
-        """账本里出现过的**账本主体名**（charges ∪ reservations），有序。
+        """Sorted ledger-subject names seen in charges or reservations.
 
-        ⛔ 不叫「provider 列表」：迁到额度主体之后，一个键可能对应好几条协议腿。
+        Not provider names: one quota subject may serve several protocol legs.
         """
         with self._lock:
             rows = self._conn.execute(
@@ -399,13 +399,13 @@ class Ledger:
             ).fetchall()
         return [r[0] for r in rows]
 
-    # ------------------------------------------------------------------ 人工启停
+    # ------------------------------------------------------------------ Manual controls
 
     def is_provider_disabled(self, provider_id: str) -> bool:
-        """该渠道是否被人工停用。
+        """Whether the channel is manually disabled.
 
-        无记录 = 启用（默认）—— 这让旧账本、首次启动都不需要补数据；停用状态
-        持久化在现有 SQLite 账本里，重建 app / 刷新页面不会把它悄悄恢复。
+        Missing record means enabled, preserving historical/first-start behavior. State
+        persists in existing SQLite across app rebuild/page refresh without silent reactivation.
         """
         with self._lock:
             row = self._conn.execute(
@@ -415,14 +415,14 @@ class Ledger:
         return bool(row[0]) if row is not None else False
 
     def set_provider_disabled(self, provider_id: str, disabled: bool) -> None:
-        """人工启用/停用，幂等。
+        """Idempotent manual enable/disable.
 
-        ⛔ 只接受真正的 bool：把 `"false"` 之类的字符串当 True 会让「取消勾选」
-        反而继续停用。恢复启用的语义是删除记录（无行 = 启用），避免 0 / 无行
-        两套默认值在后续查询里分叉。
+        Accept actual bool only: treating `"false"` as True would make unchecking
+        keep a channel disabled. Enabling deletes the record, avoiding divergent
+        zero-row and missing-row defaults.
         """
         if not isinstance(disabled, bool):
-            raise TypeError("disabled 必须是 bool")
+            raise TypeError("disabled must be bool")
         with self._lock:
             if disabled:
                 self._conn.execute(
@@ -437,13 +437,13 @@ class Ledger:
             self._conn.commit()
 
     def migrate_keys(self, mapping: dict[str, str]) -> tuple[int, int]:
-        """把若干名字下的**全部**行并到新的账本键上（一个事务）。
+        """Merge every row under old names into new ledger keys in one transaction.
 
-        ⛔ 这是**合并**，不可逆 —— 并完就再也分不出「哪条腿花了多少」。
-        调用方必须先 `backup_to`。
+        This merge is irreversible: per-leg historical spending cannot be separated afterward.
+        Callers must first `backup_to` first.
 
-        :param mapping (dict): 旧键 ⇒ 新键；`old == new` 的项跳过
-        :return: (改动的 charges 行数, 改动的 reservations 行数)
+        :param mapping (dict): old keys to new keys; `old == new` entries are skipped
+        :return: (changed charges rows, changed reservations rows)
         """
         ch = rv = 0
         with self._lock:
@@ -461,11 +461,11 @@ class Ledger:
         return ch, rv
 
     def backup_to(self, path: str | Path) -> Path:
-        """一致性快照。
+        """Consistent snapshot.
 
-        ⛔ 不能只 `cp ledger.db`：本库是 WAL 模式，最近的写入可能还在 `-wal` 里，
-        单拷主文件会**静默**丢掉最近那一段账（丢的恰恰是最该保住的那截）。
-        用 sqlite 自己的 backup API，与 WAL 状态无关。
+        Never merely `cp ledger.db` because WAL may hold recent writes in `-wal`;
+        copying only the main file silently loses the newest, most important ledger records.
+        Use SQLite’s backup API regardless of WAL state.
         """
         dst_path = Path(path).expanduser()
         dst_path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,4 @@
-"""HY4 候选接线验收：隔离配置、临时账本与假上游，不读取真实凭据。"""
+"""HY4 candidate wiring: isolated config, temporary ledgers/fake upstreams without real credentials."""
 import asyncio
 from dataclasses import replace
 import json
@@ -49,14 +49,14 @@ def test_candidate_contract_and_other_aliases_preserved(candidate):
     assert spec.api_key_env == "WORKBUDDY_API_KEY"
     assert spec.base_url == "http://127.0.0.1:8788"
     assert spec.proxy is None
-    # 账号全在 intl：写 X-Realm: cn 会 503「该区域没有任何账号」，必须自动选择。
+    # All accounts are intl; X-Realm: cn would return 503 for no account, so select automatically.
     assert "X-Realm" not in spec.headers
     assert spec.billing == "plan" and spec.translate
     outbound = outbound_for(spec, "anthropic")
     assert outbound.protocol == "openai" and outbound.translates
     live = yaml.safe_load((ROOT / "config/providers.live.yaml").read_text())
     for alias, targets in live["model_aliases"].items():
-        # 两个角色池是本次有意改动的入口；其余 alias 必须逐字保持。
+        # Only the two role pools intentionally change; other aliases remain byte-for-byte unchanged.
         if alias not in ("agentos-superior", "agentos-subordinate"):
             expected = tuple(tuple(target.split("/", 1)) for target in targets)
             assert candidate.aliases[alias].targets == expected
@@ -69,7 +69,7 @@ def test_candidate_contract_and_other_aliases_preserved(candidate):
         ("agentos-subordinate", frozenset({SUB_TARGETS[0][0]}), SUB_TARGETS[1], frozenset()),
         ("agentos-superior", frozenset(), SUPER_TARGETS[0], frozenset()),
         ("agentos-superior", frozenset({SUPER_TARGETS[0][0], SUPER_TARGETS[1][0]}), SUPER_TARGETS[2], frozenset()),
-        # 落到最后一条官方 PAYG 需要 Plan 已确认耗尽（不是单纯被本次请求排除）。
+        # Official PAYG requires confirmed plan exhaustion, not mere request-local exclusions.
         ("agentos-superior", frozenset({p for p, _ in SUPER_TARGETS[:3]}), SUPER_TARGETS[3],
          frozenset({p for p, _ in SUPER_TARGETS[:3]})),
     ],

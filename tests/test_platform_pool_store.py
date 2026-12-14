@@ -1,4 +1,4 @@
-"""真实平台 HTTP → 网关 HTTP → 唯一候选存储的临时文件连接测试。"""
+"""Real platform HTTP -> Gateway HTTP -> single candidate store, using temporary files."""
 import threading
 from socket import socket
 
@@ -10,7 +10,7 @@ from praxismesh.server import create_app
 
 @pytest.mark.parametrize('legacy_super', [False, True])
 def test_platform_pool_edit_persists_only_real_gateway_candidate(tmp_path, monkeypatch, legacy_super):
-    # Orchestra 的跨仓测试显式安装平台；不从用户运行根导入配置。
+    # Explicitly install the platform for cross-repository tests; never import user runtime-root configuration.
     yaml = pytest.importorskip('yaml')
     import uvicorn
     from orchestra.app import create_app as gateway_app
@@ -40,9 +40,9 @@ def test_platform_pool_edit_persists_only_real_gateway_candidate(tmp_path, monke
     gateway = gateway_app(cfg, str(tmp_path / 'ledger.sqlite3'), model_candidate_path=candidate)
     listener = socket()
     listener.bind(('127.0.0.1', 0))
-    listener.listen(16)  # 启动期间的首个连接排队等待，不与异步启动竞态。
+    listener.listen(16)  # Queue the first startup connection instead of racing asynchronous startup.
     port = listener.getsockname()[1]
-    # 不启动额度轮询或后台任务，也不发模型请求；消费实际 HTTP 处理器和落盘 producer。
+    # No quota polling/background tasks/model requests; consume actual HTTP handlers and persistence producer.
     server = uvicorn.Server(uvicorn.Config(gateway, log_level='critical', lifespan='off'))
     worker = threading.Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
     worker.start()
@@ -51,7 +51,7 @@ def test_platform_pool_edit_persists_only_real_gateway_candidate(tmp_path, monke
         with TestClient(platform, base_url='http://127.0.0.1:8766', headers={'Authorization': 'Bearer fixture-token'}) as client:
             before = client.get('/api/gateway/pools')
             assert before.status_code == 200, before.text
-            assert not candidate.exists()  # 读取不能暗中创建候选。
+            assert not candidate.exists()  # Reading must not silently create a candidate.
             revision = before.json()['revision']
             response = client.put('/api/gateway/pools', json={
                 'pool': 'sub', 'targets': ['second', 'first'], 'revision': revision,

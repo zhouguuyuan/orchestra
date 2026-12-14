@@ -46,9 +46,9 @@ def test_degradation_chain_does_not_reset_origin(tmp_path, start):
     binding = router.affinity.get(scope_key('s1', ALIAS), now=start + 100)
     assert binding.degraded_since == start
     ledger.set_provider_disabled('first', False)
-    # 最新用户要求：每个级至少粘滞满 dwell（以当前级 bound_at 计时，旧 degraded_since 保留链审计）。
-    # third 于 start + 100 落绑，在 start + 300 仅驻留 200s，继续粘滞第三级；
-    # 满 300s（start + 400）后才触发回切到恢复的首选 first。
+    # Each level must remain bound for dwell measured from its current bound_at; retain old degraded_since for chain audit.
+    # third binds at start+100 and has dwelled only 200s at start+300; retain level three.
+    # At 300s dwell, start+400, recover to the restored preferred first.
     assert router.select(request(ALIAS), now=start + 300).provider.id == 'third'
     assert router.select(request(ALIAS), now=start + 400).provider.id == 'first'
 
@@ -62,9 +62,9 @@ def test_legacy_degraded_binding_keeps_bound_at_origin_across_chain(tmp_path):
     assert router.select(request(ALIAS), now=START + 100).provider.id == 'third'
     assert router.affinity.get(key, now=START + 100).degraded_since == START
     ledger.set_provider_disabled('first', False)
-    # 最新用户要求：每个级至少粘滞满 dwell（以当前级 bound_at 计时）。
-    # third 于 START + 100 落绑，在 START + 300 仅驻留 200s，继续粘滞第三级；
-    # 满 300s（START + 400）后才触发回切到恢复的首选 first。
+    # Each level must remain sticky for dwell measured from current bound_at.
+    # third binds at START+100 and has dwelled only 200s at START+300; retain level three.
+    # At 300s dwell, START+400, recover to restored preferred first.
     assert router.select(request(ALIAS), now=START + 300).provider.id == 'third'
     assert router.select(request(ALIAS), now=START + 400).provider.id == 'first'
 

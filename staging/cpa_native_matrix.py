@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
-"""官方 CPA 原生 Google（antigravity）协议零凭据矩阵切片。
+"""Zero-credential native Google (antigravity) protocol matrix for the official CPA binary.
 
-范围（刻意做窄）：
-  · 复用 staging/cliproxyapi.py 的固定 binary SHA256 核验、私有运行目录、
-    子进程环境白名单、Landlock TCP connect 限制与有界日志能力。
-  · 额外只做两件事：写入两个假的 antigravity auth 文件（两个隔离 prefix）与
-    一个假模型 catalog；在本文件内起一个有界的 loopback 假 CloudCode 上游。
-  · 客户端固定走 Anthropic `/v1/messages`，上游固定走 CPA 的
-    `POST /v1internal:generateContent` 与
-    `POST /v1internal:streamGenerateContent?alt=sse`，不经过 OpenAI compat。
-  · 全部凭据为 `fake-` 前缀的合成值；Landlock 只放行 mock 端口，CPA 无法
-    连接任何外部地址（包括 Google OAuth/CloudCode）。
-  · 任何失败都写证据并以非 0 退出；缺项不当作 skip/pass。
+Deliberately narrow scope:
+  * Reuse staging/cliproxyapi.py for pinned binary SHA256 verification, private runtime directories,
+    allowlisted child environments, Landlock TCP-connect restrictions and bounded logs.
+  * Add only two fake antigravity auth files with isolated prefixes and
+    a fake model catalog; run a bounded loopback fake CloudCode upstream in this file.
+  * Clients use Anthropic `/v1/messages`; upstream uses CPA
+    `POST /v1internal:generateContent` and
+    `POST /v1internal:streamGenerateContent?alt=sse` without OpenAI compatibility transport.
+  * All credentials are synthetic values with the `fake-` prefix; Landlock allows only the mock port, so CPA cannot
+    connect to external addresses, including Google OAuth/CloudCode.
+  * Persist evidence and exit nonzero on any failure; missing evidence is never skip/pass.
 
-源码锚点（只读，不修改 Go）：
+Source anchors, read-only without Go changes:
   · internal/runtime/executor/antigravity_executor.go
       antigravityBaseURLDaily / antigravityGeneratePath / antigravityStreamPath
   · internal/runtime/executor/antigravity_executor_request.go
-      resolveCustomAntigravityBaseURL（auth Metadata.base_url）
+      resolveCustomAntigravityBaseURL(auth Metadata.base_url)
   · internal/runtime/executor/antigravity_executor_auth.go
-      access_token / expired / project_id 读取
+      Read access_token / expired / project_id
   · internal/watcher/synthesizer/file.go
-      顶层 type / prefix / metadata base_url 映射
+      Map top-level type / prefix / metadata base_url
   · internal/signature/gemini_validation.go
-      Gemini 3.x field-2 -> field-1 protobuf thoughtSignature 形状校验
+      Gemini 3.x field-2 -> Validate field-1 protobuf thoughtSignature shape
 
-用法：
+Usage:
     .venv/bin/python -B staging/cpa_native_matrix.py \
         --output staging/results/cpa-native-matrix.json
 """
@@ -51,9 +51,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-try:  # 脚本直接运行时 staging 目录已在 sys.path[0]
+try:  # Direct script execution already places staging in sys.path[0].
     import cliproxyapi as cpa
-except ModuleNotFoundError:  # pragma: no cover - 仅异常导入路径
+except ModuleNotFoundError:  # pragma: no cover - Exceptional import path only.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cliproxyapi as cpa
 
@@ -61,8 +61,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 STAGING_DIR = REPO_ROOT / "staging"
 DEFAULT_OUTPUT = STAGING_DIR / "results" / "cpa-native-matrix.json"
 
-# 假模型：名字含 "gemini"，使源码走 Gemini 原生签名/replay 分支，但它不是任何
-# 当前公开 Google 模型身份；证据里也只会出现这个合成 ID。
+# Fake model: its name contains "gemini"so source takes the native Gemini signature/replay branch, but it is not
+# a current public Google model identity; evidence also uses only this synthetic ID.
 FAKE_MODEL = "ag-native-fake-gemini"
 PREFIX_A = "ag-a"
 PREFIX_B = "ag-b"
@@ -110,11 +110,11 @@ REQUIRED_CASES = (
 
 
 class MatrixError(RuntimeError):
-    """矩阵前置条件或证据完整性失败；调用方必须按非 0 处理。"""
+    """Matrix prerequisite/evidence-integrity failure; callers must treat it as nonzero."""
 
 
 # ---------------------------------------------------------------------------
-# 合成 Gemini thoughtSignature 形状（源码支持的假形状，不是 Google 签发值）
+# Synthetic Gemini thoughtSignature shape accepted by source; not issued by Google.
 # ---------------------------------------------------------------------------
 def _pb_varint(value: int) -> bytes:
     out = bytearray()
@@ -130,17 +130,17 @@ def _pb_varint(value: int) -> bytes:
 
 def _pb_bytes(field_number: int, payload: bytes) -> bytes:
     if not (1 <= field_number <= 15):
-        raise MatrixError(f"protobuf field 越界：{field_number}")
+        raise MatrixError(f"Protobuf field is out of range: {field_number}")
     return bytes([(field_number << 3) | 2]) + _pb_varint(len(payload)) + payload
 
 
 def build_fake_gemini_signature() -> str:
-    """构造源码校验器认可的 Gemini 3.x field-2 -> field-1 形状。
+    """Construct the Gemini 3.x field-2 / field-1> shape accepted by the source validator.
 
-    这只是**形状**：内层 payload 首字节 0x01 满足
-    `isLikelyGeminiOpaquePayload`，外层是 source 认可的 single-record
-    protobuf field-2 envelope。它不是 Google 签发/加密的真实签名，本文档与
-    证据都不得声称它经过真实 Google 验签。
+    Shape only: inner payload byte 0x01 satisfies
+    `isLikelyGeminiOpaquePayload`; the outer layer is a source-accepted single-record
+    protobuf field-2 envelope. This is not a genuine Google-issued/encrypted signature; documentation and
+    evidence must never claim real Google signature verification.
     """
     inner_payload = bytes([0x01, 0x00, 0x11, 0x22, 0x33, 0x44])
     inner = _pb_bytes(1, inner_payload)
@@ -153,35 +153,35 @@ CARRIER_PREFIX = "cpa-gemini-carrier-v1:"
 
 
 # ---------------------------------------------------------------------------
-# 配置 / auth / model catalog（全部零真实凭据）
+# Configuration / auth / model catalog: no real credentials.
 # ---------------------------------------------------------------------------
 def _require_absolute(path: str | os.PathLike[str], role: str) -> Path:
     target = Path(path)
     if not target.is_absolute():
-        raise MatrixError(f"{role} 必须是私有绝对路径：{target}")
+        raise MatrixError(f"{role} Must be a private absolute path: {target}")
     return target
 
 
 def build_native_config(*, mock_port: int, cpa_port: int, auth_dir: Path,
                         kv_path: Path, catalog_path: Path,
                         client_key: str) -> str:
-    """生成只含 literal loopback 与私有绝对路径的 v8 配置。"""
+    """Generate v8 configuration containing only literal loopback and private absolute paths."""
     cpa.validate_port(mock_port, role="mock")
     cpa.validate_port(cpa_port, role="CPA")
     if mock_port == cpa_port:
-        raise MatrixError("mock 与 CPA 端口不能相同")
+        raise MatrixError("Mock and CPA ports must differ")
     if not client_key.startswith(CLIENT_KEY_PREFIX):
         raise MatrixError(
-            f"客户端 key 必须是本工具生成的假 key（{CLIENT_KEY_PREFIX} 前缀）"
+            f"Client key must be a fake key generated by this tool ({CLIENT_KEY_PREFIX} prefix)"
         )
     for role, path in (("auth-dir", auth_dir), ("kv-store", kv_path),
                        ("catalog", catalog_path)):
         _require_absolute(path, role)
-    if cpa.LOOPBACK_HOST != "127.0.0.1":  # pragma: no cover - 防御性断言
-        raise MatrixError("本工具只支持 literal 127.0.0.1")
+    if cpa.LOOPBACK_HOST != "127.0.0.1":  # pragma: no cover - Defensive assertion.
+        raise MatrixError("This tool supports only literal 127.0.0.1")
 
-    return f"""# 由 staging/cpa_native_matrix.py 生成，仅用于零凭据原生 Google 协议矩阵。
-# 不包含任何真实凭据，也不接受手工替换。
+    return f"""# Generated by staging/cpa_native_matrix.py for the zero-credential native Google protocol matrix only.
+# Contains no real credentials and does not accept manual replacements.
 config-version: 8
 models:
   catalog: {json.dumps(str(catalog_path))}
@@ -218,7 +218,7 @@ oauth:
   auth-dir: {json.dumps(str(auth_dir))}
 upstream:
   claude:
-    # 证据需要真实模型 ID；默认 cloaking 会把 ag-a/<model> 反转成随机外观。
+    # Evidence needs the actual model ID; default cloaking would turn ag-a/<model> into a randomized-looking identity.
     disable-cloaking-model-list: true
 observability:
   logs:
@@ -237,15 +237,15 @@ plugins:
 def build_auth_record(*, prefix: str, project_id: str, access_token: str,
                       refresh_token: str, mock_port: int,
                       email: str) -> dict:
-    """生成 antigravity 假 auth 文件内容；拒绝任何非 fake 前缀凭据。"""
+    """Generate fake antigravity auth contents; reject credentials without a fake prefix."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", prefix):
-        raise MatrixError(f"prefix 非法：{prefix!r}")
+        raise MatrixError(f"Invalid prefix: {prefix!r}")
     if not access_token.startswith("fake-"):
-        raise MatrixError("access_token 必须是 fake- 前缀的合成值")
+        raise MatrixError("access_token must be synthetic with the fake- prefix")
     if not refresh_token.startswith("fake-"):
-        raise MatrixError("refresh_token 必须是 fake- 前缀的合成值")
+        raise MatrixError("refresh_token must be synthetic with the fake- prefix")
     if not project_id.startswith("fake-project-"):
-        raise MatrixError("project_id 必须是 fake-project- 前缀的合成值")
+        raise MatrixError("project_id must be synthetic with the fake-project- prefix")
     cpa.validate_port(mock_port, role="mock")
     return {
         "type": "antigravity",
@@ -261,9 +261,9 @@ def build_auth_record(*, prefix: str, project_id: str, access_token: str,
 
 
 def build_model_catalog(model_id: str = FAKE_MODEL) -> dict:
-    """注入假模型必要元数据；不冒充任何当前公开 Google 模型。"""
+    """Inject required fake model metadata without impersonating a current public Google model."""
     if "gemini" not in model_id.lower():
-        raise MatrixError("假模型 ID 必须含 gemini 以进入源码 Gemini 分支")
+        raise MatrixError("Fake model ID must contain gemini to enter the source Gemini branch")
     return {
         "antigravity": [{
             "id": model_id,
@@ -289,7 +289,7 @@ def build_model_catalog(model_id: str = FAKE_MODEL) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 有界 loopback 假 CloudCode 上游
+# Bounded loopback fake CloudCode upstream.
 # ---------------------------------------------------------------------------
 def _usage(prompt: int = 11, candidates: int = 4, thoughts: int = 0) -> dict:
     return {
@@ -317,7 +317,7 @@ def _wrapped_response(parts: list[dict], *, response_id: str,
 
 
 class CloudCodeMock:
-    """同进程 ThreadingHTTPServer：只监听 literal 127.0.0.1，有界记录请求。"""
+    """In-process ThreadingHTTPServer listening only on literal 127.0.0.1 with bounded request records."""
 
     def __init__(self, *, model_id: str = FAKE_MODEL) -> None:
         self.model_id = model_id
@@ -365,8 +365,8 @@ class CloudCodeMock:
                 try:
                     state.dispatch(self, parsed.path, parsed.query, body, record)
                 except (BrokenPipeError, ConnectionResetError):
-                    # CPA 可能取消一次过期的 capability probe；这是预期内的
-                    # 连接关闭，不应打印 traceback 污染证据。
+                    # CPA may cancel an expired capability probe; this is an expected
+                    # connection closure and should not print a traceback into evidence.
                     self.close_connection = True
 
             # -- response helpers --------------------------------------
@@ -397,8 +397,8 @@ class CloudCodeMock:
 
             def _send_truncated_sse(self, partial: str) -> None:
                 data = partial.encode("utf-8")
-                # Content-Length 大于实际写入量：客户端会读到 unexpected EOF，
-                # 从而无法把断流当成干净的流末尾。
+                # Content-Length exceeds bytes written, causing unexpected EOF on the client
+                # so a truncated stream cannot appear to terminate cleanly.
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(data) + 4096))
@@ -578,9 +578,9 @@ class CloudCodeMock:
             text = f"hello isolation {project}"
         else:
             text = "hello native nonstream"
-        # 官方 CloudCode 的非流式响应总带 usageMetadata；缺省会让
-        # translator/gemini/claude 在 input/output 均为 0 时删除 usage 字段，
-        # 造成客户端 usage=null 的记账缺口（不是官方 binary 不返 usage）。
+        # Official non-streaming CloudCode responses always include usageMetadata; omission makes
+        # translator/gemini/claude remove usage when both input/output are zero,
+        # causing client usage=null accounting gaps, not an official-binary omission.
         return 200, _wrapped_response(
             [{"text": text}], response_id=f"resp-native-{uuid.uuid4().hex[:8]}",
             usage=_usage(),
@@ -596,7 +596,7 @@ class CloudCodeMock:
             [{"text": text}], response_id="resp-native-stream",
             usage=None,
         )
-        # 去掉空 usageMetadata，正文块与终止块分开，模拟真实分块顺序。
+        # Remove empty usageMetadata; separate content/termination blocks to model real chunk ordering.
         first["response"].pop("usageMetadata", None)
         first["response"]["candidates"][0].pop("finishReason", None)
         final = {
@@ -608,8 +608,8 @@ class CloudCodeMock:
         return [first, final]
 
 
-# 仅用于类型标注的可读别名（运行时不构造额外类）。
-class _MockHandlerProtocol:  # pragma: no cover - 文档用途
+# Readable type aliases only; no extra runtime classes are constructed.
+class _MockHandlerProtocol:  # pragma: no cover - Documentation only.
     def _send_json(self, status: int, payload: dict) -> None: ...
 
     def _send_truncated_sse(self, partial: str) -> None: ...
@@ -625,7 +625,7 @@ _MARKER_PRIORITY = (
 
 
 def _primary_marker(body: dict) -> str:
-    """同一请求可能同时带历史与当前 marker；按阶段优先级取当前 marker。"""
+    """A request may contain historical/current markers; select the current marker by phase priority."""
     blob = json.dumps(body, ensure_ascii=False)
     for key in _MARKER_PRIORITY:
         marker = MATRIX_MARKERS[key]
@@ -662,12 +662,12 @@ def _status_payload(marker: str) -> tuple[int | None, dict]:
 
 
 # ---------------------------------------------------------------------------
-# 客户端（Anthropic /v1/messages）有界 HTTP / SSE
+# Bounded client HTTP / SSE: Anthropic /v1/messages.
 # ---------------------------------------------------------------------------
 def _connection(base_url: str, timeout: float) -> http.client.HTTPConnection:
     parsed = urlparse(base_url)
     if parsed.scheme != "http" or parsed.hostname != cpa.LOOPBACK_HOST:
-        raise MatrixError(f"只允许 literal loopback HTTP，拒绝 {base_url!r}")
+        raise MatrixError(f"Allow only literal loopback HTTP; reject {base_url!r}")
     return http.client.HTTPConnection(
         parsed.hostname, parsed.port or 80, timeout=timeout
     )
@@ -693,7 +693,7 @@ def _read_bounded(response: http.client.HTTPResponse,
             break
         total += len(chunk)
         if total > cap:
-            raise MatrixError(f"响应体超过 {cap} 字节上限")
+            raise MatrixError(f"Response body exceeds the {cap} byte limit")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -702,14 +702,14 @@ def _json_body(raw: bytes) -> dict:
     try:
         body = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise MatrixError(f"响应不是 JSON：{raw[:300]!r}") from exc
+        raise MatrixError(f"Response is not JSON: {raw[:300]!r}") from exc
     if not isinstance(body, dict):
-        raise MatrixError(f"响应 JSON 不是对象：{type(body).__name__}")
+        raise MatrixError(f"Response JSON is not an object: {type(body).__name__}")
     return body
 
 
 def parse_anthropic_sse(lines: list[str]) -> dict:
-    """把 Claude SSE 行解析成块级读数；不猜测缺失的终止事件。"""
+    """Parse Claude SSE lines into block-level readings without guessing missing termination events."""
     events: list[str] = []
     blocks: dict[int, dict] = {}
     text = ""
@@ -766,7 +766,7 @@ def parse_anthropic_sse(lines: list[str]) -> dict:
         elif item_type == "message_delta":
             stop_reason = (item.get("delta") or {}).get("stop_reason")
             if item.get("usage"):
-                # delta 是累计字段更新；缺省的输入计数沿用 message_start，不累加。
+                # Delta fields are cumulative updates; missing input counts retain message_start values, without addition.
                 usage.update(item["usage"])
         elif item_type == "message_stop":
             saw_message_stop = True
@@ -786,7 +786,7 @@ def parse_anthropic_sse(lines: list[str]) -> dict:
 
 def post_messages(base_url: str, key: str, payload: dict, *,
                   timeout: float = 20.0, stream: bool = False) -> dict:
-    """对 Anthropic /v1/messages 发一次有界请求；SSE 缺终止事件必须可观测。"""
+    """Send one bounded Anthropic /v1/messages request; missing SSE termination must be observable."""
     conn = _connection(base_url, timeout)
     try:
         conn.request("POST", "/v1/messages",
@@ -818,10 +818,10 @@ def post_messages(base_url: str, key: str, payload: dict, *,
                 if not line:
                     break
                 if len(line) > MAX_SSE_LINE_BYTES:
-                    raise MatrixError("SSE 单行超过上限")
+                    raise MatrixError("SSE line exceeds the limit")
                 total += len(line)
                 if total > MAX_RESPONSE_BYTES:
-                    raise MatrixError(f"SSE 总字节超过 {MAX_RESPONSE_BYTES} 上限")
+                    raise MatrixError(f"Total SSE bytes exceed the {MAX_RESPONSE_BYTES} limit")
                 lines.append(line.decode("utf-8", errors="replace").rstrip("\r\n"))
         except (http.client.IncompleteRead, OSError) as exc:
             truncated = True
@@ -883,20 +883,20 @@ def wait_for_models(base_url: str, key: str, expected: set[str], *,
             last = _model_ids(payload)
             if expected <= last:
                 return last
-        except Exception as exc:  # 启动早期连接抖动是正常的；保留最后错误
+        except Exception as exc:  # Early startup connection jitter is expected; retain the last error.
             last_error = f"{type(exc).__name__}: {exc}"
         time.sleep(0.2)
     raise MatrixError(
-        "模型注册超时：expected="
+        "Model registration timed out: expected="
         f"{sorted(expected)} got={sorted(last)} last_error={last_error}"
     )
 
 
 # ---------------------------------------------------------------------------
-# 隔离启动（复用 cliproxyapi.py 的原语，只在本文件内组合）
+# Isolated startup: compose existing cliproxyapi.py primitives here.
 # ---------------------------------------------------------------------------
 def _write_json_private(path: Path, payload: dict) -> None:
-    cpa._write_private(  # noqa: SLF001 - 复用既有私有落盘原语
+    cpa._write_private(  # noqa: SLF001 - Reuse the existing private-write primitive.
         path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     )
 
@@ -932,12 +932,12 @@ def native_stack(*, binary: str | os.PathLike[str] = cpa.DEFAULT_BINARY,
                  runtime_root: str | os.PathLike[str] | None = None,
                  startup_timeout: float = 25.0,
                  keep_runtime: bool = False):
-    """启动假 CloudCode 上游 + 受 Landlock 约束的真实固定 binary CPA。"""
+    """Start the fake CloudCode upstream and real pinned CPA binary under Landlock."""
     binary_path = Path(binary)
     actual_sha = cpa.verify_binary(binary_path)
     abi = cpa.require_landlock()
-    if abi < 4:  # pragma: no cover - require_landlock 已保证
-        raise MatrixError(f"Landlock ABI={abi} 不支持 TCP connect 规则")
+    if abi < 4:  # pragma: no cover - Already guaranteed by require_landlock.
+        raise MatrixError(f"Landlock ABI={abi} does not support TCP connect rules")
 
     root = Path(runtime_root) if runtime_root else None
     if root is not None:
@@ -955,10 +955,10 @@ def native_stack(*, binary: str | os.PathLike[str] = cpa.DEFAULT_BINARY,
 
         mock = CloudCodeMock().start()
         if mock.port != mock_port:
-            # pick_loopback_port 只是探测；真正绑定端口以 mock 为准。
+            # pick_loopback_port only probes; use the port actually bound by the mock.
             mock_port = mock.port
             if mock_port == cpa_port or mock_port in cpa.PROTECTED_PORTS:
-                raise MatrixError(f"mock 实际绑定端口冲突：{mock_port}")
+                raise MatrixError(f"Actual mock bound port conflicts: {mock_port}")
         if cpa_port == mock_port:
             cpa_port = cpa.pick_loopback_port(exclude={mock_port})
 
@@ -1029,7 +1029,7 @@ def native_stack(*, binary: str | os.PathLike[str] = cpa.DEFAULT_BINARY,
 
 
 # ---------------------------------------------------------------------------
-# 矩阵用例
+# Matrix cases.
 # ---------------------------------------------------------------------------
 def _case(name: str, *, ok: bool, request_path: str,
           upstream_path: str, detail: dict | None = None,
@@ -1117,7 +1117,7 @@ def case_text_nonstream(stack: NativeStack, timeout: float) -> dict:
                      request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
                      error="" if ok and upstream_ok
-                     else "非流式正文/usage/路由判据未满足")
+                     else "Non-streaming text/usage/routing criteria failed")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1168,7 +1168,7 @@ def case_text_sse(stack: NativeStack, timeout: float) -> dict:
         }
         return _case(name, ok=ok, request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
-                     error="" if ok else "SSE 正文/终止事件/usage 判据未满足")
+                     error="" if ok else "SSE text/termination/usage criteria failed")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1223,7 +1223,7 @@ def case_tools_roundtrip(stack: NativeStack, timeout: float) -> dict:
                 detail={"first_status": first.get("status"),
                         "tool_use_count": len(tool_uses),
                         "first_body": body},
-                error="首个响应没有两个 tool_use 块",
+                error="Initial response lacks two tool_use blocks",
             )
 
         second = post_messages(stack.base_url, stack.client_key, {
@@ -1318,7 +1318,7 @@ def case_tools_roundtrip(stack: NativeStack, timeout: float) -> dict:
         }
         return _case(name, ok=ok, request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
-                     error="" if ok else "tool_use/tool_result 往返判据未满足")
+                     error="" if ok else "tool_use/tool_result round-trip criteria failed")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1355,7 +1355,7 @@ def case_thinking_replay(stack: NativeStack, timeout: float) -> dict:
                 upstream_path=upstream,
                 detail={"first_status": first.get("status"),
                         "first_body": body},
-                error="首个响应缺少 thinking 块",
+                error="Initial response lacks a thinking block",
             )
         thinking = thinking_blocks[0]
         signature = str(thinking.get("signature") or "")
@@ -1425,7 +1425,7 @@ def case_thinking_replay(stack: NativeStack, timeout: float) -> dict:
         }
         return _case(name, ok=ok, request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
-                     error="" if ok else "thinking/签名历史回放判据未满足")
+                     error="" if ok else "Thinking/signature history replay criteria failed")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1484,7 +1484,7 @@ def case_prefixes_isolated(stack: NativeStack, timeout: float) -> dict:
         }
         return _case(name, ok=ok, request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
-                     error="" if ok else "两个 prefix 的隔离判据未满足")
+                     error="" if ok else "Two-prefix isolation criteria failed")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1520,7 +1520,7 @@ def case_wrong_prefix(stack: NativeStack, timeout: float) -> dict:
         }
         return _case(name, ok=ok, request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
-                     error="" if ok else "错误 prefix 未被本地拒绝或仍打到上游")
+                     error="" if ok else "Invalid prefix was not rejected locally or still reached upstream")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1557,7 +1557,7 @@ def _status_case(stack: NativeStack, timeout: float, *, name: str,
         }
         return _case(name, ok=ok, request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
-                     error="" if ok else "上游错误被伪装成成功或被本地吞掉")
+                     error="" if ok else "Upstream error appeared successful or was swallowed locally")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1615,7 +1615,7 @@ def case_truncated_sse(stack: NativeStack, timeout: float) -> dict:
         }
         return _case(name, ok=ok, request_path="POST /v1/messages",
                      upstream_path=upstream, detail=detail,
-                     error="" if ok else "提前断流没有被判为失败")
+                     error="" if ok else "Premature stream termination was not treated as failure")
     except Exception as exc:
         return _case(name, ok=False, request_path="POST /v1/messages",
                      upstream_path=upstream,
@@ -1623,7 +1623,7 @@ def case_truncated_sse(stack: NativeStack, timeout: float) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 证据落盘与 CLI
+# Evidence persistence and CLI.
 # ---------------------------------------------------------------------------
 def _write_evidence(path: Path, evidence: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1705,7 +1705,7 @@ def run_matrix(output: Path | None = None, *,
             if not evidence["ok"]:
                 evidence["cpa_log_tail"] = stack.log_tail()
     except Exception as exc:
-        # 用例通过后清理仍可能失败；保留逐项结果，但整轮不能继续宣称成功。
+        # Cleanup can fail after cases pass; retain per-case results without claiming overall success.
         evidence["ok"] = False
         evidence["error"] = f"{type(exc).__name__}: {exc}"
         stack = stack_holder.get("stack")
@@ -1721,16 +1721,16 @@ def run_matrix(output: Path | None = None, *,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cpa-native-matrix",
-        description="零凭据原生 Google (antigravity) 协议矩阵切片",
+        description="Zero-credential native Google (antigravity) protocol matrix",
     )
     parser.add_argument(
         "--output", type=Path, default=DEFAULT_OUTPUT,
-        help="JSON 证据落盘路径（失败也会写）",
+        help="JSON evidence output path, written on failure too",
     )
     parser.add_argument("--binary", default=str(cpa.DEFAULT_BINARY))
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--keep-runtime", action="store_true",
-                        help="保留私有运行目录用于诊断（默认清理）")
+                        help="Retain the private runtime directory for diagnosis; default: clean up")
     args = parser.parse_args(argv)
     return run_matrix(args.output, binary=args.binary,
                       timeout=args.timeout,

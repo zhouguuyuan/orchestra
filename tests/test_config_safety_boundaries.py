@@ -1,4 +1,4 @@
-"""配置类型不能意外放开付费兜底，错误须在载入期拒绝。"""
+"""Configuration types must not accidentally authorize paid fallback; reject errors during loading."""
 import pytest
 import yaml
 

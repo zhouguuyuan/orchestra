@@ -1,4 +1,4 @@
-"""真实本地父子进程回归：组长退出不等于本次进程组已清理；不调用模型。"""
+"""Real local parent/child regression: leader exit is not group cleanup; no model calls."""
 import os
 from pathlib import Path
 import signal
@@ -11,7 +11,7 @@ import pytest
 from orchestra import external_sub
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="检查 Linux /proc 中本测试拥有的后代状态")
+@pytest.mark.skipif(sys.platform != "linux", reason="Inspect only owned test-descendant state in Linux /proc")
 @pytest.mark.parametrize("interruption", ["timeout", "cancelled"])
 def test_timeout_cleans_descendant_even_when_leader_exits_and_pipes_close(tmp_path, monkeypatch, interruption):
     workspace = tmp_path / "project"
@@ -29,7 +29,7 @@ subprocess.Popen([sys.executable, "child.py"], stdin=subprocess.DEVNULL,
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 while not pathlib.Path("child.ready").exists():
     time.sleep(0.01)
-# 默认 SIGTERM 结束组长，后代不再持有组长的管道。
+# Default SIGTERM ends the leader; descendants no longer hold its pipes.
 time.sleep(60)
 ''')
     executable.chmod(0o700)
@@ -45,7 +45,7 @@ time.sleep(60)
         def communicate(self, input=None, timeout=None):
             if self.first_communication:
                 self.first_communication = False
-                # 仅缩短测试 watchdog，不等待生产的 timeout+60；进程和信号均真实。
+                # Shorten only the test watchdog, not production timeout+60; processes/signals remain real.
                 timeout = 2
             try:
                 return super().communicate(input=input, timeout=timeout)
@@ -62,7 +62,7 @@ time.sleep(60)
         assert result["error"]["code"] == interruption
         assert result["seatmux_exit_code"] == -signal.SIGTERM
         ready = workspace / "child.ready"
-        assert ready.is_file(), "后代必须实际完成启动，不能以未启动冒充回收成功"
+        assert ready.is_file(), "Descendant must actually start; an unstarted process is not successful cleanup"
         pid = int(ready.read_text())
         status = Path(f"/proc/{pid}/status")
         deadline = time.monotonic() + 2
@@ -74,9 +74,9 @@ time.sleep(60)
             if "State:\tZ" in body:
                 return
             time.sleep(0.01)
-        pytest.fail("组长退出、管道关闭后，本次忽略 SIGTERM 的后代仍存活")
+        pytest.fail("Owned TERM-resistant descendant survives leader exit and closed pipes")
     finally:
-        # 无论回归断言成败，只清理本测试实际 Popen 的独占组，不能留下测试孤儿。
+        # Regardless of assertions, clean only this test’s actual exclusive Popen group and leave no test orphans.
         for process in owned:
             try:
                 os.killpg(process.pid, signal.SIGKILL)

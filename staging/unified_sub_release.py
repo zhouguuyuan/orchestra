@@ -1,7 +1,7 @@
-"""stage.sh 的统一 Sub 范围校验：旧迁移与严格同配置的原生桥接发布。
+"""Unified Sub scope validation for stage.sh: legacy migration and a strictly same-config native bridge release.
 
-一次性迁移完成后拒绝重复；原生桥接仅允许同配置、完整池及真实工具证据。
-未变渠道的故障不允许借机改动 provider、账号、Super 或控制策略。
+After the one-time migration is complete, repeats are rejected; the native bridge allows only the same configuration, the full pool and real tool evidence.
+A fault in an unchanged channel must not be used as an opportunity to change providers, accounts, Super or control policy.
 """
 from __future__ import annotations
 
@@ -26,18 +26,18 @@ POOL = "agentos-subordinate"
 def _read(path: Path) -> dict:
     raw = yaml.safe_load(path.read_text())
     if not isinstance(raw, dict):
-        raise ValueError("配置必须是 mapping")
+        raise ValueError("configuration must be a mapping")
     return raw
 
 
 def _aliases(raw: dict) -> dict:
     aliases = raw.get("model_aliases")
     if not isinstance(aliases, dict):
-        raise ValueError("缺少 model_aliases")
+        raise ValueError("model_aliases is missing")
     result = {}
     for name, targets in aliases.items():
         if not isinstance(targets, list):
-            raise ValueError("alias 必须是列表")
+            raise ValueError("alias must be a list")
         normalized = []
         for item in targets:
             if isinstance(item, str) and "/" in item:
@@ -45,7 +45,7 @@ def _aliases(raw: dict) -> dict:
             elif isinstance(item, dict) and set(item) == {"provider", "model"}:
                 normalized.append((item["provider"], item["model"]))
             else:
-                raise ValueError("alias 成员格式无效")
+                raise ValueError("alias member format is invalid")
         result[name] = normalized
     return result
 
@@ -53,32 +53,32 @@ def _aliases(raw: dict) -> dict:
 def assert_scope(candidate: Path, live: Path) -> None:
     before, after = _read(live), _read(candidate)
     if before.get("execution_targets") is not None or before.get("model_pools") is not None:
-        raise ValueError("此范围只允许从旧配置迁移一次；已迁移配置走正常发布")
+        raise ValueError("this scope only allows a single migration from the legacy configuration; an already migrated configuration goes through the normal release")
     providers = before.get("providers")
     if not isinstance(providers, dict) or OLD_PROVIDER not in providers:
-        raise ValueError("旧配置没有待退役 Gemini provider")
+        raise ValueError("the legacy configuration has no Gemini provider pending retirement")
     if set(providers[OLD_PROVIDER].get("models", {})) != {OLD_MODEL}:
-        raise ValueError("退役 provider 含其他模型；不得一起删除")
+        raise ValueError("the retiring provider contains other models; they must not be deleted together")
     expected_providers = {key: value for key, value in providers.items() if key != OLD_PROVIDER}
     if after.get("providers") != expected_providers:
-        raise ValueError("迁移不允许修改保留 provider、模型、账号或凭据引用")
+        raise ValueError("the migration must not modify retained providers, models, accounts or credential references")
     old_aliases = _aliases(before)
     expected_order = [("workbuddy_hy4", "hy4-preview-f"), (OLD_PROVIDER, OLD_MODEL),
                       ("cliproxy_codex_luna", "gpt-5.6-luna")]
     if old_aliases.get(POOL) != expected_order:
-        raise ValueError("旧 Sub 池槽位与批准的迁移基线不一致")
+        raise ValueError("the legacy Sub pool slots do not match the approved migration baseline")
     if old_aliases.get("gemini-cc") != [(OLD_PROVIDER, OLD_MODEL)]:
-        raise ValueError("旧 Gemini alias 含其他路由；不得整体删除")
+        raise ValueError("the legacy Gemini alias contains other routes; it must not be deleted as a whole")
     expected_aliases = {}
     for name, targets in old_aliases.items():
         if name in {POOL, "gemini-cc"}:
             continue
         kept = [item for item in targets if item != (OLD_PROVIDER, OLD_MODEL)]
         if not kept:
-            raise ValueError("迁移会删除其他 alias；超出批准范围")
+            raise ValueError("the migration would delete other aliases; this exceeds the approved scope")
         expected_aliases[name] = kept
     if _aliases(after) != expected_aliases:
-        raise ValueError("保留 alias 或 Super 路由发生了额外变化")
+        raise ValueError("a retained alias or the Super route changed additionally")
     expected_targets = {
         "wk-hy4": {"agent": "claude_code", "gateway": "workbuddy", "model": "hy4-preview-f",
                    "account": {"mode": "configured", "ref": "workbuddy_hy4"}, "provider": "workbuddy_hy4"},
@@ -90,62 +90,62 @@ def assert_scope(candidate: Path, live: Path) -> None:
     if after.get("execution_targets") != expected_targets or after.get("model_pools") != {
         POOL: ["wk-hy4", "hydrogen4", "cpa-luna"]
     }:
-        raise ValueError("统一目录四属性或相对顺序不符合批准的迁移")
+        raise ValueError("the four attributes or relative order of the unified catalog do not match the approved migration")
     ignored = {"providers", "model_aliases", "execution_targets", "model_pools"}
     if {key: value for key, value in before.items() if key not in ignored} != {
         key: value for key, value in after.items() if key not in ignored
     }:
-        raise ValueError("settings/control/external_sub 或其他配置被改变")
+        raise ValueError("settings/control/external_sub or other configuration was changed")
     GatewayConfig.load(candidate)
 
 
 def assert_workbuddy_removal(candidate: Path, live: Path) -> None:
-    """stage.sh 持有的一次性移除范围；只删除既有 WK，完成后此入口失效。"""
+    """One-time removal scope owned by stage.sh; only deletes the existing WK, and this entry point becomes invalid afterwards."""
     before, after = _read(live), _read(candidate)
     expected = deepcopy(before)
     if before.get("model_pools", {}).get(POOL) != ["wk-hy4", "hydrogen4", "cpa-luna"]:
-        raise ValueError("WorkBuddy 移除基线不匹配；不能重复或用于其他发布")
+        raise ValueError("the WorkBuddy removal baseline does not match; it must not be repeated or used for other releases")
     try:
         retired = expected["execution_targets"].pop("wk-hy4")
         if retired["gateway"] != "workbuddy" or retired["provider"] != "workbuddy_hy4":
-            raise ValueError("待退役执行目标不是既有 WorkBuddy")
+            raise ValueError("the execution target pending retirement is not the existing WorkBuddy")
         for provider, model in (("workbuddy_hy4", "hy4-preview-f"),
                                 ("workbuddy_ds_sg", "deepseek-v4.1-flash-sg")):
             spec = expected["providers"].pop(provider)
             if set(spec["models"]) != {model} or spec["base_url"] != "http://127.0.0.1:8788":
-                raise ValueError("待退役 provider 包含其他模型或网关")
+                raise ValueError("the provider pending retirement contains other models or gateways")
         expected["model_pools"][POOL].remove("wk-hy4")
         retired_env = [value for value in expected["settings"]["env_files"]
                        if Path(value).name == "gateway.env"
                        and Path(value).parent.name == "workbuddy2api-hub"]
         if len(retired_env) != 1:
-            raise ValueError("既有 WorkBuddy 环境文件缺失或不唯一")
+            raise ValueError("the existing WorkBuddy environment file is missing or not unique")
         expected["settings"]["env_files"].remove(retired_env[0])
         aliases = expected["model_aliases"]
         if aliases.pop("workbuddy-hy4") != ["workbuddy_hy4/hy4-preview-f"]:
-            raise ValueError("WorkBuddy alias 含其他消费者")
+            raise ValueError("the WorkBuddy alias has other consumers")
         if aliases.pop("workbuddy-ds") != ["workbuddy_ds_sg/deepseek-v4.1-flash-sg"]:
-            raise ValueError("WorkBuddy alias 含其他消费者")
+            raise ValueError("the WorkBuddy alias has other consumers")
         aliases["agentos-superior"].remove("workbuddy_ds_sg/deepseek-v4.1-flash-sg")
     except (KeyError, TypeError) as exc:
-        raise ValueError("缺少完整 WorkBuddy 移除基线") from exc
+        raise ValueError("the complete WorkBuddy removal baseline is missing") from exc
     if after != expected:
-        raise ValueError("超出 WorkBuddy 完整移除范围：保留 provider/账号/Super/控制参数必须逐项不变")
+        raise ValueError("beyond the complete WorkBuddy removal scope: retained provider/account/Super/control parameters must remain unchanged item by item")
     GatewayConfig.load(candidate)
 
 
 def assert_native_messages(candidate: Path, live: Path) -> None:
-    """严格同配置的原生桥接发布；不授权采用新账号或改动路由。"""
+    """Strictly same-config native bridge release; does not authorize adopting new accounts or changing routes."""
     if candidate.read_bytes() != live.read_bytes():
-        raise ValueError("原生桥接代码发布要求候选与生产逐字一致")
+        raise ValueError("the native bridge code release requires the candidate and production to be byte-identical")
     cfg = GatewayConfig.load(candidate)
     pool = cfg.model_pools.get(POOL, ())
     if tuple(pool) != ("hydrogen4", "cpa-luna"):
-        raise ValueError("原生桥接发布必须保持 Hydrogen→CPA 完整池")
+        raise ValueError("the native bridge release must keep the complete Hydrogen→CPA pool")
     native, http = (cfg.execution_targets[key] for key in pool)
     if (native.gateway != "seatmux" or native.agent != "agy" or native.provider is not None
             or http.gateway != "cpa" or http.agent != "claude_code" or not http.provider):
-        raise ValueError("原生桥接发布缺少 SeatMux/CPA 依赖")
+        raise ValueError("the native bridge release lacks the SeatMux/CPA dependencies")
 
 
 def main():
@@ -164,10 +164,10 @@ def main():
         scope(args.candidate, args.live)
         if args.action == "check":
             if args.evidence is None:
-                raise ValueError("缺少真实完整任务证据")
+                raise ValueError("missing real complete-task evidence")
             check_tasks(args.candidate, args.evidence, require_pool=args.remove_workbuddy or args.native_messages)
     except (ValueError, OSError) as exc:
-        print(f"统一迁移拒绝：{exc}", file=sys.stderr)
+        print(f"unified migration rejected: {exc}", file=sys.stderr)
         return 1
     print("native_messages_scope=PASS" if args.native_messages else
           "workbuddy_removal=PASS" if args.remove_workbuddy else "unified_sub_migration=PASS")

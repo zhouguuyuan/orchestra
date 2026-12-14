@@ -1,15 +1,15 @@
-"""`staging/cpa_release.py` 的聚焦测试（全部本地假文件，无真实 CPA/账号/LLM）。
+"""`staging/cpa_release.py` focused tests using local fake files only, without real CPA/accounts/LLMs.
 
-覆盖绑定判据的正向与负向：
+Positive and negative binding coverage:
 
-* receipt ↔ manifest ↔ evidence ↔ binary/config 的 SHA 绑定；
-* evidence 的 candidate/result/required/cases/身份；
-* candidate cliproxy 的 google.accounts 与 base_url/port；
-* 旧聚合 receipt、假 PASS、not_run、重复用例、FAIL receipt 不可绕过；
-* 普通无 cliproxy 候选保持旧行为；
-* stage.sh 门禁在裁剪夹具（无 .venv / helper）里：普通候选照旧晋升，
-  含 `cliproxy:` 的候选明确硬失败且不改写 live；
-* 失败信息只给稳定类别，不泄漏 config 正文/key。
+* SHA bindings between receipt, manifest, evidence and binary/config.
+* Evidence candidate/result/required/cases/identity.
+* Candidate cliproxy google.accounts and base_url/port.
+* Old aggregate receipts, fake PASS, not_run, duplicate cases and FAIL receipts cannot bypass checks.
+* Ordinary candidates without cliproxy retain historical behavior.
+* stage.sh gates in reduced fixtures without .venv/helpers: ordinary candidates still promote,
+  containing `cliproxy:` must fail explicitly without rewriting live.
+* Failures expose stable categories, never configuration contents or keys.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ BINARY_BODY = b"fake-cpa-binary-v1"
 PORT = 18317
 
 
-# --------------------------------------------------------------------------- 夹具
+# --------------------------------------------------------------------------- Fixtures
 
 
 def sha_bytes(data: bytes) -> str:
@@ -233,7 +233,7 @@ def category(excinfo: pytest.ExceptionInfo) -> str:
     return excinfo.value.category
 
 
-# --------------------------------------------------------------------------- 正向
+# --------------------------------------------------------------------------- Positive cases
 
 
 def test_positive_receipt_binding(tmp_path: Path) -> None:
@@ -251,7 +251,7 @@ def test_plain_candidate_does_not_require_cpa(tmp_path: Path) -> None:
     assert cr.main(["needs-cpa", "--candidate", str(world["candidate"])]) == 3
 
 
-# --------------------------------------------------------------------------- 文件摘要
+# --------------------------------------------------------------------------- File digests
 
 
 def test_config_changed_turns_red(tmp_path: Path) -> None:
@@ -318,7 +318,7 @@ def test_candidate_changed_after_receipt(tmp_path: Path) -> None:
     assert category(excinfo) == "receipt_candidate_mismatch"
 
 
-# --------------------------------------------------------------------------- 用例判据
+# --------------------------------------------------------------------------- Case criteria
 
 
 def test_required_missing_turns_red(tmp_path: Path) -> None:
@@ -378,7 +378,7 @@ def test_evidence_result_fail_turns_red(tmp_path: Path) -> None:
 
 
 def test_degraded_upstream_quota_evidence_is_accepted(tmp_path: Path) -> None:
-    """上游额度耗尽的 required 腿记为 degraded：可以绑定，但失败读数必须在场。"""
+    """Required legs exhausted upstream are degraded: binding is allowed, but failure readings must remain."""
     world = write_world(tmp_path)
     _evidence, receipt = sealed(
         world,
@@ -395,7 +395,7 @@ def test_degraded_upstream_quota_evidence_is_accepted(tmp_path: Path) -> None:
 
 
 def test_degraded_case_with_non_quota_error_still_turns_red(tmp_path: Path) -> None:
-    """degraded 不是万能豁免：error 不是 429/502/503 时门禁必须变红。"""
+    """Degraded is not a blanket exemption: errors outside 429/502/503 must fail the gate."""
     world = write_world(tmp_path)
     _evidence, receipt = sealed(
         world,
@@ -413,7 +413,7 @@ def test_degraded_case_with_non_quota_error_still_turns_red(tmp_path: Path) -> N
     assert category(excinfo) == "evidence_required_not_pass"
 
 
-# --------------------------------------------------------------------------- cliproxy 绑定
+# --------------------------------------------------------------------------- cliproxy bindings
 
 
 def test_wrong_provider_port_turns_red(tmp_path: Path) -> None:
@@ -433,7 +433,7 @@ def test_google_accounts_mismatch_turns_red(tmp_path: Path) -> None:
 
 
 def test_model_exclusions_recomputed_per_leg_is_accepted(tmp_path: Path) -> None:
-    """gemini-x 被 g1 排除：该腿只绑 g2；另一条腿仍可绑 g1+g2。"""
+    """g1 excludes gemini-x, so that leg binds only g2; another leg may still bind g1 and g2."""
     world = write_world(
         tmp_path,
         manifest_exclusions={"g1": ["gemini-x"], "g2": []},
@@ -449,7 +449,7 @@ def test_model_exclusions_recomputed_per_leg_is_accepted(tmp_path: Path) -> None
 
 
 def test_leg_with_model_excluded_account_turns_red(tmp_path: Path) -> None:
-    """给腿配了排除该模型的账号：即使 prefix 在 accounts 里也必须拒绝。"""
+    """Reject an account excluding the leg model, even when its prefix appears in accounts."""
     world = write_world(
         tmp_path,
         manifest_exclusions={"g1": ["gemini-x"], "g2": []},
@@ -460,12 +460,12 @@ def test_leg_with_model_excluded_account_turns_red(tmp_path: Path) -> None:
     with pytest.raises(cr.BindingError) as excinfo:
         cr.check_receipt(world["candidate"], receipt)
     assert category(excinfo) == "cliproxy_accounts_mismatch"
-    assert "排除" in str(excinfo.value)
+    assert "exclusion" in str(excinfo.value)
     assert "topsecret-value" not in str(excinfo.value)
 
 
 def test_disabled_prefix_in_leg_mapping_turns_red(tmp_path: Path) -> None:
-    """disabled 账号已不在 manifest.accounts；候选再出现该 prefix 即不一致。"""
+    """Disabled accounts are absent from manifest.accounts; a candidate containing their prefix is inconsistent."""
     world = write_world(
         tmp_path,
         manifest_exclusions={"g1": [], "g2": []},
@@ -484,7 +484,7 @@ def test_disabled_prefix_in_leg_mapping_turns_red(tmp_path: Path) -> None:
 
 
 def test_leg_with_no_eligible_account_turns_red(tmp_path: Path) -> None:
-    """manifest 里没有任何账号提供该模型时，非空映射也不能放行。"""
+    """A nonempty mapping cannot pass when no manifest account provides the model."""
     world = write_world(
         tmp_path,
         manifest_exclusions={"g1": ["gemini-x"], "g2": ["gemini-x"]},
@@ -495,11 +495,11 @@ def test_leg_with_no_eligible_account_turns_red(tmp_path: Path) -> None:
     with pytest.raises(cr.BindingError) as excinfo:
         cr.check_receipt(world["candidate"], receipt)
     assert category(excinfo) == "cliproxy_accounts_mismatch"
-    assert "没有任何" in str(excinfo.value)
+    assert "No manifest account" in str(excinfo.value)
 
 
 def test_manifest_without_model_exclusions_turns_red(tmp_path: Path) -> None:
-    """manifest 未显式表达排除时拒绝，不把缺失当成「没有排除」。"""
+    """Reject missing explicit manifest exclusions; absence never means no exclusions."""
     world = write_world(tmp_path)
     obj = json.loads(world["manifest"].read_text(encoding="utf-8"))
     del obj["google"]["model_exclusions"]
@@ -512,7 +512,7 @@ def test_manifest_without_model_exclusions_turns_red(tmp_path: Path) -> None:
     assert category(excinfo) == "manifest_field_invalid"
 
 
-# --------------------------------------------------------------------------- receipt 形状
+# --------------------------------------------------------------------------- Receipt shape
 
 
 def test_legacy_aggregate_receipt_rejected(tmp_path: Path) -> None:
@@ -553,10 +553,10 @@ def test_cli_usage_error(tmp_path: Path) -> None:
     assert cr.main(["check", "--candidate", str(world["candidate"])]) == 2
 
 
-# --------------------------------------------------------------------------- stage.sh 门禁（裁剪夹具）
+# --------------------------------------------------------------------------- stage.sh gate: reduced fixtures
 
 
-STAGE_SH = ROOT / "staging" / "stage.sh"
+STAGE_SH = ROOT / "docs" / "archive" / "legacy-stage.sh.txt"
 
 PLAIN_CANDIDATE = """\
 providers:
@@ -587,14 +587,14 @@ model_aliases:
     - gemini_primary/gemini-x
 """
 
-COMMENTED_CANDIDATE = PLAIN_CANDIDATE + "# cliproxy: 仅注释，不应触发 CPA 门禁\n"
+COMMENTED_CANDIDATE = PLAIN_CANDIDATE + "# cliproxy: comment only; must not trigger the CPA gate\n"
 
 
 @pytest.fixture
 def trimmed_stage(tmp_path: Path) -> dict:
-    """最小隔离夹具：只复制 stage.sh，没有 .venv / cpa_release.py / cpa_verify.py。
+    """Minimal isolated fixture: copy only stage.sh, without .venv / cpa_release.py / cpa_verify.py.
 
-    复刻 `tests/test_staging_promote.py` 的裁剪方式（不改那个文件）。
+    Reproduce `tests/test_staging_promote.py` the reduced fixture without changing that file.
     """
 
     stage_dir = tmp_path / "staging"
@@ -634,7 +634,7 @@ def trimmed_stage(tmp_path: Path) -> dict:
 
 
 def arm_gate(staging: dict, body: str) -> None:
-    """写入候选，并伪造与当前候选/代码哈希一致的 accept/verify PASS 收据。"""
+    """Write a candidate and synthetic accept/verify PASS receipts bound to current candidate/code hashes."""
 
     candidate = staging["candidate"]
     candidate.write_text(body, encoding="utf-8")
@@ -659,7 +659,7 @@ def run_promote(staging: dict, *args: str) -> subprocess.CompletedProcess:
 
 
 def test_trimmed_fixture_plain_candidate_keeps_old_gate_path(trimmed_stage: dict) -> None:
-    """无 helper 的夹具里，不含 cliproxy 的候选按旧路径晋升（回归 127 的负控）。"""
+    """A helper-free fixture still promotes ordinary candidates through the old path: regression control for exit 127."""
 
     arm_gate(trimmed_stage, PLAIN_CANDIDATE)
     result = run_promote(trimmed_stage)
@@ -669,7 +669,7 @@ def test_trimmed_fixture_plain_candidate_keeps_old_gate_path(trimmed_stage: dict
 
 
 def test_trimmed_fixture_cliproxy_comment_does_not_trigger_cpa_gate(trimmed_stage: dict) -> None:
-    """只出现在注释里的 `cliproxy:` 不是 provider 键，旧门禁行为不变。"""
+    """Appearing only in comments, `cliproxy:` is not a provider key; historical gate behavior remains unchanged."""
 
     arm_gate(trimmed_stage, COMMENTED_CANDIDATE)
     result = run_promote(trimmed_stage)
@@ -678,7 +678,7 @@ def test_trimmed_fixture_cliproxy_comment_does_not_trigger_cpa_gate(trimmed_stag
 
 
 def test_trimmed_fixture_cliproxy_candidate_hard_fails_without_python(trimmed_stage: dict) -> None:
-    """含 cliproxy 的候选在无 .venv 的夹具里必须明确失败，而不是 127，且不写 live。"""
+    """A cliproxy candidate without .venv must fail explicitly, not with 127, and never write live."""
 
     arm_gate(trimmed_stage, CLIPROXY_CANDIDATE)
     result = run_promote(trimmed_stage)
@@ -687,11 +687,11 @@ def test_trimmed_fixture_cliproxy_candidate_hard_fails_without_python(trimmed_st
     assert not list(trimmed_stage["results"].glob("promotion-*.txt"))
     assert "127" not in result.stderr
     assert "cliproxy" in result.stderr
-    assert "下一步" in result.stderr
+    assert "Next step" in result.stderr
 
 
 def test_trimmed_fixture_cliproxy_candidate_hard_fails_without_helper(trimmed_stage: dict) -> None:
-    """Python 可执行但 helper 缺失时同样是硬失败，并给出恢复位置。"""
+    """A missing helper with executable Python must also fail hard and identify its recovery location."""
 
     python = trimmed_stage["root"] / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
@@ -704,4 +704,4 @@ def test_trimmed_fixture_cliproxy_candidate_hard_fails_without_helper(trimmed_st
     assert trimmed_stage["live"].read_text(encoding="utf-8") == "original\n"
     assert not list(trimmed_stage["results"].glob("promotion-*.txt"))
     assert "cpa_release.py" in result.stderr
-    assert "下一步" in result.stderr
+    assert "Next step" in result.stderr

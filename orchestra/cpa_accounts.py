@@ -1,18 +1,18 @@
-"""CPA auth-files → 网关账号池的镜像与手工层。
+"""Mirror CPA auth-files into gateway account pools, with a constrained manual overlay.
 
-代理平台（CPA）是账号的**唯一事实来源**：平台上新增一个可用账号 ⇒ 网关下一轮
-同步后使用它；平台上删除/禁用 ⇒ 网关同步移除，绝不把旧账号留在池子里。
+CPA is the account source of truth: newly available accounts enter the gateway on the next sync;
+deleted or disabled accounts leave on sync and must never remain as stale pool members.
 
-三条硬约束：
+Three hard constraints:
 
-1. **可寻址才算可用**。网关出站发 `prefix/model`。新登录 Codex 缺少前缀时，
-   通过 CPA 原生 credentials/fields API 登记与 materialize 同规则派生的 prefix，
-   成功持久化后再入池。网关不自行改写 OAuth 文件，不依赖重启或文件 watcher。
-2. **手工层也要受资格约束**。配置 ``cliproxy.accounts`` 与手工 overlay 不能复活
-   平台已删除/禁用、provider 不匹配或已排除该模型的账号。
-   CPA 管理接口不可达时沿用上一次成功同步的缓存，并明确标注 stale。
-3. **失败关闭，但不清空**。一次同步失败的组保留上一轮镜像；按组记录状态词，
-   由 ``/admin/cpa-accounts`` 显示，⛔ 不把网络错误当成「账号被删了」。
+1. Addressability is required. Gateway requests use prefix/model. When a newly signed-in Codex account lacks a prefix,
+   register the prefix derived by the same rule as materialize through CPA's native credentials/fields API,
+   then admit it only after persistence succeeds. Never rewrite OAuth files locally or rely on restarts/file watchers.
+2. Manual mappings remain subject to eligibility. Neither cliproxy.accounts nor manual overlays can revive
+   deleted/disabled accounts, mismatched providers, or accounts excluding the requested model.
+   If the management API is unreachable, retain the last successful sync and explicitly mark it stale.
+3. Fail closed without clearing the pool. A failed group sync retains its previous mirror and records a group status
+   for /admin/cpa-accounts; network errors do not establish that accounts were deleted.
 """
 from __future__ import annotations
 
@@ -26,19 +26,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-# 与 config.py 的 cliproxy prefix 约束保持一致；这里独立一份，避免循环导入。
+# Match config.py's cliproxy prefix constraints; keep this copy separate to avoid circular imports.
 _PREFIX_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 CACHE_VERSION = 1
 MANUAL_VERSION = 1
 
 
 class CpaAccountsError(ValueError):
-    """镜像/手工层输入不合法。消息要能直接告诉用户改哪。"""
+    """Invalid mirror/manual-overlay input, with actionable messages identifying what to fix."""
 
 
 @dataclass(frozen=True)
 class CpaAuthFile:
-    """管理接口 ``files[]`` 里的一个认证文件。"""
+    """One authentication-file entry from management API files[]."""
 
     filename: str
     provider: str
@@ -47,7 +47,7 @@ class CpaAuthFile:
 
 @dataclass(frozen=True)
 class AuthMeta:
-    """从 runtime auth JSON 读到的路由元数据。"""
+    """Routing metadata read from runtime auth JSON."""
 
     prefix: str
     excluded_models: frozenset[str]
@@ -62,26 +62,26 @@ def _basename(value: Any) -> str | None:
 
 
 def parse_inventory(payload: Any) -> list[CpaAuthFile]:
-    """把 ``/v0/management/auth-files`` 的响应变成文件清单。
+    """Parse /v0/management/auth-files into a file inventory.
 
-    只接受普通文件条目；``runtime_only`` 没有落盘文件，无法作为稳定映射的键，
-    直接跳过。形状不对就失败关闭：宁可这一轮不同步，也不要按半份清单删账号。
+    Accept ordinary files only. runtime_only entries have no persisted file and cannot provide stable mapping keys,
+    so skip them. Fail closed on malformed inventory rather than deleting accounts based on a partial listing.
     """
     if not isinstance(payload, dict) or not isinstance(payload.get("files"), list):
-        raise CpaAccountsError("CPA auth-files 响应缺少 files 列表")
+        raise CpaAccountsError("CPA auth-files response is missing a files list")
     out: list[CpaAuthFile] = []
     seen: set[str] = set()
     for index, item in enumerate(payload["files"]):
         if not isinstance(item, dict):
-            raise CpaAccountsError(f"CPA auth-files[{index}] 不是 mapping")
+            raise CpaAccountsError(f"CPA auth-files[{index}] is not a mapping")
         if item.get("runtime_only") is True:
             continue
         filename = _basename(item.get("name") if item.get("name") is not None
                              else item.get("id"))
         if filename is None:
-            raise CpaAccountsError(f"CPA auth-files[{index}] 缺少合法文件名")
+            raise CpaAccountsError(f"CPA auth-files[{index}] is missing a valid filename")
         if filename in seen:
-            raise CpaAccountsError(f"CPA auth-files 重复文件 {filename!r}")
+            raise CpaAccountsError(f"CPA auth-files contains duplicate file {filename!r}")
         seen.add(filename)
         provider = item.get("provider") if item.get("provider") is not None else item.get("type")
         if not isinstance(provider, str) or not provider:
@@ -95,29 +95,29 @@ def parse_inventory(payload: Any) -> list[CpaAuthFile]:
 
 
 def read_auth_meta(auth_dir: str | Path, filename: str) -> AuthMeta | None:
-    """读取 runtime auth JSON 的 ``prefix`` / ``excluded_models``。
+    """Read prefix and excluded_models from runtime auth JSON.
 
-    文件不存在 ⇒ ``None``（已被删除，正是删除同步要观察到的状态）。
-    文件损坏或 prefix 不合法 ⇒ ``CpaAccountsError``：该账号无法被安全路由。
+    Return None for an absent file: deletion is a state the sync must observe.
+    Malformed files or invalid prefixes raise CpaAccountsError because the account cannot be routed safely.
     """
     safe = _basename(filename)
     if safe is None:
-        raise CpaAccountsError(f"auth 文件名不合法：{filename!r}")
+        raise CpaAccountsError(f"Invalid auth filename: {filename!r}")
     path = Path(auth_dir) / safe
     if not path.is_file():
         return None
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CpaAccountsError(f"auth 文件不可读：{safe}（{type(exc).__name__}）") from exc
+        raise CpaAccountsError(f"Cannot read auth file: {safe} ({type(exc).__name__})") from exc
     if not isinstance(doc, dict):
-        raise CpaAccountsError(f"auth 文件不是 mapping：{safe}")
+        raise CpaAccountsError(f"Auth file is not a mapping: {safe}")
     prefix = doc.get("prefix")
     if prefix is not None and (not isinstance(prefix, str) or not _PREFIX_RE.fullmatch(prefix)):
-        raise CpaAccountsError(f"auth 文件 prefix 不合法：{safe}")
+        raise CpaAccountsError(f"Invalid auth-file prefix: {safe}")
     excluded = doc.get("excluded_models") or []
     if not isinstance(excluded, list) or any(not isinstance(m, str) for m in excluded):
-        raise CpaAccountsError(f"auth 文件 excluded_models 不合法：{safe}")
+        raise CpaAccountsError(f"Invalid auth-file excluded_models: {safe}")
     return AuthMeta(prefix=prefix or "", excluded_models=frozenset(excluded))
 
 
@@ -125,10 +125,10 @@ async def ensure_codex_prefix(
     client: Any, *, base_url: str, management_key: str,
     auth_dir: str | Path, filename: str,
 ) -> str:
-    """通过 CPA 原生管理 API 登记新登录账号的 prefix，不直接改写 OAuth 文件。
+    """Register a newly signed-in account's prefix through CPA's native management API, never by rewriting OAuth files.
 
-    由 CPA 自己更新内存与持久化，避免网关 read-modify-write 覆盖刚刷新的 token。
-    派生规则与 runtime materialize 相同；平台更新失败则拒绝声称账号可寻址。
+    CPA updates its own memory and persistence, preventing a gateway read-modify-write from overwriting freshly refreshed tokens.
+    Use the same derivation as runtime materialize; failed platform updates never establish addressability.
     """
     import httpx
 
@@ -136,12 +136,12 @@ async def ensure_codex_prefix(
 
     safe = _basename(filename)
     if safe is None:
-        raise CpaAccountsError("auth 文件名不合法")
+        raise CpaAccountsError("Invalid auth filename")
     if (Path(auth_dir) / safe).is_symlink():
-        raise CpaAccountsError("auth 文件是符号链接，拒绝登记 prefix")
+        raise CpaAccountsError("Auth file is a symlink; refusing prefix registration")
     meta = read_auth_meta(auth_dir, safe)
     if meta is None:
-        raise CpaAccountsError("auth 文件不存在")
+        raise CpaAccountsError("Auth file does not exist")
     if meta.prefix:
         return meta.prefix
     prefix = derive_codex_prefix(safe)
@@ -152,12 +152,12 @@ async def ensure_codex_prefix(
             json={"name": safe, "prefix": prefix}, timeout=20.0,
         )
     except httpx.HTTPError as exc:
-        raise CpaAccountsError(f"CPA 前缀登记失败：{type(exc).__name__}") from exc
+        raise CpaAccountsError(f"CPA prefix registration failed: {type(exc).__name__}") from exc
     if response.status_code != 200:
-        raise CpaAccountsError(f"CPA 前缀登记 HTTP {response.status_code}")
+        raise CpaAccountsError(f"CPA prefix registration HTTP {response.status_code}")
     observed = read_auth_meta(auth_dir, safe)
     if observed is None or observed.prefix != prefix:
-        raise CpaAccountsError("CPA 前缀登记尚未持久化，本轮不接入")
+        raise CpaAccountsError("CPA prefix registration is not persisted; account not admitted this round")
     return prefix
 
 
@@ -168,11 +168,11 @@ def eligible_accounts(
     provider: str,
     model: str | None = None,
 ) -> dict[str, str]:
-    """按 provider/模型资格筛选出 ``prefix -> filename``。
+    """Build prefix -> filename mappings for accounts eligible for the provider/model.
 
-    资格与网关实际出站一致：文件未禁用、provider 匹配、auth JSON 带合法 prefix、
-    且该模型不在账号的 ``excluded_models`` 里。多个文件撞同一 prefix 属真实歧义，
-    失败关闭而不是任选一个。此函数只读，不修改平台文件。
+    Match actual outbound eligibility: enabled files, matching provider, valid prefix in auth JSON,
+    and requested model absent from excluded_models. Multiple files sharing a prefix are ambiguous;
+    fail closed rather than choosing arbitrarily. This function is read-only and never changes platform files.
     """
     wanted = provider.casefold()
     accounts: dict[str, str] = {}
@@ -189,27 +189,27 @@ def eligible_accounts(
         previous = accounts.get(meta.prefix)
         if previous is not None and previous != item.filename:
             raise CpaAccountsError(
-                f"prefix {meta.prefix!r} 同时指向 {previous!r} 与 {item.filename!r}"
+                f"prefix {meta.prefix!r} points to both {previous!r} and {item.filename!r}"
             )
         accounts[meta.prefix] = item.filename
     return accounts
 
 
 def usable_filenames(files: Iterable[CpaAuthFile]) -> set[str]:
-    """CPA 仍然持有且未禁用的文件名集合（手工层的准入依据）。"""
+    """Filenames still present and enabled in CPA, used for manual-layer admission."""
     return {item.filename for item in files if not item.disabled}
 
 
 async def fetch_inventory(
     client: Any, *, base_url: str, path: str, management_key: str
 ) -> list[CpaAuthFile]:
-    """GET CPA 管理接口并解析清单。供 engine 与 CLI 共用同一形状。"""
+    """GET and parse the CPA management inventory, shared by engine and CLI."""
     import httpx
 
     from .quota.official import build_url
 
     if not management_key:
-        raise CpaAccountsError("缺少 CPA Management API key")
+        raise CpaAccountsError("Missing CPA Management API key")
     try:
         resp = await client.get(
             build_url(base_url, path),
@@ -218,13 +218,13 @@ async def fetch_inventory(
             timeout=20.0,
         )
     except httpx.HTTPError as exc:
-        raise CpaAccountsError(f"CPA 管理接口不可达：{type(exc).__name__}") from exc
+        raise CpaAccountsError(f"CPA management API is unreachable: {type(exc).__name__}") from exc
     if resp.status_code != 200:
-        raise CpaAccountsError(f"CPA 管理接口 HTTP {resp.status_code}")
+        raise CpaAccountsError(f"CPA management API HTTP {resp.status_code}")
     try:
         return parse_inventory(resp.json())
     except ValueError as exc:
-        raise CpaAccountsError("CPA 管理响应不是 JSON") from exc
+        raise CpaAccountsError("CPA management response is not JSON") from exc
 
 
 def resolve_accounts(
@@ -232,14 +232,14 @@ def resolve_accounts(
     mirror: Mapping[str, str],
     usable: set[str] | None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """合并手工层与镜像。
+    """Merge the manual layer and discovered mirror.
 
-    返回 ``(生效映射, 被删除的手工项)``。``usable is None`` 表示从未成功同步过：
-    此时保留全部手工项（CPA 不可达也要能跑），镜像为空；成功同步后，调用方传入
-    本组已通过 provider、禁用状态和模型排除检查的文件集合，手工项不得绕过资格。
+    Return (effective mapping, removed manual entries). usable=None means no successful sync yet:
+    keep all manual entries and an empty mirror so CPA unavailability does not prevent operation. After a successful sync,
+    callers supply the group's files that passed provider, enabled-state, and model-exclusion checks; manual entries cannot bypass these.
 
-    同一文件既被手工声明、又出现在镜像里时，**镜像派生的 prefix 优先**：那才是
-    CPA 能寻址的身份；手工前缀只在镜像没覆盖该文件时生效，且同一文件只算一次。
+    If one file appears in both manual and mirrored mappings, the mirror-derived prefix wins because it is CPA-addressable.
+    Manual prefixes apply only to files absent from the mirror, and each file counts once.
     """
     mirror_by_file = {filename: prefix for prefix, filename in mirror.items()}
     effective: dict[str, str] = {}
@@ -249,8 +249,8 @@ def resolve_accounts(
         if usable is not None and filename not in usable:
             dropped[prefix] = filename
             continue
-        # 平台已经给这个文件派生了路由 prefix 时，手工前缀不能覆盖它 ——
-        # 否则同一个文件会被算成两个账号，且手工前缀在 CPA 里很可能不可寻址。
+        # A platform-derived routing prefix takes precedence over the manual prefix for the same file.
+        # Otherwise one file would count as two accounts, and the manual prefix might not be addressable in CPA.
         if filename in mirror_by_file:
             continue
         if filename in filenames:
@@ -265,12 +265,12 @@ def resolve_accounts(
     return effective, dropped
 
 
-# --------------------------------------------------------------------------- 缓存
+# --------------------------------------------------------------------------- Cache
 
 def load_cache(
     path: str | Path | None,
 ) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
-    """读上一次成功同步的镜像。坏文件按「没有缓存」处理，不阻止网关启动。"""
+    """Read the last successful mirror; treat malformed files as absent cache without blocking gateway startup."""
     if path is None:
         return {}, {}
     p = Path(path)
@@ -312,7 +312,7 @@ def save_cache(
     *,
     now: float,
 ) -> None:
-    """原子写缓存（0600）。写失败不让同步失败反过来拖垮请求路径。"""
+    """Write cache atomically with mode 0600; write failures must not take down the request path after sync."""
     if path is None:
         return
     p = Path(path)
@@ -338,21 +338,21 @@ def save_cache(
             except OSError:
                 pass
         logging.getLogger(__name__).warning(
-            "CPA 账号镜像缓存写入失败（%s）；本轮内存镜像仍生效，"
-            "重启后可能使用旧缓存或无缓存，请检查缓存目录权限与可用空间",
+            "CPA account mirror cache write failed (%s); this round's in-memory mirror remains active, "
+            "but a restart may load an old or absent cache; check cache-directory permissions and free space",
             type(exc).__name__,
         )
 
 
-# --------------------------------------------------------------------------- 手工层
+# --------------------------------------------------------------------------- Manual layer
 
 def derive_codex_prefix(filename: str) -> str:
-    """与 CPA runtime materialize 完全一致的 Codex prefix 派生。"""
+    """Derive Codex prefixes exactly as CPA runtime materialize does."""
     return "c-" + hashlib.sha256(filename.encode("utf-8")).hexdigest()[:16]
 
 
 def load_manual(path: str | Path | None) -> dict[str, dict[str, str]]:
-    """读手工 overlay；不存在 ⇒ 空。形状错误直接拒绝（拼错不该被静默忽略）。"""
+    """Read the manual overlay, empty if absent; reject malformed structure rather than silently ignoring typos."""
     if path is None:
         return {}
     p = Path(path).expanduser()
@@ -361,27 +361,27 @@ def load_manual(path: str | Path | None) -> dict[str, dict[str, str]]:
     try:
         doc = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CpaAccountsError(f"手工账号文件不可读：{p}（{type(exc).__name__}）") from exc
+        raise CpaAccountsError(f"Cannot read manual account file: {p} ({type(exc).__name__})") from exc
     if not isinstance(doc, dict) or doc.get("version") != MANUAL_VERSION:
-        raise CpaAccountsError(f"手工账号文件版本不支持：{p}")
+        raise CpaAccountsError(f"Unsupported manual account file version: {p}")
     groups_raw = doc.get("groups", {})
     if not isinstance(groups_raw, dict):
-        raise CpaAccountsError(f"手工账号文件 groups 必须是 mapping：{p}")
+        raise CpaAccountsError(f"Manual account file groups must be a mapping: {p}")
     out: dict[str, dict[str, str]] = {}
     for group, mapping in groups_raw.items():
         if not isinstance(group, str) or not group:
-            raise CpaAccountsError(f"手工账号文件 group 名不合法：{p}")
+            raise CpaAccountsError(f"Invalid manual account group name: {p}")
         if not isinstance(mapping, dict):
-            raise CpaAccountsError(f"手工账号文件 {group} 必须是 mapping：{p}")
+            raise CpaAccountsError(f"Manual account group {group} must be a mapping: {p}")
         clean: dict[str, str] = {}
         for prefix, filename in mapping.items():
             if not isinstance(prefix, str) or not _PREFIX_RE.fullmatch(prefix):
                 raise CpaAccountsError(
-                    f"手工账号文件 {group} 的 prefix 不合法：{prefix!r}"
+                    f"Invalid prefix in manual account group {group}: {prefix!r}"
                 )
             if _basename(filename) is None:
                 raise CpaAccountsError(
-                    f"手工账号文件 {group}[{prefix}] 必须是非空 basename"
+                    f"Manual account file {group}[{prefix}] must be a nonempty basename"
                 )
             clean[prefix] = filename
         out[group] = clean
@@ -389,7 +389,7 @@ def load_manual(path: str | Path | None) -> dict[str, dict[str, str]]:
 
 
 def save_manual(path: str | Path, groups: Mapping[str, Mapping[str, str]]) -> None:
-    """原子写手工 overlay（0600）。只由 CLI 调用。"""
+    """Write the manual overlay atomically with mode 0600; called only by the CLI."""
     p = Path(path).expanduser()
     doc = {
         "version": MANUAL_VERSION,

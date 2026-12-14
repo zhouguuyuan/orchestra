@@ -1,4 +1,4 @@
-"""完整异构池的原生 Messages 消费；不使用真实账号。"""
+"""Native Messages consumption of the complete heterogeneous pool without real accounts."""
 import asyncio
 import json
 
@@ -18,11 +18,11 @@ import sys,json
 initial=json.loads(sys.stdin.readline())
 def emit(v):print(json.dumps(v),flush=True)
 emit({"type":"ready","account":"test-account","auth_method":"oauth-personal"})
-emit({"type":"text","text":"执行读取"})
+emit({"type":"text","text":"Perform the read"})
 emit({"type":"tool","id":"toolu_test","name":"Read","input":{"file_path":"input.txt"}})
 result=json.loads(sys.stdin.readline())
 if result.get("id")!="toolu_test":sys.exit(9)
-emit({"type":"text","text":"读取结果："+result["content"][0]["text"]})
+emit({"type":"text","text":"Read result:"+result["content"][0]["text"]})
 emit({"type":"done","status":"success","protocol":"acp","auth_method":"oauth-personal","stop_reason":"end_turn","process_cleanup":"exited","native_exit_code":0,"usage":{"inputTokens":10,"outputTokens":5}})
 ''')
     worker.chmod(0o700)
@@ -35,8 +35,8 @@ emit({"type":"done","status":"success","protocol":"acp","auth_method":"oauth-per
 
 def request(stream=False):
     return {"model": "agentos-subordinate", "max_tokens": 256, "stream": stream,
-            "messages": [{"role": "user", "content": "读取 input.txt"}],
-            "tools": [{"name": "Read", "description": "读文件", "input_schema": {"type": "object"}}]}
+            "messages": [{"role": "user", "content": "Read input.txt"}],
+            "tools": [{"name": "Read", "description": "Read file", "input_schema": {"type": "object"}}]}
 
 
 def replace_native_worker(native_app, source):
@@ -65,13 +65,13 @@ def test_complete_pool_native_tool_loop(native_app, trailing_role):
                 call = next(p for p in payload["content"] if p["type"] == "tool_use")
                 assert call["name"] == "Read" and call["input"] == {"file_path": "input.txt"}
                 body["messages"] += [{"role": "assistant", "content": payload["content"]},
-                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "实际内容"}]}]
-                body["messages"].append({"role": trailing_role, "content": "继续完成原任务，不要丢失工具结果。"})
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "Actual content"}]}]
+                body["messages"].append({"role": trailing_role, "content": "Continue the original task without losing tool results."})
                 body["tools"][-1]["cache_control"] = {"type": "ephemeral"}
                 last = await client.post("/v1/messages", json=body)
                 assert last.status_code == 200, last.text
                 assert last.json()["stop_reason"] == "end_turn"
-                assert "实际内容" in json.dumps(last.json(), ensure_ascii=False)
+                assert "Actual content" in json.dumps(last.json(), ensure_ascii=False)
                 assert not gw.native_messages.sessions
                 models = (await client.get("/v1/models")).json()["data"]
                 assert "agentos-subordinate" in {m["id"] for m in models}
@@ -96,7 +96,7 @@ def test_deferred_loading_hint_changes_keep_native_session(native_app, before, a
                 session = next(iter(gw.native_messages.sessions.values()))
                 process = session.process
                 body["messages"] += [{"role": "assistant", "content": first.json()["content"]},
-                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_test", "content": "实际内容"}]}]
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_test", "content": "Actual content"}]}]
                 if after is None:
                     body["tools"][0].pop("defer_loading", None)
                 else:
@@ -104,7 +104,7 @@ def test_deferred_loading_hint_changes_keep_native_session(native_app, before, a
                 last = await client.post("/v1/messages", json=body, headers=headers)
                 assert last.status_code == 200, last.text
                 assert last.json()["stop_reason"] == "end_turn"
-                assert "实际内容" in json.dumps(last.json(), ensure_ascii=False)
+                assert "Actual content" in json.dumps(last.json(), ensure_ascii=False)
                 assert session.process is process
                 assert process.returncode is not None
                 assert not gw.native_messages.sessions
@@ -130,12 +130,12 @@ def test_tool_order_changes_keep_native_session(native_app, explicit_session, re
                 session = next(iter(gw.native_messages.sessions.values()))
                 process = session.process
                 body["messages"] += [{"role": "assistant", "content": first.json()["content"]},
-                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_test", "content": "实际内容"}]}]
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_test", "content": "Actual content"}]}]
                 body["tools"].reverse()
                 last = await client.post("/v1/messages", json=body, headers=headers)
                 assert last.status_code == 200, last.text
                 assert last.json()["stop_reason"] == "end_turn"
-                assert "实际内容" in json.dumps(last.json(), ensure_ascii=False)
+                assert "Actual content" in json.dumps(last.json(), ensure_ascii=False)
                 assert session.process is process
                 assert process.returncode is not None
                 assert not gw.native_messages.sessions
@@ -173,13 +173,13 @@ emit({"type":"done","status":"success","protocol":"acp","auth_method":"oauth-per
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=native_app), base_url="http://test") as client:
                 body = request()
                 body["tools"][0]["defer_loading"] = True
-                body["tools"].insert(0, {"type": "custom", "name": "ToolSearch", "description": "搜索客户端工具",
+                body["tools"].insert(0, {"type": "custom", "name": "ToolSearch", "description": "Search client tools",
                     "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}})
                 first = await client.post("/v1/messages", json=body)
                 assert first.status_code == 200, first.text
                 assert first.json()["stop_reason"] == "tool_use"
                 assert sent[0]["tools"] == body["tools"]
-                content = [{"type": "text", "text": "匹配工具"}, {"type": "tool_reference", "tool_name": "Read"}]
+                content = [{"type": "text", "text": "Matching tools"}, {"type": "tool_reference", "tool_name": "Read"}]
                 body["messages"] += [{"role": "assistant", "content": first.json()["content"]},
                     {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "search_result",
                         "content": content, "is_error": is_error}]}]
@@ -246,7 +246,7 @@ def test_actual_tool_catalog_changes_remain_rejected(native_app, monkeypatch, mu
 @pytest.mark.parametrize("tool_type", ["tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119"])
 def test_server_tool_search_rejected_before_native_start(native_app, monkeypatch, tool_type):
     async def forbidden(*args, **kwargs):
-        pytest.fail("未支持的服务端工具不得启动原生进程或回退")
+        pytest.fail("Unsupported server tools must neither start native processes nor fall back")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
     monkeypatch.setattr(native_app.state.gateway.router, "task_admission", forbidden)
@@ -323,8 +323,8 @@ sys.stdin.readline()
 print(json.dumps({"type":"error","native_started":False,"error":{"code":"no_eligible_account","message":"zero"}}),flush=True)
 sys.exit(1)
 ''')
-    # 真实共享判定只消费 SeatMux 未启动收据，不依赖配额快照。
-    monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("不应读取quota"))
+    # Shared production classification consumes only SeatMux not-started receipts, not quota snapshots.
+    monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("Quota must not be read"))
     monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
     original = gw.handle
     calls = []
@@ -367,7 +367,7 @@ def install_http_successor(native_app, monkeypatch):
         if body["model"] == "agentos-subordinate":
             return await original(protocol, body, *args, **kwargs)
         calls.append(body["model"])
-        return EngineResult(status=200, body={"content": [{"type": "text", "text": "HTTP后继"}],
+        return EngineResult(status=200, body={"content": [{"type": "text", "text": "HTTP continuation"}],
             "stop_reason": "end_turn"}, provider_id="synthetic-http", model="test", decision_reason="test")
 
     monkeypatch.setattr(gw, "handle", handle)
@@ -402,10 +402,10 @@ def test_native_spawn_permission_denial_does_not_fall_back(native_app, monkeypat
     gw = native_app.state.gateway
 
     async def denied(*args, **kwargs):
-        raise PermissionError("执行未获授权")
+        raise PermissionError("Execution not authorized")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", denied)
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("权限拒绝不得换目标"))
+    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("Permission denial must not switch targets"))
 
     async def check():
         try:
@@ -440,7 +440,7 @@ print({json.dumps({"type": "error", **receipt}, ensure_ascii=False)!r}, flush=Tr
 sys.exit(1)
 ''')
     gw = native_app.state.gateway
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("不得调用HTTP后继准入"))
+    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("HTTP continuation admission must not be called"))
 
     async def check():
         try:
@@ -463,8 +463,8 @@ print(json.dumps({"type":"error","native_started":False,"error":{"code":"no_elig
 sys.exit(1)
 ''')
     gw = native_app.state.gateway
-    # 原生目标启动前不可用且 HTTP 后继未准入；不把这两者伪称为额度耗尽。
-    monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("不应读取quota"))
+    # Native target unavailable before start and HTTP continuation not admitted; neither implies quota exhaustion.
+    monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("Quota must not be read"))
     monkeypatch.setattr(gw.router, "task_admission", lambda *args: (False, "test unavailable"))
 
     async def check():
@@ -485,11 +485,11 @@ def test_started_native_failure_is_not_replayed_on_http(native_app, monkeypatch)
 
     async def event(session, deadline=None):
         if session.ready:
-            return {"type": "error", "error": {"code": "execution_failed", "message": "真实执行失败"}}
+            return {"type": "error", "error": {"code": "execution_failed", "message": "Actual execution failed"}}
         return await original(session, deadline)
 
     monkeypatch.setattr(NativeSession, "event", event)
-    monkeypatch.setattr(native_app.state.gateway.router, "select", lambda *a: pytest.fail("不得跨目标重放"))
+    monkeypatch.setattr(native_app.state.gateway.router, "select", lambda *a: pytest.fail("Cross-target replay forbidden"))
 
     async def check():
         gw = native_app.state.gateway
@@ -535,7 +535,7 @@ emit({"type":"tool","id":"search_call","name":"web_search","input":{"query":"pub
 result=json.loads(sys.stdin.readline())
 assert result["id"]=="search_call"
 assert "https://example.com/docs" in json.dumps(result)
-emit({"type":"text","text":"来源：https://example.com/docs"})
+emit({"type":"text","text":"Source: https://example.com/docs"})
 emit({"type":"done","status":"success","protocol":"acp","auth_method":"oauth-personal","stop_reason":"end_turn","process_cleanup":"exited","native_exit_code":0})
 ''')
     calls = []
@@ -599,7 +599,7 @@ def test_invalid_result_id_can_be_corrected_without_replaying(native_app, bad_id
                 assert first.status_code == 200, first.text
                 session = next(iter(gw.native_messages.sessions.values()))
                 process = session.process
-                result = {"type": "tool_result", "tool_use_id": bad_id, "content": "实际内容"}
+                result = {"type": "tool_result", "tool_use_id": bad_id, "content": "Actual content"}
                 body["messages"] += [{"role": "assistant", "content": first.json()["content"]},
                     {"role": "user", "content": [result]}]
                 rejected = await client.post("/v1/messages", json=body)
@@ -613,7 +613,7 @@ def test_invalid_result_id_can_be_corrected_without_replaying(native_app, bad_id
                 corrected = await client.post("/v1/messages", json=body)
                 assert corrected.status_code == 200, corrected.text
                 assert corrected.json()["stop_reason"] == "end_turn"
-                assert "实际内容" in json.dumps(corrected.json(), ensure_ascii=False)
+                assert "Actual content" in json.dumps(corrected.json(), ensure_ascii=False)
                 assert session.process is process and process.returncode is not None
                 assert not gw.native_messages.sessions
         finally:

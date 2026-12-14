@@ -1,4 +1,4 @@
-"""适配器注册表。"""
+"""Adapter registry."""
 from __future__ import annotations
 
 from ..types import ProviderSpec
@@ -21,10 +21,10 @@ REGISTRY: dict[str, type[ProviderAdapter]] = {
 
 
 def protocol_of(adapter_name: str) -> str:
-    """适配器名 → 它说哪种协议。用于路由阶段就挡掉不兼容的候选。"""
+    """Map adapter names to protocols so routing rejects incompatible candidates before execution."""
     cls = REGISTRY.get(adapter_name)
     if cls is None:
-        raise ValueError(f"未知 adapter {adapter_name!r}；可用：{sorted(REGISTRY)}")
+        raise ValueError(f"Unknown adapter {adapter_name!r}; available:{sorted(REGISTRY)}")
     return cls.protocol
 
 
@@ -33,8 +33,8 @@ def build(spec: ProviderSpec, api_key: str | None) -> ProviderAdapter:
         cls = REGISTRY[spec.adapter]
     except KeyError:
         raise ValueError(
-            f"provider {spec.id}: 未知 adapter {spec.adapter!r}；"
-            f"可用：{sorted(REGISTRY)}"
+            f"provider {spec.id}: unknown adapter {spec.adapter!r};"
+            f"Available:{sorted(REGISTRY)}"
         ) from None
     return cls(spec, api_key)
 

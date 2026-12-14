@@ -1,4 +1,4 @@
-"""执行策略只收窄托管入口；先验证再启动，不变更 native 权限。"""
+"""Execution policy narrows managed entry points; validate before launch without changing native permissions."""
 import json
 from types import SimpleNamespace
 

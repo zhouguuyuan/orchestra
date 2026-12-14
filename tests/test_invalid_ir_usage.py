@@ -1,4 +1,4 @@
-"""跨协议用量错误须保留正文，整次计费为 Unknown 而非部分实测。"""
+"""Retain bodies on cross-protocol usage errors; billing is Unknown, not partially measured."""
 from __future__ import annotations
 
 import asyncio
@@ -102,7 +102,7 @@ def test_translated_bad_usage_preserves_reply_and_records_unknown(
                 await gateway.aclose()
                 gateway.events.close()
                 gateway.ledger.close()
-        assert len(calls) == 1, "计数错误不允许重放已经生成的内容"
+        assert len(calls) == 1, "Counter errors must not replay already generated content"
 
     asyncio.run(run())
 

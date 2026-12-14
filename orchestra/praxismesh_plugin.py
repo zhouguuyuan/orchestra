@@ -1,4 +1,4 @@
-"""PraxisMesh 可选插件的可信宿主入口；不由平台自动导入。"""
+"""Trusted host entry for the optional PraxisMesh plugin, never automatically imported by Platform."""
 from __future__ import annotations
 
 import argparse
@@ -24,11 +24,11 @@ def _runtime_class():
             gateway_url = resolve_gateway_url(gateway_url)
             self.config = Path(config).expanduser().resolve(strict=True)
             if not self.config.is_file():
-                raise ValueError("必须显式提供外部网关配置文件；不复制或创建生产配置")
+                raise ValueError("An explicit external gateway configuration file is required; production configuration is neither copied nor created")
             parts = urlsplit(gateway_url)
             if (parts.scheme != "http" or parts.hostname not in {"127.0.0.1", "localhost", "::1"}
                     or parts.username or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment):
-                raise ValueError("网关只能是明确的本机 HTTP 端点，不携带凭据或路径")
+                raise ValueError("Gateway must be an explicit local HTTP endpoint without credentials/path")
             self.gateway_url = gateway_url
 
         def command(self, request):
@@ -37,7 +37,7 @@ def _runtime_class():
             if request.model:
                 if (not isinstance(request.model, str) or request.model.startswith("-")
                         or any(ord(c) < 32 for c in request.model)):
-                    raise ValueError("execution_target 必须是明确值，不接受选项或控制字符")
+                    raise ValueError("execution_target must be explicit without options/control characters")
                 command += ["--model", request.model]
             return command
 
@@ -56,13 +56,13 @@ def _runtime_class():
         def capabilities(self):
             return {**super().capabilities(), "accounts": "external_owner", "model_selection": "external_owner",
                     "automatic_replay": False, "permission_requests": False,
-                    "detail": "插件外部执行器拥有认证和选池；不自动重放，不支持恢复或只读保证"}
+                    "detail": "External plugin executor owns authentication/pool selection; no automatic replay, resume or read-only guarantee"}
 
     return GatewayRuntime
 
 
 def register(*, home=None, registry=None):
-    """仅显式可信宿主调用；每次创建 Runtime 都重新检查插件启停与授权。"""
+    """Explicit trusted host calls only; every Runtime creation rechecks plugin state and grants."""
     from praxismesh.plugins import PluginManager
     from praxismesh.plugins.manifest import PluginError
     from praxismesh.runtime import register_runtime
@@ -70,11 +70,11 @@ def register(*, home=None, registry=None):
     def factory(state_home, **options):
         plugin = PluginManager(home or state_home).get(PLUGIN_ID)
         if not plugin["enabled"]:
-            raise PluginError("disabled", "orchestra 插件未启用")
+            raise PluginError("disabled", "orchestra plugin is disabled")
         if not plugin["compatible"] or plugin["version"] != version("orchestra-harness"):
-            raise PluginError("incompatible", "请安装与所选市场快照版本一致的 orchestra 发行包")
+            raise PluginError("incompatible", "Install an orchestra distribution matching the selected marketplace snapshot")
         if not set(PERMISSIONS) <= set(plugin["granted_permissions"]):
-            raise PluginError("permission_required", "网关 Runtime 缺少明确授予的插件权限")
+            raise PluginError("permission_required", "Gateway Runtime lacks explicitly granted plugin permissions")
         return _runtime_class()(state_home, **options)
 
     registrar = registry.register if registry is not None else register_runtime
@@ -82,7 +82,7 @@ def register(*, home=None, registry=None):
 
 
 def main(argv=None):
-    """显式插件 CLI：注册后委托原生平台 CLI，平台本身没有此依赖。"""
+    """Explicit plugin CLI delegates to native Platform CLI after registration; Platform itself has no dependency here."""
     import sys
     from praxismesh.cli import main as platform_main
 

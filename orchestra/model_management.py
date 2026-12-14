@@ -1,22 +1,22 @@
-"""候选模型配置的安全增删（前端「手动增删模型」的唯一后端实现）。
+"""Safe candidate model configuration changes; the sole backend for manual frontend model editing.
 
-候选与发布保持独立边界：
+Candidates and publication have separate boundaries:
 
-  · 写只落到运行配置旁的 `providers.candidate.yaml`（或显式注入的测试路径）。
-    实例运行配置与本进程已加载的 `GatewayConfig` 都**不会**
-    被改 ⇒ 保存候选**不会热生效**；
-  · 每次写前先写同目录临时文件，再在**独立子进程**里用当前仓库的
-    `GatewayConfig.load` 校验（复用现有 schema，⛔ 不复制解析规则，也⛔不在
-    父进程加载候选 —— loader 会改 `os.environ`）；校验通过才 `os.replace`
-    原子替换候选。任何异常（校验失败、磁盘错误）都不会碰原候选；
-  · 客户端必须回传 GET 拿到的 sha256 revision（CAS）。旧 revision ⇒ 409；
-    进程内线程锁 + 同一候选路径的跨进程 flock（`candidate_lock`）串行化
-    「读-改-写」，防止并发写丢更新；
-  · 对外只暴露 provider id / 模型名 / alias 目标，⛔ 不返回 raw YAML、base_url、
-    环境变量内容或账号。
+  · Writes go only beside running configuration into `providers.candidate.yaml`(or an explicitly injected test path).
+    Neither instance running configuration nor the loaded `GatewayConfig` in this process is
+    changed; saving candidates never takes effect live.
+  · Write a same-directory temporary file before each mutation, then validate in an independent subprocess using the current repository
+    `GatewayConfig.load` and existing schema; never duplicate parsing rules or load candidates into the
+    parent process, because the loader changes `os.environ`. Only after validation succeeds, `os.replace`
+    atomically replace the candidate. Validation and disk failures leave the old candidate intact.
+  · Clients return GET-provided sha256 revision (CAS); stale revision gives 409.
+    An in-process thread lock and cross-process flock for the same candidate path (`candidate_lock`) serialize
+    read-modify-write to prevent lost concurrent updates.
+  · Expose only provider IDs / model names / alias targets, never raw YAML, base_url,
+    environment values or accounts.
 
-发布由 `orchestra publish` 校验、备份并重启本实例。本模块只保存候选，
-不重启服务、不写账本、不碰任何 secret。
+Publication is handled by `orchestra publish` with validation, backup and restart of this instance. This module saves candidates only:
+no service restarts, ledger writes or secret access.
 """
 from __future__ import annotations
 
@@ -40,11 +40,11 @@ from .core.candidates import outbound_for
 from .providers import PROTOCOL_ANTHROPIC
 from .targets import NATIVE_CHANNELS, ExecutionTarget, target_alias
 
-# 只有这两个角色池允许按「有序成员」整体改写。它们是客户端入口 alias，
-# 不是 provider/model 注册表；接口不会因此新增/删除模型，也不会动别的 alias。
+# Only these two role pools permit ordered whole-member replacement. They are client entry aliases,
+# not provider/model registries; this API neither adds/deletes models nor changes other aliases.
 ROLE_POOL_ALIASES = ("agentos-superior", "agentos-subordinate")
 
-# 候选跟随所选实例，不依赖源码目录、安装目录或旧网关 staging。
+# Candidates follow the selected instance, independently of source/install directories and old gateway staging.
 from .service import default_home
 
 DEFAULT_CANDIDATE_PATH = default_home() / "providers.candidate.yaml"
@@ -53,10 +53,10 @@ _LIMITS = {"provider": 128, "model": 256, "alias": 128, "target": 64}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
-# 校验必须复用仓库当前的 loader，但**不能**在本进程里跑：`GatewayConfig.load`
-# 会把候选 `settings.env_file` 写进 `os.environ`，污染正在运行的网关。
-# 这里用 `-I -B` 起一个有界子进程，并把仓库根显式放进 sys.path —— 不依赖
-# venv 里可能过期的 editable 映射。子进程只回白名单 code，不回异常原文。
+# Validation must reuse the current repository loader, but never run it in this process: `GatewayConfig.load`
+# that would load the candidate `settings.env_file` into `os.environ` and contaminate the running gateway.
+# Here use `-I -B` to start a bounded subprocess with the repository root explicitly in sys.path, avoiding
+# stale editable mappings in the venv. Return only whitelisted codes, never raw exceptions.
 _GATEWAY_ROOT = Path(__file__).resolve().parents[1]
 _VALIDATION_TIMEOUT_S = 30.0
 
@@ -80,16 +80,16 @@ except Exception:
     raise SystemExit(0)
 
 try:
-    # ⛔ 只构造 GatewayConfig（复用 schema），不构造 Gateway、不发起任何 IO。
+    # Construct GatewayConfig only, reusing schema; never construct Gateway or initiate IO.
     GatewayConfig.load(candidate)
 except ConfigError as exc:
-    # 只在子进程内做分类；异常原文绝不跨进程返回。
+    # Classify inside the subprocess only; raw exceptions never cross the process boundary.
     message = str(exc)
-    if "cpa_antigravity" in message and "恰好 1 个 model" in message:
+    if "cpa_antigravity" in message and "exactly 1 model" in message:
         code = "cpa_single_model"
-    elif "未声明任何模型" in message:
+    elif "no models declared" in message:
         code = "no_models"
-    elif "至少需要一个 model_aliases 条目" in message:
+    elif "At least one model_aliases entry" in message:
         code = "no_aliases"
     else:
         code = "invalid"
@@ -100,42 +100,42 @@ else:
     emit({"ok": True})
 """
 
-# 白名单：code -> (HTTP 状态, 对外可读消息 + 可执行下一步)。消息里不含异常原文、
-# 源码行、文件路径或任何配置内容。
+# Whitelist: code -> (HTTP status, public message with an actionable next step). Messages expose no raw exception,
+# source lines, file paths or configuration content.
 _VALIDATION_FAILURES: dict[str, tuple[int, str]] = {
     "cpa_single_model": (
         422,
-        "候选校验失败：usage.format='cpa_antigravity' 要求恰好 1 个 model；"
-        "请拆成同 cliproxy.group 的独立模型 provider 后重试",
+        "Candidate validation failed: usage.format='cpa_antigravity' requires exactly 1 model; "
+        "split into independent model providers with the same cliproxy.group and retry",
     ),
     "no_models": (
         422,
-        "候选校验失败：provider 未声明任何模型；请先为该 provider 添加模型后重试",
+        "Candidate validation failed: provider declares no models; add a model to that provider and retry",
     ),
     "no_aliases": (
         422,
-        "候选校验失败：至少需要一个 model_aliases 条目或 groups 条目；"
-        "请保留或新增一个 alias/group 后重试",
+        "Candidate validation failed: at least one model_aliases or groups entry is required; "
+        "retain or add an alias/group and retry",
     ),
     "invalid": (
         422,
-        "候选校验失败：候选配置不满足网关 schema；"
-        "请检查 providers、models 与 model_aliases 后重试",
+        "Candidate validation failed: configuration does not satisfy the gateway schema; "
+        "check providers, models and model_aliases and retry",
     ),
 }
 _VALIDATION_UNAVAILABLE = (
     500,
-    "候选校验不可用：独立校验进程无法启动或返回异常；"
-    "请检查部署环境后重试，原候选未被修改",
+    "Candidate validation unavailable: independent validator could not start or returned an invalid result; "
+    "check the deployment environment and retry; the original candidate is unchanged",
 )
 _VALIDATION_TIMEOUT = (
     503,
-    "候选校验超时：请稍后重试，原候选未被修改",
+    "Candidate validation timed out; retry later, with the original candidate unchanged",
 )
 
 
 class ModelConfigError(Exception):
-    """带 HTTP 状态码的可读错误（端点直接把它翻成 JSON detail）。"""
+    """Readable error carrying an HTTP status, translated directly into endpoint JSON detail."""
 
     def __init__(self, status: int, detail: str) -> None:
         super().__init__(detail)
@@ -147,44 +147,44 @@ def _fail(status: int, detail: str) -> None:
     raise ModelConfigError(status, detail)
 
 
-# --------------------------------------------------------------------------- 输入校验
+# --------------------------------------------------------------------------- Input validation
 
 
 def _validate_name(kind: str, value: object) -> None:
-    """模型 / alias / provider 的名字约束。
+    """Name constraints for models, aliases and providers.
 
-    provider 必须已在配置里出现（未知 provider 由调用方报 404），这里只拦
-    「长度、首尾/内部空白、控制字符」和 alias 里的路径分隔符 —— 不做聪明归一化：
-    静默 trim 一个用户以为已经保存的名字，比直接报错更难查。
+    Providers must already exist (callers report unknown providers as 404). Reject only
+    length, surrounding/internal whitespace, control characters and alias path separators; never normalize cleverly:
+    silently trimming a name the user believes was saved is harder to diagnose than rejecting it.
     """
     limit = _LIMITS[kind]
     if not isinstance(value, str) or not value:
-        _fail(422, f"{kind} 必须是非空字符串")
+        _fail(422, f"{kind} must be a nonempty string")
     if len(value) > limit:
-        _fail(422, f"{kind} 长度不能超过 {limit}")
-    # 控制字符先判：换行/制表符同时满足「空白」，这里给出更精确的原因。
+        _fail(422, f"{kind} length must not exceed {limit}")
+    # Check controls first: newlines/tabs are also whitespace, but deserve the more precise reason.
     if _CONTROL_CHARS.search(value):
-        _fail(422, f"{kind} 不能包含控制字符")
+        _fail(422, f"{kind} must not contain control characters")
     if value != value.strip() or any(ch.isspace() for ch in value):
-        _fail(422, f"{kind} 不能包含空白")
+        _fail(422, f"{kind} must not contain whitespace")
     if kind == "alias" and ("/" in value or "\\" in value):
-        _fail(422, "alias 不能包含 / 或 \\")
+        _fail(422, "alias must not contain / or \\")
 
 
 def _validate_revision(value: object) -> str:
     if not isinstance(value, str) or not _HEX64.fullmatch(value):
-        _fail(422, "revision 必须是 64 位小写十六进制 sha256")
+        _fail(422, "revision must be a 64-character lowercase hexadecimal sha256")
     return value
 
 
-# --------------------------------------------------------------------------- 只读视图
+# --------------------------------------------------------------------------- Read-only view
 
 
 def running_snapshot(cfg: GatewayConfig) -> dict:
-    """把**进程启动时加载的**运行配置整理成非机密快照。
+    """Build a non-secret snapshot of running configuration loaded at process startup.
 
-    这个快照在整个进程生命周期内不变（网关不热加载 YAML），所以调用方可以
-    只算一次，之后把它传给 `describe()` 做差异对比。
+    The snapshot remains fixed for the process lifetime (no hot YAML reload), so callers can
+    calculate it once and pass it to `describe()` for differences.
     """
     snapshot: dict[str, Any] = {
         "providers": [
@@ -201,8 +201,8 @@ def running_snapshot(cfg: GatewayConfig) -> dict:
         },
     }
     if cfg.execution_targets:
-        # ExecutionTarget.to_dict() 是统一目录的公开序列化契约；按 id 排序只
-        # 影响展示稳定性，不改变池成员的有序语义。
+        # ExecutionTarget.to_dict() is the shared catalog public serialization contract; ID sorting
+        # stabilizes presentation only, never changes ordered pool-member semantics.
         snapshot["execution_targets"] = [
             cfg.execution_targets[target_id].to_dict()
             for target_id in sorted(cfg.execution_targets)
@@ -218,7 +218,7 @@ def running_snapshot(cfg: GatewayConfig) -> dict:
 
 
 def _parse_target(raw: object) -> tuple[str, str] | None:
-    """解析别名目标：既支持 config.py 的 `provider/model` 字符串，也支持 mapping。"""
+    """Parse alias targets, accepting config.py `provider/model` strings as well as mappings."""
     if isinstance(raw, str) and "/" in raw:
         provider, model = raw.split("/", 1)
         if provider and model:
@@ -331,7 +331,7 @@ def _extract_model_pools(raw: dict) -> dict[str, list[str]] | None:
 
 
 def _diff(running: dict, candidate: dict) -> dict:
-    """运行中 vs 候选：只报发生变化的名字，供看板显示「未发布的差异」。"""
+    """Running versus candidate: report changed names only, for unpublished dashboard differences."""
     running_providers = {
         row["id"]: set(row["models"])
         for row in running.get("providers", [])
@@ -349,10 +349,10 @@ def _diff(running: dict, candidate: dict) -> dict:
         if added or removed:
             providers.append({"id": pid, "added": added, "removed": removed})
 
-    # alias 的**顺序是承重语义**（角色池按列表顺序选路），不能再用 set 比较：
-    # 只交换两个成员时 added/removed 都为空，旧实现会把这次变更静默吞掉。
-    # 保留旧消费者认识的 added/removed 字段；额外给出 reordered 与有序
-    # before/after（只含 provider/model，不含任何配置正文或 secret）。
+    # Alias order is load-bearing: role pools route in list order, so set comparison is invalid.
+    # Swapping two members leaves added/removed empty; the old implementation silently lost that change.
+    # Preserve legacy added/removed fields and add reordered with ordered
+    # before/after values containing only provider/model, never configuration bodies or secrets.
     running_aliases = {
         name: tuple((row["provider"], row["model"]) for row in rows)
         for name, rows in running.get("aliases", {}).items()
@@ -371,7 +371,7 @@ def _diff(running: dict, candidate: dict) -> dict:
         after_set = set(after)
         added = sorted(after_set - before_set)
         removed = sorted(before_set - after_set)
-        # 「纯顺序变化」= 成员集合与重数都不变，只是序列不同。
+        # A pure reorder preserves both member set and multiplicity while changing sequence.
         reordered = sorted(before) == sorted(after) and before != after
         if before != after:
             aliases.append(
@@ -385,8 +385,8 @@ def _diff(running: dict, candidate: dict) -> dict:
                 }
             )
 
-    # 统一目录不是 alias：target 的 gateway/model/account 等属性变化不能依赖
-    # 派生 alias 的 provider/model 比较，否则改账号或执行器会被静默吞掉。
+    # The unified catalog is distinct from aliases: gateway/model/account target changes cannot rely on
+    # derived alias provider/model comparison, which would silently miss account or executor changes.
     target_changes: list[dict] = []
     running_target_rows = running.get("execution_targets")
     candidate_target_rows = candidate.get("execution_targets")
@@ -414,7 +414,7 @@ def _diff(running: dict, candidate: dict) -> dict:
             {"id": target_id, "before": before, "after": after, "changed": changed}
         )
 
-    # canonical pool 的成员是 target id，保留顺序并显式报告增删/换位。
+    # Canonical pools contain target IDs; retain order and explicitly report additions/removals/reordering.
     pool_changes: list[dict] = []
     running_pools = running.get("model_pools")
     candidate_pools = candidate.get("model_pools")
@@ -439,7 +439,7 @@ def _diff(running: dict, candidate: dict) -> dict:
             )
 
     result = {"providers": providers, "aliases": aliases}
-    # 保持旧配置的响应契约精简；canonical 字段仅在任一侧存在时出现。
+    # Keep legacy response contracts minimal; canonical fields appear only when either side has them.
     if isinstance(running.get("execution_targets"), list) or isinstance(
         candidate.get("execution_targets"), list
     ):
@@ -464,15 +464,15 @@ def _diff(running: dict, candidate: dict) -> dict:
     return result
 
 
-# --------------------------------------------------------------------------- 隔离校验
+# --------------------------------------------------------------------------- Isolated validation
 
 
 def _validate_candidate_with_loader(path: Path) -> None:
-    """在独立子进程里用当前仓库的 `GatewayConfig.load` 校验候选。
+    """Use the current repository `GatewayConfig.load` in an independent subprocess to validate candidates.
 
-    ⛔ 父进程绝不 `GatewayConfig.load(候选)`：loader 会把 `settings.env_file`
-    写进本进程的 `os.environ`，等于用「校验」污染运行中的网关。子进程只输出
-    一个白名单 code，stdout 之外的 stderr/异常/配置内容一概不读取、不返回。
+    The parent must never call `GatewayConfig.load(candidate)`because the loader writes `settings.env_file`
+    into this process `os.environ` and would contaminate the running gateway through validation. The child emits only
+    one whitelisted code; never read or return stderr, raw exceptions or configuration content.
     """
     try:
         proc = subprocess.run(
@@ -512,7 +512,7 @@ def _validate_candidate_with_loader(path: Path) -> None:
     raise ModelConfigError(*_VALIDATION_UNAVAILABLE)
 
 
-# --------------------------------------------------------------------------- 写锁
+# --------------------------------------------------------------------------- Write locks
 
 
 _LOCKS: dict[str, threading.Lock] = {}
@@ -520,7 +520,7 @@ _LOCKS_GUARD = threading.Lock()
 
 
 def _lock_for(path: Path) -> threading.Lock:
-    """同一个候选路径在进程内共用一把锁（与跨进程 flock 组合使用）。"""
+    """Share one in-process lock per candidate path, combined with cross-process flock."""
     key = str(Path(path).resolve())
     with _LOCKS_GUARD:
         lock = _LOCKS.get(key)
@@ -532,10 +532,10 @@ def _lock_for(path: Path) -> threading.Lock:
 
 @contextlib.contextmanager
 def candidate_lock(path: str | Path):
-    """候选路径的跨进程事务锁（flock），覆盖 read/revision/check/validate/replace。
+    """Cross-process candidate transaction lock covering read/revision/check/validate/replace.
 
-    锁文件固定为**同目录**的 `<candidate.name>.lock`，权限 0600；不引入任何
-    额外 registry。后续 CPA prepare 可直接复用它来保护同一条候选路径。
+    The lock file is fixed in the same directory as `<candidate.name>.lock` with mode 0600; no additional
+    registry is introduced. CPA prepare can reuse it to protect the same candidate path.
     """
     resolved = Path(path).resolve()
     lock_path = resolved.with_name(resolved.name + ".lock")
@@ -544,7 +544,7 @@ def candidate_lock(path: str | Path):
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     except OSError:
         raise ModelConfigError(
-            500, "候选锁文件无法创建，请检查目录权限后重试"
+            500, "Cannot create candidate lock file; check directory permissions and retry"
         ) from None
     try:
         try:
@@ -552,7 +552,7 @@ def candidate_lock(path: str | Path):
             fcntl.flock(fd, fcntl.LOCK_EX)
         except OSError:
             raise ModelConfigError(
-                500, "候选锁获取失败，请稍后重试"
+                500, "Cannot acquire candidate lock; retry later"
             ) from None
         yield
     finally:
@@ -562,15 +562,15 @@ def candidate_lock(path: str | Path):
             os.close(fd)
 
 
-# --------------------------------------------------------------------------- 存储
+# --------------------------------------------------------------------------- Storage
 
 
 class ModelCandidateStore:
-    """候选 YAML 的只读视图 + 带 CAS 的增删。
+    """Read-only candidate YAML view with CAS-protected edits.
 
-    :param path: 候选路径；默认与运行配置同目录的 `providers.candidate.yaml`
-    :param source_path: `GatewayConfig.source_path`（运行配置）。候选不存在时
-        以它为**只读基线**展示/修改，绝不写回它。
+    :param path: Candidate path, defaulting beside running configuration in `providers.candidate.yaml`
+    :param source_path: `GatewayConfig.source_path`(running configuration). If no candidate exists,
+        use that read-only baseline for display/editing without ever writing back to it.
     """
 
     def __init__(
@@ -583,31 +583,31 @@ class ModelCandidateStore:
                      self.source_path.with_name("providers.candidate.yaml") if self.source_path else
                      DEFAULT_CANDIDATE_PATH)
 
-    # ---------------------------------------------------------------- 读
+    # ---------------------------------------------------------------- Reading
 
     def _read_bytes(self) -> tuple[bytes, bool]:
-        """返回 (字节, 是否来自运行配置)。
+        """Return (bytes, whether sourced from running configuration).
 
-        候选不存在时从 `source_path` 只读初始化 —— GET 与轮询**绝不**因此写盘。
+        When no candidate exists, initialize read-only from `source_path` ; GET and polling never write to disk.
         """
         try:
             return self.path.read_bytes(), False
         except FileNotFoundError:
             pass
         except OSError:
-            # 白名单消息：异常原文可能带内部路径/权限细节，不对外返回。
+            # Whitelisted messages: raw exceptions may expose internal paths or permission details.
             raise ModelConfigError(
-                500, "候选配置读取失败，请检查文件权限与磁盘后重试"
+                500, "Cannot read candidate configuration; check file permissions and disk, then retry"
             ) from None
         if self.source_path is None:
             raise ModelConfigError(
-                503, "候选配置不存在，且当前进程没有可初始化的源配置"
+                503, "Candidate configuration is absent and this process has no source configuration for initialization"
             )
         try:
             return self.source_path.read_bytes(), True
         except OSError:
             raise ModelConfigError(
-                500, "运行配置读取失败，请检查文件权限后重试"
+                500, "Cannot read running configuration; check file permissions and retry"
             ) from None
 
     @staticmethod
@@ -616,23 +616,23 @@ class ModelCandidateStore:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             raise ModelConfigError(
-                422, "候选配置不是 UTF-8，请以 UTF-8 编码保存后重试"
+                422, "Candidate configuration is not UTF-8; save it as UTF-8 and retry"
             ) from None
         try:
             raw = yaml.safe_load(text)
         except yaml.YAMLError:
-            # ⛔ 不回 PyYAML 原文：它可能带出错源码行（base_url/token）。
+            # Never return raw PyYAML errors, which may expose source lines containing base_url/token.
             raise ModelConfigError(
-                422, "候选配置 YAML 无法解析，请检查缩进、锚点与引号后重试"
+                422, "Cannot parse candidate YAML; check indentation, anchors and quotes, then retry"
             ) from None
         if raw is None:
             raw = {}
         if not isinstance(raw, dict):
-            raise ModelConfigError(422, "候选配置顶层必须是 mapping")
+            raise ModelConfigError(422, "Candidate configuration root must be a mapping")
         return raw
 
     def describe(self, running: dict) -> dict:
-        """返回看板/写接口共用的非机密视图。"""
+        """Return the non-secret view shared by dashboard and write endpoints."""
         data, from_live = self._read_bytes()
         revision = hashlib.sha256(data).hexdigest()
         try:
@@ -667,51 +667,51 @@ class ModelCandidateStore:
         }
 
     def set_native_bridge(self, running: dict, enabled: object, revision: object) -> dict:
-        """只写明确的桥接开关候选；不安装插件、认证或执行模型任务。"""
+        """Write only an explicit candidate bridge switch; no plugin installation, authentication or model tasks."""
         if type(enabled) is not bool:
-            _fail(422, "enabled 必须是布尔值")
+            _fail(422, "enabled must be a boolean")
         with _lock_for(self.path), candidate_lock(self.path):
             raw = self._begin_write(revision)
             settings = raw.get("settings") or {}
             if not isinstance(settings, dict):
-                _fail(422, "settings 必须是 mapping")
+                _fail(422, "settings must be a mapping")
             raw["settings"] = {**settings, "native_claude_bridge": enabled}
             self._commit(raw)
         return self.describe(running)
 
     def set_backend_plugin(self, running: dict, plugin: object, enabled: object, revision: object) -> dict:
-        """只登记受支持后端的启停候选，不管理外部服务或复制账号凭据。"""
+        """Register supported backend enable/disable candidates only; never manage external services or copy account credentials."""
         if plugin != "seatmux" or type(enabled) is not bool:
-            _fail(422, "只支持 seatmux 和布尔 enabled")
+            _fail(422, "Only seatmux and boolean enabled are supported")
         with _lock_for(self.path), candidate_lock(self.path):
             raw = self._begin_write(revision)
             if enabled and not isinstance(raw.get("external_sub"), dict):
-                _fail(422, "请先显式配置独立 SeatMux 的 external_sub 安装路径；不会自动安装或猜测凭据目录")
+                _fail(422, "Explicitly configure the independent SeatMux external_sub installation path first; never auto-install or guess credential directories")
             plugins = raw.get("backend_plugins") or {}
             if not isinstance(plugins, dict):
-                _fail(422, "backend_plugins 必须是 mapping")
+                _fail(422, "backend_plugins must be a mapping")
             raw["backend_plugins"] = {**plugins, "seatmux": {"enabled": enabled}}
             self._commit(raw)
         return self.describe(running)
 
-    # ---------------------------------------------------------------- 写
+    # ---------------------------------------------------------------- Writing
 
     def _begin_write(self, revision: object) -> dict:
-        """CAS 检查 + 解析。调用方必须已持有该路径的锁。"""
+        """Check CAS and parse; caller must already hold the path lock."""
         wanted = _validate_revision(revision)
         data, _ = self._read_bytes()
         current = hashlib.sha256(data).hexdigest()
         if wanted != current:
             _fail(
                 409,
-                "候选 revision 冲突：候选已被其他修改，请刷新后重试",
+                "Candidate revision conflict: another writer changed the candidate; refresh and retry",
             )
         return self._parse(data)
 
     def _providers(self, raw: dict) -> dict:
         providers = raw.get("providers")
         if not isinstance(providers, dict):
-            _fail(422, "候选配置缺少 providers mapping")
+            _fail(422, "Candidate configuration lacks a providers mapping")
         return providers
 
     def add(
@@ -722,10 +722,10 @@ class ModelCandidateStore:
         alias: object,
         revision: object,
     ) -> dict:
-        """添加 {provider, model}，并把 alias 作为**显式消费者**接上。
+        """Add {provider, model}and connect an alias as its explicit consumer.
 
-        alias 可以是新名字，也可以是已存在的 alias（追加且去重）。
-        ⛔ 不会自动把新模型塞进 Superior/Subordinate 等现有池。
+        Aliases may be new or existing, with deduplicated append.
+        Never automatically add a new model to existing Superior/Subordinate pools.
         """
         _validate_name("provider", provider)
         _validate_name("model", model)
@@ -737,27 +737,27 @@ class ModelCandidateStore:
             providers_raw = self._providers(raw)
             spec_raw = providers_raw.get(provider)
             if spec_raw is None:
-                _fail(404, f"未知 provider：{provider}")
+                _fail(404, f"Unknown provider:{provider}")
             if not isinstance(spec_raw, dict):
-                _fail(422, f"provider {provider} 的配置不是 mapping")
+                _fail(422, f"provider {provider} configuration is not a mapping")
 
             models_raw = spec_raw.get("models")
             if models_raw is not None and not isinstance(models_raw, dict):
-                _fail(422, f"provider {provider} 的 models 必须是 mapping")
+                _fail(422, f"provider {provider} models must be a mapping")
             models = (
                 {} if models_raw is None else dict(models_raw)
             )
             if model in models:
-                _fail(409, f"模型已存在：{provider}/{model}")
+                _fail(409, f"Model already exists:{provider}/{model}")
 
             aliases_raw = raw.get("model_aliases")
             if aliases_raw is not None and not isinstance(aliases_raw, dict):
-                _fail(422, "候选配置的 model_aliases 必须是 mapping")
+                _fail(422, "Candidate model_aliases must be a mapping")
             aliases = (
                 {} if aliases_raw is None else dict(aliases_raw)
             )
-            # canonical 目录会由 loader 派生 pool/target alias；手工写同名
-            # alias 会让配置无法确定唯一来源，必须在 copy-on-write 前明确拒绝。
+            # Loader derives pool/target aliases from the canonical catalog; manually writing the same
+            # alias makes ownership ambiguous and must be rejected before copy-on-write.
             derived_aliases: set[str] = set()
             pools_raw = raw.get("model_pools")
             if isinstance(pools_raw, dict):
@@ -774,21 +774,21 @@ class ModelCandidateStore:
                     ):
                         derived_aliases.add(target_alias(target_id))
             if alias in derived_aliases:
-                _fail(409, f"alias {alias} 由统一执行目录派生，不能手工写入")
+                _fail(409, f"alias {alias} is derived from the unified execution catalog and cannot be written manually")
 
             targets_raw = aliases.get(alias)
             if targets_raw is not None:
                 if not isinstance(targets_raw, list):
-                    _fail(422, f"alias {alias} 的目标必须是列表")
+                    _fail(422, f"alias {alias} targets must be a list")
                 if any(
                     _target_matches(item, provider, model)
                     for item in targets_raw
                 ):
-                    _fail(409, f"alias {alias} 已指向 {provider}/{model}")
+                    _fail(409, f"alias {alias} already points to {provider}/{model}")
 
-            # 所有重复检查都已通过，才做 copy-on-write 并落结构。
-            # YAML 锚点会让多个 provider/alias 共享同一个 mapping/list；只复制
-            # 被选中的这一层，未选中的池与渠道保持原对象、原值不变。
+            # Perform copy-on-write and structural updates only after every duplicate check passes.
+            # YAML anchors may share a mapping/list across providers/aliases; copy only
+            # the selected layer, leaving unselected pools and channels on original objects and values.
             providers = dict(providers_raw)
             raw["providers"] = providers
             spec = dict(spec_raw)
@@ -814,11 +814,11 @@ class ModelCandidateStore:
         model: object,
         revision: object,
     ) -> dict:
-        """删除指定 provider/model，并清掉所有 alias 对它的引用。
+        """Delete the specified provider/model and remove its references from all aliases.
 
-        空 alias 直接删除；如果删完候选不再有任何合法模型/alias，
-        `GatewayConfig.load` 会拒绝 ⇒ 422 且候选字节不变。
-        ⛔ 只按 provider id 精确定位，不影响同名模型的其他 provider。
+        Delete empty aliases; if this leaves no legal model/alias,
+        `GatewayConfig.load` reject with 422 and preserve candidate bytes.
+        Match provider ID exactly; other providers with the same model name remain unaffected.
         """
         _validate_name("provider", provider)
         _validate_name("model", model)
@@ -829,20 +829,20 @@ class ModelCandidateStore:
             providers_raw = self._providers(raw)
             spec_raw = providers_raw.get(provider)
             if spec_raw is None:
-                _fail(404, f"未知 provider：{provider}")
+                _fail(404, f"Unknown provider:{provider}")
             if not isinstance(spec_raw, dict):
-                _fail(422, f"provider {provider} 的配置不是 mapping")
+                _fail(422, f"provider {provider} configuration is not a mapping")
             models_raw = spec_raw.get("models")
             if not isinstance(models_raw, dict) or model not in models_raw:
-                _fail(404, f"模型不存在：{provider}/{model}")
+                _fail(404, f"Model does not exist:{provider}/{model}")
 
             aliases_raw = raw.get("model_aliases")
             if aliases_raw is not None and not isinstance(aliases_raw, dict):
-                _fail(422, "候选配置的 model_aliases 必须是 mapping")
+                _fail(422, "Candidate model_aliases must be a mapping")
 
-            # execution_targets 是统一目录的身份引用，不像普通 alias 那样
-            # 可以随删除模型一起清理；否则会留下 target 指向不存在模型的配置，
-            # 并在发布时才以含糊的 schema 错误失败。
+            # execution_targets are catalog identity references, unlike ordinary aliases:
+            # deleting them alongside models would leave targets referencing missing models and
+            # fail later at publication with an ambiguous schema error.
             targets_declared = raw.get("execution_targets")
             if isinstance(targets_declared, dict):
                 refs = sorted(
@@ -855,11 +855,11 @@ class ModelCandidateStore:
                 if refs:
                     _fail(
                         409,
-                        f"模型 {provider}/{model} 仍被统一执行目标引用：{', '.join(refs)}；"
-                        "请先移除或改指向该 target 后重试",
+                        f"Model {provider}/{model} is still referenced by unified execution targets:{', '.join(refs)};"
+                        "remove or retarget that target first, then retry",
                     )
 
-            # 同 add：只复制会真正被改写的节点，共享锚点的其他引用保持不变。
+            # As with add, copy only nodes actually changed; other references sharing anchors remain intact.
             providers = dict(providers_raw)
             raw["providers"] = providers
             spec = dict(spec_raw)
@@ -874,14 +874,14 @@ class ModelCandidateStore:
                 for name in list(aliases.keys()):
                     targets = aliases[name]
                     if not isinstance(targets, list):
-                        _fail(422, f"alias {name} 的目标必须是列表")
+                        _fail(422, f"alias {name} targets must be a list")
                     kept = [
                         item
                         for item in targets
                         if not _target_matches(item, provider, model)
                     ]
                     if len(kept) == len(targets):
-                        continue  # 未选中：保留原共享 list，不重写
+                        continue  # Unselected: preserve the original shared list without rewriting it.
                     if kept:
                         aliases[name] = kept
                     else:
@@ -892,17 +892,17 @@ class ModelCandidateStore:
 
     def add_execution_target(self, running: dict, target_id: object,
                              target: object, revision: object) -> dict:
-        """登记公开执行目标；复用原候选锁、CAS 与隔离 loader，不接收认证材料。"""
+        """Register public execution targets using existing candidate lock, CAS and isolated loader; accept no authentication material."""
         _validate_name("target", target_id)
         if not isinstance(target, dict) or set(target) != {"agent", "gateway", "model", "account", "provider"}:
-            _fail(422, "target 须恰好包含 agent/gateway/model/account/provider；不能提交凭据")
+            _fail(422, "target must contain exactly agent/gateway/model/account/provider; credentials are forbidden")
         with _lock_for(self.path), candidate_lock(self.path):
             raw = self._begin_write(revision)
             declared = raw.get("execution_targets") or {}
             if not isinstance(declared, dict):
-                _fail(422, "execution_targets 必须是 mapping")
+                _fail(422, "execution_targets must be a mapping")
             if target_id in declared:
-                _fail(409, "执行目标 ID 已存在；不会覆盖现有目标")
+                _fail(409, "Execution target ID already exists; existing targets are never overwritten")
             raw["execution_targets"] = {**declared, target_id: target}
             raw.setdefault("model_pools", {})
             self._commit(raw)
@@ -915,21 +915,21 @@ class ModelCandidateStore:
         targets: object,
         revision: object,
     ) -> dict:
-        """整体替换一个角色池 alias 的**有序**成员序列。
+        """Replace the entire ordered member sequence of one role-pool alias.
 
-        只允许 `agentos-superior` / `agentos-subordinate` 两个角色池：
-          · 不新增/删除 provider 模型，只把池指向**候选里已登记**的模型；
-          · 不改另一个池、其它 alias、provider 定义或运行中配置；
-          · 目标必须存在且能接 Anthropic 请求：原生 adapter / protocols 入口 / 显式翻译；
-            与运行时 outbound_for 共用协议判据，不绕过路由能力或付费闸门；
-          · 非空、无重复；最后成员不可删由「空列表 422」保证。
+        Allow only `agentos-superior` / `agentos-subordinate` the two role pools:
+          · Do not add/delete provider models; point only to models already registered in candidates;
+          · Never change the other pool, other aliases, provider definitions or running configuration;
+          · Targets must exist and accept Anthropic via native adapter, protocols endpoint or explicit translation;
+            reuse runtime outbound_for protocol criteria without bypassing capability or spending gates;
+          · Require nonempty unique members; an empty-list 422 prevents removal of the last member.
         """
         if not isinstance(pool, str) or not pool:
-            _fail(422, "pool 必须是非空字符串")
+            _fail(422, "pool must be a nonempty string")
         if pool not in ROLE_POOL_ALIASES:
-            _fail(404, f"未知模型池：{pool}")
+            _fail(404, f"Unknown model pool:{pool}")
         if not isinstance(targets, list) or not targets:
-            _fail(422, "targets 必须是非空有序列表")
+            _fail(422, "targets must be a nonempty ordered list")
 
         with _lock_for(self.path), candidate_lock(self.path):
             raw = self._begin_write(revision)
@@ -939,20 +939,20 @@ class ModelCandidateStore:
                     or (isinstance(raw.get("execution_targets"), dict)
                         and all(isinstance(item, str) for item in targets)
                         and pool not in (raw.get("model_aliases") or {}))):
-                # 新建或编辑 canonical 池；已有 legacy alias 不隐式迁移。
+                # Create/edit canonical pools without implicitly migrating existing legacy aliases.
                 if not isinstance(targets, list) or not targets:
-                    _fail(422, "targets 必须是非空有序目标 id 列表")
+                    _fail(422, "targets must be a nonempty ordered target-ID list")
                 for index, item in enumerate(targets):
                     if not isinstance(item, str) or not item:
-                        _fail(422, f"targets[{index}] 必须是 execution_targets 的 id")
+                        _fail(422, f"targets[{index}] must be an execution_targets ID")
                 if len(set(targets)) != len(targets):
-                    _fail(422, "targets 中存在重复目标 id")
+                    _fail(422, "targets contains duplicate target IDs")
                 declared = raw.get("execution_targets")
                 if not isinstance(declared, dict):
-                    _fail(422, "候选缺少 execution_targets，不能编辑统一池")
+                    _fail(422, "Candidate lacks execution_targets; unified pool cannot be edited")
                 for item in targets:
                     if item not in declared:
-                        _fail(404, f"未知执行目标：{item}")
+                        _fail(404, f"Unknown execution target:{item}")
                 pools = dict(pools_raw or {})
                 pools[pool] = list(targets)
                 raw["model_pools"] = pools
@@ -964,54 +964,54 @@ class ModelCandidateStore:
             seen: set[tuple[str, str]] = set()
             for index, target in enumerate(targets):
                 if not isinstance(target, dict) or set(target.keys()) != {"provider", "model"}:
-                    _fail(422, f"targets[{index}] 必须恰好包含 provider 与 model")
+                    _fail(422, f"targets[{index}] must contain exactly provider and model")
                 provider, model = target["provider"], target["model"]
                 _validate_name("provider", provider)
                 _validate_name("model", model)
                 assert isinstance(provider, str) and isinstance(model, str)
                 pair = (provider, model)
                 if pair in seen:
-                    _fail(422, f"targets 中存在重复成员：{provider}/{model}")
+                    _fail(422, f"targets contains a duplicate member:{provider}/{model}")
                 seen.add(pair)
                 normalized.append(pair)
 
             aliases_raw = raw.get("model_aliases")
             if not isinstance(aliases_raw, dict):
                 if aliases_raw is None:
-                    _fail(404, f"未知模型池：{pool}")
-                _fail(422, "候选配置的 model_aliases 必须是 mapping")
+                    _fail(404, f"Unknown model pool:{pool}")
+                _fail(422, "Candidate model_aliases must be a mapping")
             if pool not in aliases_raw:
-                _fail(404, f"未知模型池：{pool}")
+                _fail(404, f"Unknown model pool:{pool}")
             if not isinstance(aliases_raw[pool], list):
-                _fail(422, f"模型池 {pool} 的配置必须是列表")
+                _fail(422, f"Model pool {pool} configuration must be a list")
 
-            # 先逐目标验证「候选里确实有这个模型」，再做任何结构写入。
+            # Validate every target exists in candidates before any structural write.
             for provider, model in normalized:
                 spec_raw = providers_raw.get(provider)
                 if spec_raw is None:
-                    _fail(404, f"未知 provider：{provider}")
+                    _fail(404, f"Unknown provider:{provider}")
                 if not isinstance(spec_raw, dict):
-                    _fail(422, f"provider {provider} 的配置不是 mapping")
+                    _fail(422, f"provider {provider} configuration is not a mapping")
                 models_raw = spec_raw.get("models")
                 if not isinstance(models_raw, dict) or model not in models_raw:
-                    _fail(404, f"模型不存在：{provider}/{model}")
+                    _fail(404, f"Model does not exist:{provider}/{model}")
                 try:
                     spec = _parse_provider(provider, spec_raw)
                 except (ConfigError, KeyError, TypeError, ValueError, OverflowError):
-                    # 与独立 loader 一样只回白名单消息，异常可能带候选中的敏感值。
+                    # Return only whitelisted messages, as the isolated loader does; exceptions may expose sensitive candidate values.
                     raise ModelConfigError(
                         422,
-                        f"provider {provider} 的配置无效；请检查模型、用量及数值字段后重试",
+                        f"provider {provider} configuration is invalid; check models, usage and numeric fields, then retry",
                     ) from None
                 if outbound_for(spec, PROTOCOL_ANTHROPIC) is None:
                     _fail(
                         422,
-                        f"provider {provider} 不支持 Anthropic 协议；需要 anthropic adapter、"
-                        "protocols.anthropic 原生入口或显式 translate: true",
+                        f"provider {provider} does not support Anthropic; requires an anthropic adapter,"
+                        "native protocols.anthropic endpoint or explicit translate: true",
                     )
 
-            # copy-on-write：只替换目标池这一条 list，其它 alias 保持原对象/原值。
-            # YAML 锚点可能让两个 alias 共享同一个 list；绝不能原地 append/清空。
+            # Copy-on-write replaces only this target-pool list, preserving other alias objects and values.
+            # YAML anchors may share one list across aliases; never append/clear it in place.
             aliases = dict(aliases_raw)
             raw["model_aliases"] = aliases
             aliases[pool] = [
@@ -1022,7 +1022,7 @@ class ModelCandidateStore:
             self._commit(raw)
         return self.describe(running)
 
-    # ---------------------------------------------------------------- 原子落盘
+    # ---------------------------------------------------------------- Atomic persistence
 
     def _commit(self, raw: dict) -> None:
         text = yaml.safe_dump(
@@ -1035,18 +1035,18 @@ class ModelCandidateStore:
         self._validate_and_replace(text)
 
     def _validate_and_replace(self, text: str) -> None:
-        """临时文件 → GatewayConfig.load 校验 → os.replace 原子替换。
+        """Temporary file → GatewayConfig.load validation → atomic os.replace.
 
-        被校验的字节就是最终落盘的字节；失败时只删自己的临时文件，
-        原候选一个字节都不动。临时文件 0600（候选里按不变量本就没有 key，
-        但这层仍然加到权限上，避免以后有人往里塞凭据）。
+        The exact bytes validated are persisted; failures delete only this operation temporary file,
+        leaving every original candidate byte unchanged. Temporary files use 0600 even though candidates
+        contain no keys by invariant, protecting against future accidental credential additions.
         """
         parent = self.path.parent
         try:
             parent.mkdir(parents=True, exist_ok=True)
         except OSError:
             raise ModelConfigError(
-                500, "候选目录无法创建，请检查路径权限后重试"
+                500, "Cannot create candidate directory; check path permissions and retry"
             ) from None
 
         tmp: tempfile.NamedTemporaryFile | None = None
@@ -1075,7 +1075,7 @@ class ModelCandidateStore:
             raise
         except OSError:
             raise ModelConfigError(
-                500, "候选写入失败，请检查磁盘空间与目录权限后重试"
+                500, "Cannot write candidate; check disk space and directory permissions, then retry"
             ) from None
         finally:
             if tmp is not None and not tmp.closed:

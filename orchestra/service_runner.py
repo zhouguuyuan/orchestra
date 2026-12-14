@@ -1,4 +1,4 @@
-"""常驻服务的显式首次配置模式；空白控制台不是可执行模型配置。"""
+"""Explicit resident-service first-configuration mode; a blank console is not executable model configuration."""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +16,7 @@ def load_configuration(path, *, setup_mode=False):
     try:
         return GatewayConfig.load(path), False
     except ConfigError:
-        # 只为部署器确切生成的空白配置提供控制台。任何其他坏配置都保留原错误。
+        # Serve setup only for the exact deployer-generated blank config; preserve all other configuration errors.
         raw = yaml.safe_load(Path(path).read_text())
         if not setup_mode or raw != EMPTY_CONFIGURATION:
             raise
@@ -29,7 +29,7 @@ def main(argv=None):
     parser.add_argument("--ledger", type=Path, required=True)
     parser.add_argument("--host", choices=["127.0.0.1"], default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--setup-mode", action="store_true", help="仅允许确切的空白配置启动首次设置控制台，不启用模型")
+    parser.add_argument("--setup-mode", action="store_true", help="Only the exact blank configuration may start the first-setup console; no models enabled")
     args = parser.parse_args(argv)
     cfg, setup_only = load_configuration(args.config, setup_mode=args.setup_mode)
     from .app import create_app

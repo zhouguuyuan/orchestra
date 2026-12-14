@@ -434,7 +434,7 @@ def test_active_counts_and_expired_binding_window(temp_db_path: Path) -> None:
     c_new = affinity.select("s_new", group, "m", accounts, now=now)
     assert c_new.prefix in ("acc_1", "acc_2")
 
-    # But s_old returning at t = now still gets its bound acc_1 ("老 session 不搬家")
+    # But s_old returning at t = now still gets its bound acc_1 ("Do not move the old session")
     c_old_resumed = affinity.select("s_old", group, "m", accounts, now=now + 1)
     assert c_old_resumed.prefix == "acc_1"
 

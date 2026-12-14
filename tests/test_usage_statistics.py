@@ -1,4 +1,4 @@
-"""最近请求的未知用量不能在统计 API 冒充实测零命中。"""
+"""Unknown recent-request usage must not appear as a measured zero cache hit in the statistics API."""
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +41,7 @@ def test_unknown_usage_is_not_a_measured_zero_cache_ratio(gateway):
     assert gateway.ledger.request_records()[0]["payload"]["usage_known"] is False
     assert gateway.records[-1].usage == {
         "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-    }, "保留旧内存计数字典，仅通过新标记消歧"
+    }, "Preserve legacy in-memory counters; disambiguate only through the new marker"
 
 
 def test_actual_zero_usage_is_known_but_ratio_without_input_is_undefined(gateway):

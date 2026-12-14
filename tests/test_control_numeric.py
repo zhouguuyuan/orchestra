@@ -1,4 +1,4 @@
-"""控制面配置必须在进入等待／告警线程前拒绝非有限数值。"""
+"""Reject nonfinite control-plane numbers before starting wait/alert threads."""
 from __future__ import annotations
 
 import math

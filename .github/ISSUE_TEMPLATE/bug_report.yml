@@ -1,35 +1,35 @@
-name: Bug report / 问题反馈
+name: Bug report
 description: Report a reproducible execution, configuration, or routing problem.
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for helping improve Orchestra. English and 简体中文 are welcome.
+        Thanks for helping improve Orchestra.
         Keep provider secrets, personal account identifiers, private tasks, and ledgers out of this report. For sensitive security issues, check the Security tab for private reporting options before posting publicly.
   - type: textarea
     id: environment
     attributes:
-      label: Environment / 运行环境
+      label: Environment
       description: Include OS, Python, Orchestra and native CLI versions, deployment mode, and selected channel. Describe targets without credentials or account identifiers.
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
-      label: Minimal reproduction / 最小复现
+      label: Minimal reproduction
       description: Give the commands or steps and a minimal sanitized configuration. Say whether you inspected a plan or actually started execution, and whether the backend was synthetic or real.
     validations:
       required: true
   - type: textarea
     id: outcome
     attributes:
-      label: Expected and actual result / 预期与实际结果
+      label: Expected and actual result
       description: Include the observed error and any known task side effects. Distinguish configuration, login, quota, and task completion.
     validations:
       required: true
   - type: textarea
     id: diagnostics
     attributes:
-      label: Sanitized diagnostics / 脱敏诊断
+      label: Sanitized diagnostics
       description: Optional short error or dispatch-plan excerpt. Never attach live provider configuration, private ledger data, or an entire session transcript.
       render: text

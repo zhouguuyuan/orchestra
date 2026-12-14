@@ -1,4 +1,4 @@
-"""外部 Sub 的本机契约：fake SeatMux，不登录、不联网、不消耗真实模型额度。"""
+"""Local external Sub contract: fake SeatMux, no sign-in, networking, or real model quota use."""
 import asyncio
 import json
 import signal
@@ -28,7 +28,7 @@ def fake(tmp_path):
     executable = tmp_path / "seatmux"
     result = {
         "agent": "antigravity", "account": "synthetic-account", "model": MODEL,
-        "status": "success", "response": "独立任务已完成", "native_exit_code": 0,
+        "status": "success", "response": "Independent task completed", "native_exit_code": 0,
         "usage": {"input_tokens": 11, "output_tokens": 7}, "error": None,
         "duration_seconds": 0.1,
     }
@@ -49,7 +49,7 @@ def fake(tmp_path):
 
 def test_fixed_argv_stdin_and_honest_receipt(fake):
     spec, cwd, original = fake
-    prompt = "独立任务；不把正文放进argv"
+    prompt = "Independent task; never put the body in argv"
     result, code, diagnostic = run_external_sub(spec, prompt, str(cwd))
     assert code == 0 and result["status"] == "success"
     assert result["requested_model"] == MODEL and result["served_model"] is None
@@ -68,7 +68,7 @@ def test_native_reported_served_model_survives_gateway_metadata(fake):
     spec, cwd, original = fake
     native = {**original, "served_model": "reported-native-model"}
     (cwd / "result.json").write_text(json.dumps(native))
-    result, code, _ = run_external_sub(spec, "只保留原生明确返回的模型证据", str(cwd))
+    result, code, _ = run_external_sub(spec, "Keep only model evidence explicitly returned by the native client", str(cwd))
     assert code == 0 and result["status"] == "success"
     assert result["requested_model"] == MODEL
     assert result["served_model"] == native["served_model"]
@@ -80,12 +80,12 @@ def test_native_reported_served_model_survives_gateway_metadata(fake):
 def test_explicit_tool_permissions_reach_seatmux_without_changing_default(fake):
     spec, cwd, _ = fake
     granted = replace(spec, allowed_tools=("run_shell_command", "view_file"))
-    result, code, _ = run_external_sub(granted, "任务", str(cwd))
+    result, code, _ = run_external_sub(granted, "Task", str(cwd))
     assert code == 0 and result["status"] == "success"
     argv = json.loads((cwd / "argv.json").read_text())
     assert argv[-4:] == ["--allow-tool", "run_shell_command", "--allow-tool", "view_file"]
     assert spec.allowed_tools == ()
-    result, code, _ = run_external_sub(spec, "任务", str(cwd))
+    result, code, _ = run_external_sub(spec, "Task", str(cwd))
     assert code == 0 and "--allow-tool" not in json.loads((cwd / "argv.json").read_text())
 
 
@@ -95,23 +95,23 @@ def test_invalid_tool_grants_fail_before_spawning(fake, monkeypatch, tools):
     spec, cwd, _ = fake
 
     def forbidden(*args, **kwargs):
-        pytest.fail("非法授权不得启动任务")
+        pytest.fail("Invalid grants must not start a task")
 
     monkeypatch.setattr(subprocess, "Popen", forbidden)
-    result, code, _ = run_external_sub(replace(spec, allowed_tools=tools), "任务", str(cwd))
+    result, code, _ = run_external_sub(replace(spec, allowed_tools=tools), "Task", str(cwd))
     assert code == 2 and result["error"]["code"] == "invalid_allowed_tools"
     assert result["native_started"] is False
 
 
 @pytest.mark.parametrize("change", [
-    {"status": "error", "error": {"code": "auth_required", "message": "需要登录"}},
+    {"status": "error", "error": {"code": "auth_required", "message": "Sign-in required"}},
     {"model": "not-hydrogen"}, {"agent": "wrong"}, {"native_exit_code": 1}, {"native_exit_code": False},
     {"response": " "}, {"account": None},
 ])
 def test_invalid_success_never_passes_or_replays(fake, change):
     spec, cwd, original = fake
     (cwd / "result.json").write_text(json.dumps({**original, **change}))
-    result, code, _ = run_external_sub(spec, "任务", str(cwd))
+    result, code, _ = run_external_sub(spec, "Task", str(cwd))
     assert code == 1 and result["status"] == "error"
     assert result["error"]["code"] == change.get("error", {}).get("code", "external_sub_failed")
 
@@ -120,14 +120,14 @@ def test_invalid_success_never_passes_or_replays(fake, change):
 def test_bad_json_is_failure(fake, body):
     spec, cwd, _ = fake
     (cwd / "result.json").write_text(body)
-    result, code, _ = run_external_sub(spec, "任务", str(cwd))
+    result, code, _ = run_external_sub(spec, "Task", str(cwd))
     assert code == 1 and result["error"]["code"] == "invalid_result"
 
 
 def test_nonzero_exit_is_failure_even_if_json_says_success(fake):
     spec, cwd, _ = fake
     (cwd / "exit.txt").write_text("9")
-    result, code, _ = run_external_sub(spec, "任务", str(cwd))
+    result, code, _ = run_external_sub(spec, "Task", str(cwd))
     assert code == 1 and result["seatmux_exit_code"] == 9
     assert result["status"] == "error"
 
@@ -135,12 +135,12 @@ def test_nonzero_exit_is_failure_even_if_json_says_success(fake):
 def test_missing_executable_config_prompt_and_workspace(fake):
     spec, cwd, _ = fake
     for target in ("/", str(cwd.parent), spec.home):
-        result, code, _ = run_external_sub(spec, "任务", target)
+        result, code, _ = run_external_sub(spec, "Task", target)
         assert code == 2 and result["error"]["code"] == "invalid_cwd"
-    missing = run_external_sub(None, "任务", str(cwd))[0]
+    missing = run_external_sub(None, "Task", str(cwd))[0]
     assert missing["error"]["code"] == "not_configured" and missing["native_started"] is False
     assert run_external_sub(spec, "", str(cwd))[1] == 2
-    unavailable = run_external_sub(replace(spec, executable="/missing/seatmux"), "任务", str(cwd))[0]
+    unavailable = run_external_sub(replace(spec, executable="/missing/seatmux"), "Task", str(cwd))[0]
     assert unavailable["error"]["code"] == "seatmux_unavailable" and unavailable["native_started"] is False
     assert not (cwd / "argv.json").exists()
 
@@ -149,10 +149,10 @@ def test_spawn_permission_denial_is_not_target_unavailability(fake, monkeypatch)
     spec, cwd, _ = fake
 
     def denied(*args, **kwargs):
-        raise PermissionError("执行未获授权")
+        raise PermissionError("Execution not authorized")
 
     monkeypatch.setattr(subprocess, "Popen", denied)
-    result, code, _ = run_external_sub(spec, "任务", str(cwd))
+    result, code, _ = run_external_sub(spec, "Task", str(cwd))
     assert code == 1 and result["native_started"] is False
     assert result["error"]["code"] == "permission_denied"
 
@@ -177,7 +177,7 @@ def test_timeout_stops_only_owned_process_and_does_not_replay(fake, monkeypatch)
 
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: Process())
     monkeypatch.setattr("orchestra.external_sub.os.killpg", lambda pid, sig: signals.append((pid, sig)))
-    result, code, _ = run_external_sub(spec, "任务", str(cwd))
+    result, code, _ = run_external_sub(spec, "Task", str(cwd))
     assert code == 124 and result["error"]["code"] == "timeout"
     assert result["seatmux_exit_code"] == -signal.SIGTERM
     assert len(calls) == 2 and signals == [(987654, signal.SIGTERM), (987654, signal.SIGKILL)]
@@ -211,7 +211,7 @@ def test_configured_permissions_reach_native_argv_without_cli_grants(fake, grant
            "timeout": 1, "allowed_tools": [grant]}
     configured = parse_external_sub(raw)
     assert configured.allowed_tools == (grant,)
-    result, code, _ = run_external_sub(configured, "新建源码搜索任务", str(cwd))
+    result, code, _ = run_external_sub(configured, "New source-search task", str(cwd))
     assert code == 0 and result["status"] == "success"
     assert json.loads((cwd / "argv.json").read_text())[-2:] == ["--allow-tool", grant]
     assert raw["allowed_tools"] == [grant]
@@ -262,7 +262,7 @@ def test_readonly_status_uses_seatmux_history_and_never_creates_state(fake):
     assert status["ready"] and status["served_model"] is None
     assert status["generation_verified"] is False
     assert status["recent_runs"][0]["status"] == "success"
-    assert "所有入口" in status["history_source"]
+    assert "all entry points" in status["history_source"]
     assert "executable" not in status and "home" not in status
 
 
@@ -281,13 +281,13 @@ def test_admin_status_is_readonly_and_dashboard_distinguishes_http(fake, tmp_pat
                     assert (await client.get(path)).headers["cache-control"] == "no-store"
                 assert response.json()["requested_model"] == MODEL
                 assert response.json()["error"] == "seatmux_state_unavailable"
-                assert (await client.post("/admin/external-sub", json={"prompt": "不允许HTTP执行"})).status_code == 405
+                assert (await client.post("/admin/external-sub", json={"prompt": "HTTP execution is not allowed"})).status_code == 405
         finally:
             await app.state.gateway.aclose()
 
     asyncio.run(check())
     html = get_dashboard_html()
-    assert "每个目标明确记录 agent、gateway、model、account" in html
+    assert "Each target explicitly records agent, gateway, model, and account" in html
     assert "fetch('/admin/external-sub', { cache: 'no-store' })" in html
     assert "box.textContent" in html
 
@@ -336,7 +336,7 @@ def test_official_quota_snapshots_are_readonly_and_honest(fake, monkeypatch, def
             snapshot["windows"][0]["remaining"] = float("nan")
         if defect != "missing":
             db.execute("INSERT INTO quotas VALUES('a','gemini',?)", ("{broken" if defect == "broken" else json.dumps(snapshot),))
-        # 禁用账号的满额快照不能把实际账号池涂成绿色。
+        # A full-quota snapshot from a disabled account must not make the actual account pool appear healthy.
         db.execute("INSERT INTO quotas VALUES('disabled','gemini',?)", (json.dumps(snapshot),))
     before = db_path.read_bytes()
     monkeypatch.setattr("orchestra.external_sub.time.time", lambda: 1000)
@@ -348,5 +348,5 @@ def test_official_quota_snapshots_are_readonly_and_honest(fake, monkeypatch, def
     assert status["quota"][expected + "_accounts"] == 1
     assert status["quota"]["best_headroom"] == (0.6 if expected == "fresh" else None)
     assert status["recent_runs"] == [] and status["served_model"] is None
-    assert "active" not in status  # 无模型的租约不构成 Hydrogen 活动证据。
+    assert "active" not in status  # A lease without a model is not evidence of Hydrogen activity.
     assert db_path.read_bytes() == before

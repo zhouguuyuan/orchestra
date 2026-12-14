@@ -1,4 +1,4 @@
-"""原生验收器隔离网关的资源所有权；假进程、真实临时 socket/file。"""
+"""Resource ownership for the native verifier’s isolated gateway; fake processes and real temporary sockets/files."""
 from __future__ import annotations
 
 import json
@@ -95,7 +95,7 @@ def test_gateway_setup_and_cleanup_never_leak_or_preserve_false_success(
             with pytest.raises(RuntimeError, match="synthetic client failed"):
                 native.run(tmp_path / "unused", output)
         elif failure == "cleanup":
-            with pytest.raises(RuntimeError, match="资源清理失败"):
+            with pytest.raises(RuntimeError, match="resource cleanup failed"):
                 native.run(tmp_path / "unused", output)
         else:
             assert native.run(tmp_path / "unused", output)["status"] == "success"
@@ -110,7 +110,7 @@ def test_gateway_setup_and_cleanup_never_leak_or_preserve_false_success(
                 assert "synthetic gateway cleanup failed" in receipt["cleanup_error"]
                 assert receipt["gateway_exit_code"] is None
     finally:
-        # 修前反例同样关闭自己保留的真实句柄，不把夹具泄漏留给后续测试。
+        # The pre-fix counterexample closes its retained handles too, avoiding fixture leaks into later tests.
         for sock in sockets:
             sock.close()
         for log in logs:

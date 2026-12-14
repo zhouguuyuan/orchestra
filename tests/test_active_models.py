@@ -1,9 +1,9 @@
-"""活动模型生命周期测试。
+"""Active model lifecycle tests.
 
-验证：
-1. 请求执行中在 stats()['active'] 中精确展示元数据，请求完成后自动清空；
-2. 流式响应阶段 phase 标记为 streaming，消费完成或提前 aclose 均清空活动状态且无额度预占残留；
-3. _ActiveStream 对异常、任务取消及显式 aclose 的回调保障与幂等性。
+Verify:
+1. In-flight request metadata appears exactly in stats()['active'and clears automatically after completion.
+2. Streaming phase is streaming; full consumption or early aclose clears active state without quota reservations.
+3. _ActiveStream callbacks are guaranteed/idempotent across errors, cancellation and explicit aclose.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from tests.test_empty_native_stream import (
 
 
 def test_active_model_non_stream_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """组 1：非流式请求在上游阻塞期间精确反映在 active 中，完成后活动清空。"""
+    """Group 1: blocked non-streaming requests appear accurately in active; completion clears them."""
     monkeypatch.setenv("TEST_KEY", "sk-test")
 
     entered = asyncio.Event()
@@ -88,7 +88,7 @@ def test_active_model_stream_lifecycle_and_aclose_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """组 2：流式响应进入 streaming 阶段，完整消费或未消费提前 aclose 均能清空活动调用且释放额度。"""
+    """Group 2: full stream consumption or early unconsumed aclose clears activity and releases quota."""
     monkeypatch.setenv("TEST_KEY", "sk-test")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -109,7 +109,7 @@ def test_active_model_stream_lifecycle_and_aclose_cleanup(
     )
 
     async def run() -> None:
-        # 1. 完整消费流式响应
+        # 1. Consume the complete stream.
         res1 = await gw.handle(
             "anthropic",
             _anthropic_body(True),
@@ -126,7 +126,7 @@ def test_active_model_stream_lifecycle_and_aclose_cleanup(
         assert len(chunks) > 0
         assert gw.stats()["active"] == []
 
-        # 2. 新请求未消费直接 aclose
+        # 2. Close a new request without consumption.
         res2 = await gw.handle(
             "anthropic",
             _anthropic_body(True),
@@ -147,7 +147,7 @@ def test_active_model_stream_lifecycle_and_aclose_cleanup(
 
 @pytest.mark.parametrize("close_method", ["error", "cancel", "explicit_aclose"])
 def test_active_stream_callback_and_idempotence(close_method: str) -> None:
-    """组 3：_ActiveStream 针对异常、取消及主动 aclose 保证回调只执行一次，且重复 aclose 幂等。"""
+    """Group 3: _ActiveStream calls back once on errors/cancel/aclose; repeated close is idempotent."""
     calls: list[int] = []
 
     def on_close() -> None:
@@ -165,7 +165,7 @@ def test_active_stream_callback_and_idempotence(close_method: str) -> None:
             with pytest.raises(RuntimeError, match="upstream error"):
                 await stream.__anext__()
             assert calls == [1]
-            # 再次显式关闭保持幂等
+            # Another explicit close remains idempotent.
             await stream.aclose()
             assert calls == [1]
 
@@ -206,7 +206,7 @@ def test_active_stream_callback_and_idempotence(close_method: str) -> None:
             assert calls == [1]
             assert closed_inner == [1]
 
-            # 重复关闭幂等
+            # Repeated close is idempotent.
             await stream.aclose()
             assert calls == [1]
 

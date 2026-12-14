@@ -1,4 +1,4 @@
-"""统一入口：双后端、事实字段、环境绑定、失败不重放和进程组清理。"""
+"""Unified entrypoint: two backends, fact fields, environment binding, no replay on failure and process-group cleanup."""
 from __future__ import annotations
 
 import io
@@ -124,11 +124,11 @@ time.sleep(60)
     assert code == 124 and result["error"]["code"] == "timeout"
     pid = int((tmp_path / "child.pid").read_text())
     status = Path(f"/proc/{pid}/status")
-    # 孤儿可能已被 init 回收，也可能暂为僵尸；不能仍在运行。
+    # An orphan may already be reaped or temporarily zombie, but must not remain active.
     try:
         state = status.read_text()
     except (FileNotFoundError, ProcessLookupError):
-        pass  # 读取期间已被init回收，同样满足不能仍在运行的断言。
+        pass  # Init reaped it during reading, also satisfying the inactive assertion.
     else:
         assert "State:\tZ" in state
 

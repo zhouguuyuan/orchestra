@@ -1,4 +1,4 @@
-"""原生验收代理的 SSE 证据消费；CLI/上游替身，仅本次 loopback HTTP。"""
+"""Native verifier SSE evidence consumption; CLI/upstream substitutes and owned loopback HTTP only."""
 from __future__ import annotations
 
 import contextlib
@@ -66,7 +66,7 @@ def test_real_proxy_persists_sse_failure_without_error_body(monkeypatch, tmp_pat
 
     def client(*args, **kwargs):
         kwargs["receipt"]["descendants_at_exit"] = False
-        # 替换官方 CLI 启动；只调用本次 run 创建的本地代理，不请求假网关或外网。
+        # Replace official CLI startup; call only the local proxy created by this run, never fake Gateway/external network.
         endpoint = kwargs["env"]["ANTHROPIC_BASE_URL"]
         assert endpoint.startswith("http://127.0.0.1:")
         opener = build_opener(ProxyHandler({}))
@@ -93,7 +93,7 @@ def test_real_proxy_persists_sse_failure_without_error_body(monkeypatch, tmp_pat
         }), stderr="")
 
     def forbidden(*args, **kwargs):
-        pytest.fail("已有网关的合成验收不得启动任何真实 CLI 或服务")
+        pytest.fail("Synthetic verification of an existing gateway must not start real CLIs or services")
 
     monkeypatch.setattr(native.shutil, "which", lambda _: "/synthetic/claude")
     monkeypatch.setattr(native.subprocess, "Popen", forbidden)
@@ -102,7 +102,7 @@ def test_real_proxy_persists_sse_failure_without_error_body(monkeypatch, tmp_pat
     monkeypatch.setattr(native.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200))
     output = tmp_path / "receipt.json"
     if fault:
-        with pytest.raises(ValueError, match="验收未通过"):
+        with pytest.raises(ValueError, match="acceptance did not pass"):
             native.run(tmp_path / "unused.yaml", output, "http://127.0.0.1:1", search=search)
     else:
         assert native.run(tmp_path / "unused.yaml", output, "http://127.0.0.1:1", search=search)["status"] == "success"
@@ -110,7 +110,7 @@ def test_real_proxy_persists_sse_failure_without_error_body(monkeypatch, tmp_pat
     assert receipt["status"] == ("error" if fault else "success")
     assert receipt["exit_code"] == 0 and receipt["file_exact_match"] is True
     assert len(forwarded) == len(receipt["requests"]) == len(received) == 3
-    assert received == [payload] * 3, "观察失败不得重写或截断原始转发字节"
+    assert received == [payload] * 3, "Observation failure must not rewrite or truncate raw forwarded bytes"
     if fault == "over_limit":
         assert all(row.get("error") == "sse_observation_limit" for row in receipt["requests"])
     elif fault:

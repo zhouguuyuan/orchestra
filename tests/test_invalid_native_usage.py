@@ -1,4 +1,4 @@
-"""原生直通的无效计数不应破坏有效回复或伪装为实测零用量。"""
+"""Invalid native counters must neither damage a valid response nor masquerade as measured zero usage."""
 from __future__ import annotations
 
 import asyncio
@@ -87,7 +87,7 @@ def test_invalid_usage_keeps_response_and_records_unknown(tmp_path, monkeypatch,
                 await gateway.aclose()
                 gateway.events.close()
                 gateway.ledger.close()
-        assert len(calls) == 1, "无效用量不能让有效生成被跨请求重放"
+        assert len(calls) == 1, "Invalid usage must not replay valid generation across requests"
 
     asyncio.run(run())
 
@@ -109,4 +109,4 @@ def test_invalid_stream_count_cannot_become_partial_known_usage(adapter, bad):
     collector.add(json.dumps(invalid))
     collector.add(json.dumps(valid))
     collector.add("[DONE]")
-    assert collector.usage is None, "不可把错误帧之前或之后的部分计数冒充完整用量"
+    assert collector.usage is None, "Partial counters before or after error frames must not be represented as complete usage"

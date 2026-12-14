@@ -1,9 +1,9 @@
-# 旧发布入口已退役
+# Legacy release entry point retired
 
-当前独立 Orchestra 的配置与账本由所选实例持有，候选与运行配置同目录。使用 `orchestra publish` 复用配置校验、备份和仅本实例重启，不再执行旧网关 check/accept/verify/promote 协议。
+The configuration and ledger of the current standalone Orchestra are owned by the selected instance, and the candidate and the runtime configuration live in the same directory. Use `orchestra publish` to reuse configuration validation, backup and instance-only restart; the legacy gateway check/accept/verify/promote protocol is no longer executed.
 
-本目录的旧脚本、历史结果和迁移工具不是当前发布门禁。`stage.sh` 会明确拒绝操作，不能恢复旧服务或修改旧生产配置。
+The legacy scripts, historical results and migration tools in this directory are not the current release gate. `stage.sh` explicitly refuses to operate and cannot restore the old service or modify the old production configuration.
 
-旧协议原文与旧脚本保存在 [历史发布协议](../docs/archive/legacy-staging.md) 和 `docs/archive/legacy-stage.sh.txt`，只作为离线证据；历史回归使用临时配置和假服务，不构成真实生产验收。
+The original legacy protocol and scripts are kept in [Legacy release protocol](../docs/archive/legacy-staging.md) and `docs/archive/legacy-stage.sh.txt` as offline evidence only; historical regressions use temporary configurations and fake services and do not constitute real production acceptance.
 
-当前使用说明：[README](../README.md)、[本机统一入口](../docs/local-entry.md)。
+Current usage: [README](../README.md), [Local unified entry](../docs/local-entry.md).

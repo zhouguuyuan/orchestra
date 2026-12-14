@@ -1,7 +1,7 @@
-"""FastAPI 门面。
+"""FastAPI facade.
 
-Agent 只认识 http://127.0.0.1:8000/v1 —— 后面有几个渠道、几个 key、怎么切，
-它一概不知道，也**不需要改它的 settings.json**。
+Agents use a single local /v1 endpoint; channel counts, keys and switching
+stay behind the facade without requiring changes to client settings.json.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class _ClosingStreamingResponse(StreamingResponse):
 
 
 async def _handle_until_disconnect(request: Request, operation):
-    """响应开始前也监听断线，只取消并等待本次执行的异步收尾。"""
+    """Watch disconnects before response start; cancel and await only this execution’s cleanup."""
     execution = asyncio.create_task(operation)
 
     async def disconnected():
@@ -57,7 +57,7 @@ async def _handle_until_disconnect(request: Request, operation):
     try:
         done, _ = await asyncio.wait((execution, observer), return_when=asyncio.FIRST_COMPLETED)
         if observer in done:
-            raise GatewayError(499, "client_disconnected", "调用方已断开；本次执行已取消，不会重放")
+            raise GatewayError(499, "client_disconnected", "Caller disconnected; this execution was cancelled and will not be replayed")
         result = await execution
         returned = True
         return result
@@ -67,7 +67,7 @@ async def _handle_until_disconnect(request: Request, operation):
                 task.cancel()
         with anyio.CancelScope(shield=True):
             await asyncio.gather(execution, observer, return_exceptions=True)
-            # 断线可能与原生流创建同时发生，未交给响应对象的流仍由本次请求回收。
+            # Disconnect may race native-stream creation; this request owns streams not yet passed to a response.
             if not returned and not execution.cancelled() and execution.exception() is None:
                 result = execution.result()
                 if result.stream is not None:
@@ -75,17 +75,17 @@ async def _handle_until_disconnect(request: Request, operation):
 
 
 def ascii_header(value: str | None) -> str:
-    """HTTP 头只能是 latin-1。
+    """HTTP headers support latin-1 only.
 
-    诊断信息里有中文，直接塞进头会让 starlette 在 encode 时抛
-    UnicodeEncodeError —— 一个「调试用」的字段反过来把正常响应打挂。
-    所以头里只放 ASCII 机器码，人话走 JSON body 和日志。
+    Non-ASCII diagnostic text in a header makes Starlette encoding raise
+    UnicodeEncodeError, turning optional diagnostics into a failed response.
+    Keep ASCII machine codes in headers and human-readable details in JSON bodies and logs.
     """
     return (value or "").encode("ascii", "replace").decode("ascii")
 
 
 def error_body(protocol: str, status: int, code: str, message: str) -> dict:
-    """按各家的错误形状返回 —— 客户端库要能正常解析。"""
+    """Return each provider’s error shape so client libraries can parse it."""
     if protocol in {PROTOCOL_OPENAI, PROTOCOL_RESPONSES}:
         return {
             "error": {
@@ -103,8 +103,8 @@ def error_body(protocol: str, status: int, code: str, message: str) -> dict:
 
 log = logging.getLogger("orchestra.official")
 
-# AgentOS 可选归因头 → ledger 字段名。只追踪，不授权、不改路由。
-# 值必须**整串**匹配安全字符集；⛔ 不 strip 后接受 —— 那等于把坏值改写成另一个值。
+# Optional AgentOS attribution headers map to ledger fields; tracking only, never authorization or routing.
+# Match the entire safe character set; do not strip invalid values into a different accepted identity.
 _AGENTOS_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _AGENTOS_HEADERS: dict[str, str] = {
     "x-agentos-project-id": "project_id",
@@ -120,7 +120,7 @@ def _request_error(
     headers: dict[str, str] | None = None,
     diagnostics: dict[str, Any] | None = None,
 ) -> JSONResponse:
-    """所有请求级错误都带上本次网关生成的 request id，异常也能对账。"""
+    """Every request-level error carries this gateway-generated request ID for reconciliation."""
     out = {"x-gateway-request-id": request_id}
     if headers:
         out.update(headers)
@@ -135,21 +135,21 @@ def _request_error(
 
 
 async def _official_refresh_loop(gw: Gateway) -> None:
-    """周期性拉官方额度。⛔ 循环体自己吞异常：额度端点挂了是**降级**，不是停机。
+    """Refresh official quota periodically. Failures degrade quota readings rather than stop the service.
 
-    `OfficialUsageError` 在 `gw.refresh_official_quota()` 内部已经逐账号转成结果词，
-    这里兜的是它自己没预料到的（比如 event loop 层面的错误），只留痕不抛。
+    `OfficialUsageError` Within `gw.refresh_official_quota()` results are already normalized per account;
+    unexpected failures such as event-loop errors are logged here without propagation.
     """
     interval = max(30.0, gw.cfg.control.official_refresh_s)
     while True:
         try:
             res = await gw.refresh_official_quota()
             if res:
-                log.info("官方额度刷新：%s", "; ".join(f"{k}={v}" for k, v in res.items()))
+                log.info("Official quota refresh: %s", "; ".join(f"{k}={v}" for k, v in res.items()))
         except asyncio.CancelledError:
             raise
-        except Exception:      # noqa: BLE001 —— 见 docstring
-            log.exception("官方额度刷新失败（按无读数继续）")
+        except Exception:      # noqa: BLE001 — see docstring
+            log.exception("Official quota refresh failed; continuing without a reading")
         await asyncio.sleep(interval)
 
 
@@ -160,10 +160,10 @@ def create_app(
     execution_policy_path: str | Path | None = None,
 ) -> FastAPI:
     gw = Gateway(cfg, ledger_path)
-    # 候选模型手动增删：默认对应 GW 仓库的 staging/providers.candidate.yaml；
-    # 测试可注入临时路径，旧调用（两个参数）保持逐位兼容。
+    # Manual candidate edits default to staging/providers.candidate.yaml in the gateway repository.
+    # Tests may inject a temporary path; existing two-argument calls stay compatible.
     model_store = ModelCandidateStore(model_candidate_path, cfg.source_path)
-    # 运行配置在进程生命周期内不变（网关不热加载 YAML）⇒ 只算一次快照。
+    # Runtime configuration is immutable for the process lifetime; compute its snapshot once.
     model_running = running_snapshot(cfg)
     from .codex_auth import CodexAuth
     from .execution_policy import load_policy
@@ -175,17 +175,17 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        # 控制循环跑在**普通线程**里（不是 asyncio 任务）：它是同步的 SQLite 读 +
-        # 可能阻塞的 notify-send/HTTP 推送，放进事件循环会直接卡住请求。
-        # 循环体自己吞异常并留痕，⛔ 巡检失败不许把服务带下去。
+        # The control loop runs in an ordinary thread, not an asyncio task: synchronous SQLite reads
+        # and potentially blocking notify-send/HTTP notifications must not block request handling.
+        # Log loop failures without taking the service down.
         stop = threading.Event()
         worker = threading.Thread(
             target=run_loop, args=(gw.control, stop), name="orchestra-control", daemon=True
         )
         worker.start()
-        # 官方额度刷新跑在**事件循环里**（它是 async 的 HTTP GET，与请求路径共用
-        # 按渠道复用的 client）。首轮立刻跑一次：进程重启后 `_official` 是空的，
-        # 而它是内存态 —— 不立刻拉一次，重启后会有一段时间按「无读数」跑。
+        # Official quota refresh uses async HTTP GET on the event loop and shares per-channel
+        # clients with requests. Refresh immediately after restart because `_official` is empty
+        # and in-memory; otherwise the service initially runs without official readings.
         official_task = asyncio.create_task(_official_refresh_loop(gw))
         try:
             yield
@@ -221,11 +221,11 @@ def create_app(
 
         return await asyncio.to_thread(external_status, cfg.external_sub)
 
-    # ------------------------------------------------------------ 渠道启停
-    # 对外契约（前端独立接线）：
+    # ------------------------------------------------------------ Channel controls
+    # Public contract consumed independently by the frontend:
     #   GET  /admin/providers                 -> {providers:[{id,disabled,enabled,adapter,models}]}
-    #   PUT  /admin/providers/{provider_id}   <- {"disabled": <严格 bool>}
-    # 停用状态持久化在现有 SQLite 账本里（默认无行 = 启用），不重写任何 YAML。
+    #   PUT  /admin/providers/{provider_id}   <- {"disabled": <strict bool>}
+    # Persist disabled state in the existing SQLite ledger; missing row means enabled. Never rewrite YAML.
 
     def _provider_payload(spec) -> dict:
         disabled = gw.ledger.is_provider_disabled(spec.id)
@@ -239,22 +239,22 @@ def create_app(
 
     @app.get("/admin/providers")
     async def admin_providers():
-        """渠道列表 + 人工启停状态（只含非机密元数据）。
+        """Channel list and manual enabled state, with non-secret metadata only.
 
-        `id` 一律取 `ProviderSpec.id`（真实 provider id），⛔ 不是账本键/quota_key：
-        同一账号的多条协议腿共用账本键，用它当渠道 id 会把两条腿合成一条。
+        `id` Always use `ProviderSpec.id`(the actual provider ID), never the ledger key/quota_key:
+        protocol legs for one account share a ledger key; using it as channel ID merges distinct legs.
         """
         return {"providers": [_provider_payload(spec) for spec in cfg.providers.values()]}
 
     @app.put("/admin/providers/{provider_id:path}")
     async def admin_provider_update(provider_id: str, request: Request):
-        """人工启用/停用单个渠道；勾选（disabled=true）= 停用。
+        """Manually enable/disable a channel; checked (disabled=true) means disabled.
 
-        安全约束：
-          · 浏览器跨源写入一律 403（Origin 存在且 ≠ 本请求 origin）；
-          · 必须 application/json（拒绝 text/plain 伪装的表单 JSON）；
-          · body 只能是 {"disabled": <bool>}，坏类型/坏字段 422 且不落库；
-          · 未知 id 404；先校验后写入。
+        Safety constraints:
+          - Reject cross-origin browser writes with 403 when Origin differs from this request origin;
+          - Require application/json, rejecting form-like JSON disguised as text/plain;
+          - The body must be {"disabled": <bool>}; invalid types/fields return 422 without a database write;
+          - Unknown IDs return 404; validate before writing.
         """
         rejection = _write_rejection(request)
         if rejection is not None:
@@ -262,50 +262,50 @@ def create_app(
         try:
             body: Any = await request.json()
         except Exception:
-            return JSONResponse({"detail": "请求体不是合法 JSON"}, status_code=422)
+            return JSONResponse({"detail": "Request body is not valid JSON"}, status_code=422)
         if (
             not isinstance(body, dict)
             or set(body.keys()) != {"disabled"}
             or not isinstance(body.get("disabled"), bool)
         ):
             return JSONResponse(
-                {"detail": "请求体必须是 {\"disabled\": <bool>}"}, status_code=422
+                {"detail": "Request body must be {\"disabled\": <bool>}"}, status_code=422
             )
         spec = cfg.providers.get(provider_id)
         if spec is None:
             return JSONResponse(
-                {"detail": f"未知 provider: {provider_id}"}, status_code=404
+                {"detail": f"Unknown provider: {provider_id}"}, status_code=404
             )
         gw.ledger.set_provider_disabled(provider_id, body["disabled"])
         return _provider_payload(spec)
 
-    # ------------------------------------------------------------ 候选模型增删
-    # 对外契约（前端独立接线）：
+    # ------------------------------------------------------------ Candidate model edits
+    # Public contract consumed independently by the frontend:
     #   GET    /admin/model-config        -> {revision, running, candidate, diff, ...}
     #   POST   /admin/model-config        <- {"provider","model","alias","revision"}
     #   DELETE /admin/model-config        <- {"provider","model","revision"}
     #   PUT    /admin/model-config/pools  <- {"pool","targets","revision"}
-    # 写只落到 staging 候选；运行中的 cfg 与生产 YAML 都不动 ⇒ 保存 ≠ 热生效。
-    # 响应只含 provider id / 模型名 / alias 目标，⛔ 不返回 raw config、base_url、
-    # 环境变量内容或账号。文件路径不能由请求指定。
+    # Write only staging candidates; runtime cfg and production YAML are unchanged. Saving is not hot reload.
+    # Responses expose provider IDs, model names and alias targets, never raw config, base_url,
+    # environment contents or accounts. Requests cannot choose file paths.
 
     def _write_rejection(request: Request):
-        """与 /admin/providers 相同的同源 + 严格 JSON 保护。"""
+        """Same-origin and strict-JSON protection shared with /admin/providers."""
         origin = request.headers.get("origin")
         if origin is not None:
             expected = str(request.base_url).rstrip("/")
             if origin.rstrip("/") != expected:
-                return JSONResponse({"detail": "跨源写入被拒绝"}, status_code=403)
+                return JSONResponse({"detail": "Cross-origin write rejected"}, status_code=403)
         content_type = request.headers.get("content-type", "")
         if content_type.split(";", 1)[0].strip().lower() != "application/json":
             return JSONResponse(
-                {"detail": "要求 Content-Type: application/json"}, status_code=415
+                {"detail": "Content-Type: application/json required"}, status_code=415
             )
         return None
 
     @app.get("/admin/deployment")
     async def admin_deployment(request: Request):
-        # 设置诊断包含宿主路径；只允许本机读取，浏览器不会获得配置正文或密钥。
+        # Setup diagnostics contain host paths; local reads only, without configuration bodies or keys in the browser.
         rejection = _auth_guard(request)
         if rejection is not None:
             return rejection
@@ -338,10 +338,10 @@ def create_app(
         try:
             body: Any = await request.json()
         except Exception:
-            return JSONResponse({"detail": "请求体不是合法 JSON"}, status_code=422)
+            return JSONResponse({"detail": "Request body is not valid JSON"}, status_code=422)
         if not isinstance(body, dict) or set(body.keys()) != keys:
             return JSONResponse(
-                {"detail": f"请求体必须恰好包含 {sorted(keys)}"}, status_code=422
+                {"detail": f"Request body must contain exactly {sorted(keys)}"}, status_code=422
             )
         try:
             payload = await asyncio.get_running_loop().run_in_executor(
@@ -349,13 +349,13 @@ def create_app(
             )
         except ModelConfigError as exc:
             return JSONResponse({"detail": exc.detail}, status_code=exc.status)
-        # 成功响应只描述候选：published=false 是承重字段，前端据此显示
-        # 「候选已保存，运行中未变」，⛔ 不能宣称热生效。
+        # Successful responses describe candidates only; published=false makes the frontend report
+        # a saved candidate with unchanged runtime, never an applied runtime change.
         payload.update(
             {
                 "saved": True,
                 "published": False,
-                "notice": "候选已保存，运行中未变",
+                "notice": "Candidate saved; runtime unchanged",
             }
         )
         return payload
@@ -408,13 +408,13 @@ def create_app(
 
     @app.put("/admin/model-config/pools")
     async def admin_model_config_pools(request: Request):
-        """整体替换一个角色池的有序成员序列（只写候选）。
+        """Replace the ordered members of one role pool in the candidate only.
 
-        body 严格为 `{pool, targets, revision}`：
-          · `pool` 只能是 agentos-superior / agentos-subordinate；
-          · `targets` 是非空有序 `[{provider, model}]`，成员必须已在候选里登记；
-          · `revision` 是 GET 得到的候选 sha256（CAS）。
-        成功只代表候选保存，`published=false`；运行中配置不变。
+        The body must be exactly `{pool, targets, revision}`:
+          · `pool` must be agentos-superior / agentos-subordinate;
+          · `targets` is a nonempty ordered `[{provider, model}]`whose members must already exist in the candidate;
+          · `revision` is the candidate sha256 returned by GET for CAS.
+        Success means only that the candidate was saved,`published=false`; runtime configuration is unchanged.
         """
         return await _model_write(
             request,
@@ -428,16 +428,16 @@ def create_app(
         )
 
     def _auth_guard(request: Request, *, write=False):
-        # 登录可写入原生凭据，额外限制为本机同源；防止 DNS rebinding 和远端匿名启动。
+        # Login may write native credentials; require local same-origin access against DNS rebinding and remote starts.
         if (request.url.hostname not in {"127.0.0.1", "localhost", "::1"}
                 or request.client is None or request.client.host not in {"127.0.0.1", "::1"}):
-            return JSONResponse({"detail": "原生认证只允许本机访问；请从 localhost 打开渠道页面"}, status_code=403)
+            return JSONResponse({"detail": "Native authentication requires local access; open the channel page from localhost"}, status_code=403)
         if write:
             rejection = _write_rejection(request)
             if rejection is not None:
                 return rejection
             if request.headers.get("origin", "").rstrip("/") != str(request.base_url).rstrip("/"):
-                return JSONResponse({"detail": "认证操作要求明确的同源 Origin"}, status_code=403)
+                return JSONResponse({"detail": "Authentication actions require an explicit same-origin Origin"}, status_code=403)
         return None
 
     async def _auth_action(request: Request, keys, action):
@@ -448,10 +448,10 @@ def create_app(
         try:
             body = await request.json()
             if not isinstance(body, dict) or set(body) != keys:
-                return JSONResponse({"detail": "认证请求字段无效"}, status_code=422)
+                return JSONResponse({"detail": "Invalid authentication request fields"}, status_code=422)
             return await action(body)
         except (ValueError, TypeError) as exc:
-            return JSONResponse({"detail": str(exc) if isinstance(exc, AuthFlowError) else "认证请求格式无效"},
+            return JSONResponse({"detail": str(exc) if isinstance(exc, AuthFlowError) else "Invalid authentication request format"},
                                 status_code=exc.status if isinstance(exc, AuthFlowError) else 422)
 
     @app.post("/admin/official-auth/status")
@@ -493,7 +493,7 @@ def create_app(
             if body['mode'] not in ('browser', 'device'):
                 from .official_auth import AuthFlowError
 
-                raise AuthFlowError(422, "Codex 登录 mode 必须是 browser 或 device")
+                raise AuthFlowError(422, "Codex login mode must be browser or device")
             return await codex_auth.start(device=body['mode'] == 'device')
         return await _auth_action(request, {'mode'}, start)
 
@@ -514,17 +514,17 @@ def create_app(
         return await _auth_action(request, set(), lambda _: codex_auth.cancel(session_id))
 
     async def _dispatch(request: Request, protocol: str):
-        # ⛔ 只信自己生成的 ID：HTTP 客户端给的 x-gateway-request-id 一律忽略。
+        # Trust only generated IDs; ignore HTTP client x-gateway-request-id values.
         request_id = uuid.uuid4().hex
         try:
             body: Any = await request.json()
         except Exception:
             return _request_error(
-                protocol, 400, "invalid_request", "请求体不是合法 JSON", request_id
+                protocol, 400, "invalid_request", "Request body is not valid JSON", request_id
             )
         if not isinstance(body, dict):
             return _request_error(
-                protocol, 400, "invalid_request", "请求体必须是 JSON object", request_id
+                protocol, 400, "invalid_request", "Request body must be a JSON object", request_id
             )
 
         headers = {k.lower(): v for k, v in request.headers.items()}
@@ -532,20 +532,20 @@ def create_app(
         for header, field_name in _AGENTOS_HEADERS.items():
             raw = headers.get(header)
             if raw is None:
-                # 完全缺失 = 普通请求，保持既有行为成功。
+                # A missing header means an ordinary request with unchanged behavior.
                 continue
             if _AGENTOS_ID_RE.fullmatch(raw) is None:
                 return _request_error(
                     protocol, 400, "invalid_request",
-                    f"{header} 只允许 [A-Za-z0-9_.:-] 且长度 1..128",
+                    f"{header} Only [A-Za-z0-9_.:-] with length 1..128 is allowed",
                     request_id,
                 )
             context[field_name] = raw
 
         try:
-            # query 必须一路带到出站 URL：Claude Code 发的是
-            # `POST /v1/messages?beta=true`，丢掉它不报错，只是上游的 beta 能力
-            # 悄悄不生效（形如「某个功能没了」而不是「出错」）。
+            # Preserve query parameters in outbound URLs; Claude Code sends
+            # `POST /v1/messages?beta=true` and dropping it silently disables upstream beta features
+            # rather than producing an explicit error.
             result = await _handle_until_disconnect(request, gw.handle(
                 protocol, body, headers, request.url.query,
                 request_id=request_id,
@@ -556,7 +556,7 @@ def create_app(
                 {"retry-after": str(int(exc.retry_after_s))}
                 if exc.retry_after_s else None
             )
-            # 对外呈现与内部控制分类分离；仅接受引擎证明的纯本地等待超时。
+            # Separate public errors from internal control classification; accept only engine-proven local wait timeouts.
             local_cooldown = (
                 exc.status == 429 and exc.code == "quota_exhausted"
                 and exc.diagnostic_code == "local_account_cooldown"
@@ -582,7 +582,7 @@ def create_app(
         }
         if result.account is not None:
             out_headers["x-gateway-account"] = ascii_header(result.account)
-        # 旧 x-run-id 继续回显兼容；身份归因本身只认 x-agentos-run-id。
+        # Echo legacy x-run-id for compatibility; attribution uses only x-agentos-run-id.
         run_id = headers.get("x-agentos-run-id") or headers.get("x-run-id")
         if run_id:
             out_headers["x-agentos-run-id"] = ascii_header(run_id)
@@ -598,29 +598,29 @@ def create_app(
 
     @app.post("/v1/messages/count_tokens")
     async def count_tokens(request: Request):
-        """提供 Anthropic SDK 的本地 token 预估，避免能力探测落到 404。"""
+        """Provide a local input-token estimate for SDK capability discovery instead of 404."""
         try:
             body: Any = await request.json()
         except Exception:
             return JSONResponse(
-                error_body(PROTOCOL_ANTHROPIC, 400, "invalid_request", "请求体不是合法 JSON"),
+                error_body(PROTOCOL_ANTHROPIC, 400, "invalid_request", "Request body is not valid JSON"),
                 status_code=400,
             )
         if not isinstance(body, dict):
             return JSONResponse(
-                error_body(PROTOCOL_ANTHROPIC, 400, "invalid_request", "请求体必须是 JSON object"),
+                error_body(PROTOCOL_ANTHROPIC, 400, "invalid_request", "Request body must be a JSON object"),
                 status_code=400,
             )
-        # Gateway.inspect() 使用与准入一致的 chars/4 保守估计；它同时加了
-        # max_tokens 的输出预算，这里减掉该预算，只返回输入 token 数。
+        # Gateway.inspect() uses the same conservative chars/4 admission estimate and includes
+        # max_tokens output budget; subtract that budget to return input tokens only.
         try:
             _caps, estimated_total = gw.inspect(body, PROTOCOL_ANTHROPIC)
             estimated_output = float(body.get("max_tokens") or 1024)
             input_tokens = max(1, int(round(estimated_total - estimated_output)))
         except (AttributeError, TypeError, ValueError, OverflowError):
-            # 与生成入口保持一致：输入错误不是网关故障，也不回显原始字段值。
+            # Match generation behavior: invalid inputs are not gateway faults, and raw values are not echoed.
             return JSONResponse(
-                error_body(PROTOCOL_ANTHROPIC, 400, "invalid_request", "请求字段类型非法"),
+                error_body(PROTOCOL_ANTHROPIC, 400, "invalid_request", "Invalid request field type"),
                 status_code=400,
             )
         return {"input_tokens": input_tokens}
@@ -635,13 +635,13 @@ def create_app(
 
     @app.get("/v1/models")
     async def models():
-        """OpenAI 形状的模型清单 —— **列别名**，⛔ 不列上游真名。
+        """OpenAI-shaped model catalog exposing aliases only, never upstream names.
 
-        为什么要它：客户端普遍拿 `/v1/models` 判「这个端点有什么可用」，
-        本机方案管理器（`scheme`）的「检测模型」按钮也走它；缺了它就只能手填映射。
-        ⛔ **只列别名** —— 别名是模型解析的**唯一**入口（`cfg.candidates`）。
-        把上游真名（`gpt-5.6-luna` 之类）一起列出去，客户端照着发会得到
-        `400 未知 model alias`：一个「看起来更全、实际不能用」的清单比没有更坏。
+        Clients commonly use `/v1/models` for endpoint capability discovery;
+        the local configuration manager’s` scheme` model-discovery button also uses it, otherwise requiring manual mappings.
+        Expose aliases only: they are the sole model-resolution entry point (`cfg.candidates`).
+        Exposing upstream names such as` gpt-5.6-luna` makes clients send them and receive
+        `400 unknown model alias`; an apparently complete but unusable catalog is worse than none.
         """
         return {
             "object": "list",
@@ -662,13 +662,13 @@ def create_app(
 
     @app.get("/admin/quota")
     async def admin_quota():
-        """额度看板：每个 provider 每个窗口的读数**与它的来源**。
+        """Quota dashboard: each provider/window reading and its source.
 
-        ⚠️ 看板里 `source` 是承重字段：
-          · `official_api`          —— 渠道声明的官方 usage / CPA Management API 百分比（权威）
-          · `official_unavailable`  —— 该渠道声明了官方端点但此刻**没有读数**，
-                                      此时 used=0/headroom=1.0 是「不约束」的意思，⛔ 不是「满额度」
-          · `local_ledger`          —— 没有官方端点的渠道，仍是本地账本估计
+        On this dashboard, `source` is a critical field:
+          · `official_api`          — declared official usage or CPA Management API percentage (authoritative)
+          · `official_unavailable`  — an official endpoint is declared but currently has no reading;
+                                      used=0/headroom=1.0 means unconstrained, not a full remaining quota
+          · `local_ledger`          — channels without official endpoints retain local ledger estimates
         """
         return {
             "providers": gw.quota.dashboard(),
@@ -689,19 +689,19 @@ def create_app(
 
     @app.post("/admin/quota/refresh")
     async def admin_quota_refresh():
-        """手动拉一轮官方额度（不耗额度、不写账本）。返回本轮逐账号结果词。
+        """Refresh official quota once without spending quota or writing the ledger; return per-account results.
 
-        顺带执行一轮 CPA 账号镜像（和定时循环同一路径）。
+        Also run one CPA account-mirroring pass through the scheduled path.
         """
         return {"refresh": await gw.refresh_official_quota()}
 
     @app.get("/admin/cpa-accounts")
     async def admin_cpa_accounts():
-        """CPA 账号镜像状态：每组的 status / 手工 / 发现 / 实际生效 prefix。
+        """CPA mirror status: each group’s status, manual/discovered prefixes and effective selection.
 
-        ⛔ 只返回 prefix，不返回认证文件名（Codex 文件名里有邮箱）。
-        `effective` 才是本轮请求真正可选的集合；`dropped` 是已被 CPA 删除/
-        禁用而剔除的手工项。
+        Return prefixes only, never authentication filenames that may contain email addresses.
+        `effective` is the actual eligible set for this request; `dropped` contains manual entries removed because CPA deleted or
+        disabled them.
         """
         return {"groups": gw.cpa_accounts_snapshot()}
 
@@ -720,7 +720,7 @@ def create_app(
     @app.get("/admin/execution-policy")
     async def admin_execution_policy():
         return {"policy": execution_policy.public(), "source": "explicit_file" if execution_policy_path else "builtin",
-                "applies_to": "Orchestra CLI 显式加载的策略与本页计划；HTTP 模型代理不承接完整任务超时"}
+                "applies_to": "Policy explicitly loaded by the Orchestra CLI and planned here; HTTP model proxying does not own full-task timeouts"}
 
     @app.get("/admin/sub-dispatch")
     async def admin_sub_dispatch(harness: str | None = None, host_channel: str | None = None):
@@ -733,16 +733,16 @@ def create_app(
 
     @app.get("/admin/sub-admission")
     def admin_sub_admission():
-        """只读启动前准入，不执行 CLI、不刷额度、不预留额度或半开探针。"""
+        """Read-only preflight: no CLI execution, quota refresh, quota reservation or half-open probe."""
         pool = cfg.model_pools.get("agentos-subordinate", ())
         targets = {}
         now = time.time()
         for target_id in pool:
             target = cfg.execution_targets[target_id]
             if target.native_session_only:
-                eligible, reason = None, "由官方 CLI 在实际派工前检查原生认证；此处不执行或预留"
+                eligible, reason = None, "The official CLI checks native authentication before actual dispatch; no execution or reservation here"
             elif target.provider is None:
-                eligible, reason = None, "由 SeatMux run auto 刷新官方快照并原子选择"
+                eligible, reason = None, "SeatMux run auto refreshes official snapshots and selects atomically"
             else:
                 spec = cfg.providers[target.provider]
                 eligible, reason = gw.router.task_admission(spec, spec.models[target.model], now)
@@ -760,21 +760,21 @@ def create_app(
 
     @app.get("/admin/requests")
     async def admin_requests(request: Request):
-        """请求尝试流水（只读，沿用既有 admin 面，不新增认证体系）。
+        """Read-only request-attempt ledger through the existing admin surface, without a second authentication system.
 
-        过滤参数与 `Ledger.request_records` 一致：project_id / run_id / task_id，
-        可选 limit（默认 100，范围 1..1000）。值不安全或 limit 非法一律 400。
+        Filters match `Ledger.request_records` : project_id / run_id / task_id,
+        with optional limit (default 100, range 1..1000). Unsafe values or invalid limits return 400.
         """
         raw_limit = request.query_params.get("limit")
         if raw_limit is None:
             limit = 100
         else:
-            # 先卡长度再 int()：超长数字串也会让 int() 抛 ValueError，
-            # 不能让这类恶意 limit 变成未捕获的 500。
+            # Bound length before int(): oversized digit strings can also raise ValueError;
+            # malicious limits must not become unhandled 500 responses.
             if not re.fullmatch(r"[0-9]{1,4}", raw_limit):
                 return JSONResponse(
                     {"error": "invalid_request",
-                     "message": "limit 必须是 1..1000 的整数"},
+                     "message": "limit must be an integer in 1..1000"},
                     status_code=400,
                 )
             limit = int(raw_limit)
@@ -794,12 +794,12 @@ def create_app(
 
     @app.get("/admin/lifecycle")
     async def admin_lifecycle():
-        """生命周期看板：每个渠道的状态词 + 两个谓词 + 池容量 + 预测 + 最近事件。
+        """Lifecycle dashboard: channel states, two predicates, pool capacity, forecasts and recent events.
 
-        `snapshot()` 走的是**读**路径，⛔ 不调 breaker.allow()（那会吃掉半开探针，
-        见 lifecycle._breaker_open）。所以这个接口随便刷都不会影响路由。
+        `snapshot()` This is a read path; never call breaker.allow(), which consumes a half-open probe
+        (see lifecycle._breaker_open). Refreshing this endpoint must not affect routing.
         """
-        # snapshot() 里有同步 SQLite 读；放进默认线程池，别占着事件循环
+        # snapshot() reads SQLite synchronously; use the default thread pool instead of blocking the event loop.
         snap = await asyncio.get_running_loop().run_in_executor(None, gw.control.snapshot)
         snap["providers"] = order_states(snap["providers"])
         snap["notifiers"] = notifier_report(gw.notifiers, gw.notifier_skipped)
@@ -841,7 +841,7 @@ def create_app(
 
     @app.get("/dashboard", response_class=HTMLResponse)
     async def dashboard():
-        """提供 Antigravity / Proxy / Claude 风格的前端仪表盘。"""
+        """Serve the Antigravity / Proxy / Claude-style frontend dashboard."""
         return HTMLResponse(content=get_dashboard_html(), status_code=200)
 
     return app

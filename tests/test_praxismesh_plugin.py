@@ -1,7 +1,8 @@
-"""独立插件安装、授权、显式注册与实际合成 CLI 连接。"""
+"""Independent plugin installation/authorization/explicit registration and actual synthetic CLI connection."""
 import json
 from pathlib import Path
 import sys
+import tomllib
 
 import pytest
 
@@ -14,6 +15,13 @@ from praxismesh.sdk import Platform
 from orchestra.praxismesh_plugin import PERMISSIONS, PLUGIN_ID, register
 
 pytestmark = pytest.mark.usefixtures("registered_service")
+
+
+def test_plugin_snapshot_version_matches_distribution():
+    root = Path(__file__).resolve().parents[1]
+    manifest = tomllib.loads((root / "praxismesh-plugin.toml").read_text())
+    project = tomllib.loads((root / "pyproject.toml").read_text())
+    assert manifest["version"] == project["project"]["version"]
 
 
 @pytest.fixture
@@ -35,9 +43,9 @@ def test_installation_does_not_register_or_enable(installed, tmp_path):
     manager, registry, config = installed
     assert "orchestra" not in runtime_names()
     assert manager.get(PLUGIN_ID)["enabled"] is False
-    with pytest.raises(PluginError, match="未启用"):
+    with pytest.raises(PluginError, match="plugin is disabled"):
         registry.create("orchestra", tmp_path / "state", config=config)
-    with pytest.raises(PluginError, match="权限"):
+    with pytest.raises(PluginError, match="permission"):
         manager.enable(PLUGIN_ID)
 
 
@@ -47,10 +55,10 @@ def test_registered_factory_rechecks_disable_and_uninstall(installed, tmp_path):
     with registry.create("orchestra", tmp_path / "state", config=config) as runtime:
         assert runtime.capabilities()["automatic_replay"] is False
     manager.disable(PLUGIN_ID)
-    with pytest.raises(PluginError, match="未启用"):
+    with pytest.raises(PluginError, match="plugin is disabled"):
         registry.create("orchestra", tmp_path / "state", config=config)
     manager.uninstall(PLUGIN_ID)
-    with pytest.raises(PluginError, match="未安装"):
+    with pytest.raises(PluginError, match="not installed"):
         registry.create("orchestra", tmp_path / "state", config=config)
 
 
@@ -81,7 +89,7 @@ def test_real_plugin_runtime_consumes_synthetic_cli_and_preserves_task_acceptanc
     configured.register("orchestra", factory, requires_configuration=True)
     with Platform(tmp_path / "state", runtime_registry=configured) as platform:
         workspace = platform.workspaces.attach(project)
-        task = platform.tasks.create(workspace.id, "fixture", acceptance=["检查成果"])
+        task = platform.tasks.create(workspace.id, "fixture", acceptance=["Inspect results"])
         run = platform.run(task.id, "orchestra")
         assert run.status == "succeeded"
         assert platform.tasks.get(task.id).status == "awaiting_acceptance"

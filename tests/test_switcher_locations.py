@@ -1,4 +1,4 @@
-"""退役入口不再发现旧目录或生成任何服务。"""
+"""Retired entrypoints no longer discover old directories or generate services."""
 import runpy
 
 from orchestra import switcher

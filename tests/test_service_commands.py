@@ -1,4 +1,4 @@
-"""常驻命令不依赖 cwd；只操作自有 unit，不改客户端或生产配置。"""
+"""Persistent commands work independently of cwd, touching only owned units without client/production config changes."""
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,7 +69,7 @@ def test_unknown_unit_drift_is_not_overwritten_or_started(environment, capsys):
     unit = Path(state["unit_path"])
     unit.write_text("user changes")
     calls.clear()
-    # 停止时也不能根据登记操作已经被别人替换的服务。
+    # Stopping must not operate on a registered service that another actor replaced.
     assert service.main(["off"]) == 2
     assert unit.read_text() == "user changes"
     assert not calls
@@ -85,7 +85,7 @@ def test_status_off_does_not_start_service(environment, capsys):
 def test_missing_explicit_config_is_not_replaced(environment, tmp_path, capsys):
     home, calls = environment
     assert service.main(["on", "--config", str(tmp_path / "absent")]) == 2
-    assert "配置不存在" in json.loads(capsys.readouterr().out)["error"]
+    assert "configuration does not exist" in json.loads(capsys.readouterr().out)["error"]
     assert not (home / "providers.yaml").exists()
     assert calls == []
 
@@ -135,7 +135,7 @@ def test_absent_or_drifted_instance_never_falls_back_to_old_gateway(environment,
     with pytest.raises(ValueError, match="orchestra on"):
         super_session.prepare_session("gateway", str(tmp_path))
     assert service.gateway_url("http://127.0.0.1:19000") == "http://127.0.0.1:19000"
-    # 官方与沿用原生配置的渠道不能依赖网关登记。
+    # Official and inherited-native-config channels must not depend on Gateway registration.
     assert super_session.prepare_session("claude-official", str(tmp_path)).channel == "claude-official"
     assert super_session.prepare_session("claude-native", str(tmp_path)).settings == {}
     assert codex_session.prepare_codex_session("codex-native", str(tmp_path)).overrides == ()
@@ -151,7 +151,7 @@ def test_restart_only_selected_owned_unit(environment):
     assert all("llm-gateway" not in " ".join(call) for call in calls)
     Path(state["unit_path"]).write_text("changed by user")
     calls.clear()
-    with pytest.raises(ValueError, match="漂移"):
+    with pytest.raises(ValueError, match="drift"):
         service.gateway_url()
     assert not calls
 
@@ -170,7 +170,7 @@ def test_explicit_existing_config_and_ledger_remain_the_single_source(environmen
     assert not (home / "providers.yaml").exists()
     assert ledger.read_bytes() == b"existing ledger"
     assert service.on(home)["changed"] is False
-    with pytest.raises(ValueError, match="不同配置或账本"):
+    with pytest.raises(ValueError, match="another configuration/ledger"):
         service.on(home, ledger=tmp_path / "other.sqlite3")
 
 
@@ -193,7 +193,7 @@ def test_shell_default_entry_delegates_to_installed_orchestra(tmp_path):
         assert result.stdout.splitlines() == expected
     retired = subprocess.run(["bash", str(root / "gw.sh"), "switch", "old"], env=env,
                              capture_output=True, text=True, timeout=5)
-    assert retired.returncode == 2 and "已退役" in retired.stderr
+    assert retired.returncode == 2 and "retired" in retired.stderr
 
 
 def test_configure_rebinds_stopped_instance_without_new_identity(environment, tmp_path):
@@ -204,7 +204,7 @@ def test_configure_rebinds_stopped_instance_without_new_identity(environment, tm
     configuration.write_text("settings:\n  env_file: ''\nproviders: {}\nmodel_aliases: {}\n")
     ledger = home / "independent.sqlite3"
     ledger.write_bytes(b"preserved ledger")
-    with pytest.raises(ValueError, match="先运行 orchestra off"):
+    with pytest.raises(ValueError, match="Run orchestra off first"):
         service.configure(home, config=configuration, ledger=ledger)
     service.off(home)
     calls.clear()
@@ -253,7 +253,7 @@ def test_configure_reload_failure_restores_registration_and_unit(environment, mo
     service.off(home)
     original = service._state(home)
     monkeypatch.setattr(service, "_systemctl", lambda *args: SimpleNamespace(returncode=1, stdout="inactive"))
-    with pytest.raises(RuntimeError, match="重载失败"):
+    with pytest.raises(RuntimeError, match="reload failed"):
         service.configure(home, config=home / "providers.yaml", ledger=_make_ledger(home))
     assert service._state(home) == original
 
@@ -277,7 +277,7 @@ def test_publish_restart_failure_restores_yaml_without_replaying(environment, mo
         calls.append("restart")
         raise RuntimeError("synthetic readiness failure")
     monkeypatch.setattr(service, "restart", fail)
-    with pytest.raises(RuntimeError, match="配置已回滚"):
+    with pytest.raises(RuntimeError, match="configuration rolled back"):
         service.publish(home)
     assert live.read_text() == original and calls == ["restart"]
     assert list((home / "backups").iterdir())

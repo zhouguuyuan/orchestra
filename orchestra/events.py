@@ -1,25 +1,25 @@
-"""通知面（Notification Plane）：事件 → 去重 → 多个 Notifier。
+"""Notification plane: events -> deduplication -> multiple notifiers.
 
-为什么要单独一层
+Why this is separate
 ----------------
-告警的失败模式和路由完全不同：路由错了是「请求走错渠道」，告警错了是
-「没人知道系统快挂了」。混在一起写，第一次网络抖动就能把请求路径拖住 ——
-一个推 Telegram 的 HTTP 调用在请求线程里跑 3 秒超时，等于给每个请求加了 3 秒。
+Routing failures misdirect requests; notification failures leave people unaware of an impending outage.
+Combining them lets a network delay stall the request path: a Telegram HTTP call taking three seconds
+on the request thread would add three seconds to every affected request.
 
-所以本模块的硬约束：**emit() 绝不阻塞请求路径**。
-默认走一条后台线程 + 队列（`async_dispatch=True`），emit 只做去重和入队。
-测试要确定性时用 `flush()` 把队列排空再断言。
+The hard constraint here is that emit() never blocks the request path.
+By default, a background thread and queue handle delivery (async_dispatch=True); emit only deduplicates and enqueues.
+For deterministic tests, flush() drains the queue before assertions.
 
-去重
+Deduplication
 ----
-两类，都在 **emit 时**判定（不是投递时）：入队前就把重复的丢掉，
-否则两次快速 emit 会双双通过检查、双双入队。
+Both forms are checked at emit time, before enqueueing, not at delivery time.
+Otherwise two rapid emit calls could both pass the check and enter the queue.
 
-  once="expiry_7d"     —— 同一个 (kind, provider, once) 只发一次（进程生命周期内）
-  cooldown_s=1800      —— 同一个 (kind, provider, once) 距上次至少隔 30 分钟
+  once="expiry_7d" -- send each (kind, provider, once) at most once in the process lifetime.
+  cooldown_s=1800 -- require at least 30 minutes between identical (kind, provider, once) events.
 
-严重级别四档（INFO/NOTICE/WARNING/CRITICAL）里，只有 >= min_level 的才会
-落到「会打扰人」的通道（桌面 / Telegram）；日志通道收全部。
+Of the four severity levels (INFO/NOTICE/WARNING/CRITICAL), only events at or above min_level
+reach interrupting channels (desktop/Telegram); the log channel receives every level.
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ CRITICAL = "critical"
 
 _LEVELS = {INFO: 10, NOTICE: 20, WARNING: 30, CRITICAL: 40}
 
-# 事件名。字符串常量集中在这里，避免各处手写导致拼错后静默不匹配。
+# Centralized event-name constants prevent silent mismatches caused by typos elsewhere.
 PLAN_EXPIRING = "plan_expiring"
 PLAN_EXPIRED = "plan_expired"
 QUOTA_LOW = "quota_low"
@@ -91,14 +91,14 @@ class Notifier(Protocol):
     name: str
 
     def available(self) -> tuple[bool, str]:
-        """能不能用 + 不能用的原因。`notify-test` 靠它印真实读数。"""
+        """Availability and the reason when unavailable; notify-test displays these actual checks."""
         ...
 
     def send(self, ev: Event) -> None: ...
 
 
 class LogNotifier:
-    """日志通道：收**全部**级别。其余通道按级别过滤。"""
+    """Log channel: receives every severity level; other channels filter by level."""
 
     name = "log"
     min_level = INFO
@@ -119,10 +119,10 @@ class LogNotifier:
 
 
 class DesktopNotifier:
-    """`notify-send` 即时提醒。没有这个命令就**静默跳过**（不是报错）。
+    """Immediate notify-send alerts; silently skip when the command is absent, without raising an error.
 
-    ⚠️ 这条腿在无桌面会话的机器上结构性不可用 —— 报「桌面通知已启用」
-    之前必须现查 `shutil.which`，不能按配置项的字面值宣布。
+    This channel is structurally unavailable without a desktop session. Check shutil.which
+    before reporting it available; a configuration flag alone is not proof.
     """
 
     name = "desktop"
@@ -134,7 +134,7 @@ class DesktopNotifier:
 
     def available(self) -> tuple[bool, str]:
         if not self._exe:
-            return False, "notify-send 不在 PATH（无桌面会话？）"
+            return False, "notify-send is not in PATH (no desktop session?)"
         return True, self._exe
 
     def send(self, ev: Event) -> None:
@@ -155,17 +155,17 @@ class DesktopNotifier:
             stderr=subprocess.DEVNULL,
         )
         if result.returncode != 0:
-            raise RuntimeError(f"notify-send 退出码 {result.returncode}")
+            raise RuntimeError(f"notify-send exit code {result.returncode}")
 
 
 class TelegramNotifier:
-    """Telegram Bot 推送。**默认关闭**，且必须显式给代理。
+    """Telegram Bot notifications, disabled by default and requiring an explicit proxy.
 
-    ⛔ 这会把系统状态发到第三方站点 —— 包括 provider 名、额度、费用。
-    所以：① 默认 off；② 没配 token / chat_id 就不构造（不是构造了再静默失败）；
-    ③ 必须显式配 `notify_proxy`，因为本机直连不通，靠环境变量碰运气的结果
-    是「配置看起来是对的、消息永远发不出去」。
-    ④ 任何日志里都不出现 token。
+    This sends system state, including provider names, quota, and spending, to a third-party site.
+    Therefore: (1) off by default; (2) do not construct without token/chat_id, rather than silently failing later;
+    (3) require notify_proxy explicitly because direct access fails on this host, and relying on inherited
+    environment variables could leave apparently valid configuration unable to send messages;
+    (4) never include tokens in logs.
     """
 
     name = "telegram"
@@ -178,7 +178,7 @@ class TelegramNotifier:
 
     def available(self) -> tuple[bool, str]:
         if not self._proxy:
-            return False, "未配置 notify_proxy（本机直连不通，必须显式给代理）"
+            return False, "notify_proxy is not configured (direct access fails on this host; supply a proxy explicitly)"
         return True, f"chat_id={self._chat_id} via {self._proxy}"
 
     def send(self, ev: Event) -> None:
@@ -198,16 +198,16 @@ class TelegramNotifier:
                 resp.read()
         except urllib.error.HTTPError as exc:
             raise RuntimeError(f"Telegram HTTPError: HTTP {exc.code}") from None
-        except Exception as exc:  # noqa: BLE001 —— 原异常文本可能包含 token／代理凭据
+        except Exception as exc:  # noqa: BLE001 -- original exception text may contain tokens or proxy credentials.
             raise RuntimeError(f"Telegram {type(exc).__name__}") from None
-        # ⛔ 不打印 url 或原异常文本：它们可能内嵌 token。
+        # Never print the URL or original exception text; either may contain an embedded token.
 
 
 def build_notifiers(control: ControlConfig, proxy: str | None = None) -> list[Notifier]:
-    """按配置造出**真的可用**的 notifier 列表，并记下每条腿没被造出来的原因。
+    """Build actually available notifiers and record why each other channel was not constructed.
 
-    返回 (可用列表, 跳过说明)。跳过说明是给 `notify-test` / `/admin/lifecycle`
-    印的 —— 只有「配置里写着 true」不构成「这条腿在工作」。
+    Return (available notifiers, skipped reasons). notify-test and /admin/lifecycle display these reasons;
+    a configured true flag alone does not establish a working channel.
     """
     import os
 
@@ -222,9 +222,9 @@ def build_notifiers(control: ControlConfig, proxy: str | None = None) -> list[No
         chat = os.environ.get(control.telegram_chat_id_env, "").strip()
         px = control.notify_proxy or proxy
         if not token or not chat:
-            # ⛔ 只说缺哪个变量名，不说值
+            # Name missing variables only, never their values.
             skipped.append(
-                f"telegram: 缺环境变量 "
+                f"telegram: missing environment variables "
                 f"{control.telegram_token_env if not token else control.telegram_chat_id_env}"
             )
         else:
@@ -235,7 +235,7 @@ def build_notifiers(control: ControlConfig, proxy: str | None = None) -> list[No
 
 
 class EventBus:
-    """事件的唯一入口。去重在这里、投递隔离也在这里。"""
+    """Single event entry point, owning both deduplication and delivery isolation."""
 
     def __init__(
         self,
@@ -247,22 +247,22 @@ class EventBus:
         self.notifiers = list(notifiers)
         self.async_dispatch = async_dispatch
         self.history: queue.Queue[Event] = queue.Queue(maxsize=history)
-        # 去重表：(kind, provider, once) -> 上次投递时刻
+        # Deduplication table: (kind, provider, once) -> last delivery time.
         self._sent: dict[str, float] = {}
         self._lock = threading.Lock()
         self._q: queue.Queue[Event | None] = queue.Queue()
         self._worker: threading.Thread | None = None
         self.errors: list[str] = []
 
-    # ------------------------------------------------------------------ 投递
+    # ------------------------------------------------------------------ Delivery
 
     def emit(
         self, ev: Event, *, once: str | None = None, cooldown_s: float | None = None
     ) -> bool:
-        """返回**本次是否真的投递了**（去重挡掉时返回 False）。
+        """Return whether this event was actually dispatched; False when suppressed by deduplication.
 
-        返回值必须是准的：调用方（如 PAYG_ENTERED）会用它决定「是不是第一次」，
-        一个恒真的返回值会把「首次进入兜底」印成「每次都首次」。
+        The result must be accurate: callers such as PAYG_ENTERED use it to detect the first event.
+        Always returning True would label every fallback entry as the first one.
         """
         if not ev.ts:
             ev = Event(ev.kind, ev.level, ev.message, ev.provider, ev.detail, time.time())
@@ -285,7 +285,7 @@ class EventBus:
     def _remember(self, ev: Event) -> None:
         try:
             self.history.put_nowait(ev)
-        except queue.Full:  # 环形覆盖：把最老的挤掉
+        except queue.Full:  # Ring-style overflow: evict the oldest entry.
             try:
                 self.history.get_nowait()
                 self.history.put_nowait(ev)
@@ -314,10 +314,10 @@ class EventBus:
                 self._q.task_done()
 
     def _deliver(self, ev: Event) -> None:
-        """逐个 notifier 投递，**互相隔离**：一条腿抛异常不影响其余腿。
+        """Deliver to each notifier independently; one failure must not prevent other channels from running.
 
-        隔离的代价是「失败会被吞掉」，所以失败要留痕（self.errors），
-        否则「没人收到告警」和「发过了」在外部完全同形。
+        Isolation can hide errors, so retain them in self.errors.
+        Otherwise no alert received and successful delivery would look identical externally.
         """
         lv = level_value(ev.level)
         for n in self.notifiers:
@@ -325,29 +325,29 @@ class EventBus:
                 if lv < level_value(getattr(n, "min_level", INFO)):
                     continue
                 n.send(ev)
-            except Exception as exc:  # noqa: BLE001 —— 故意的：一条腿坏了不能拖垮其余
-                msg = f"notifier {n.name} 投递失败: {type(exc).__name__}: {exc}"
+            except Exception as exc:  # noqa: BLE001 -- a failed channel must not take down the others.
+                msg = f"notifier {n.name} delivery failed: {type(exc).__name__}: {exc}"
                 self.errors.append(msg)
                 del self.errors[:-20]
                 log.warning(msg)
 
-    # ------------------------------------------------------------------ 测试/收尾
+    # ------------------------------------------------------------------ Testing and cleanup
 
     def forget(self, provider: str) -> int:
-        """清掉某个 provider 的去重记忆，返回清掉的条数。
+        """Clear a provider's deduplication memory and return the number of entries removed.
 
-        恢复时必须调：`once` 是**一次性的**，不清就会把「第二次耗尽」
-        永久静音 —— 那正是最该被通知的一次。
+        Call on recovery: once is a one-time marker. Leaving it set would permanently
+        suppress a second exhaustion event, precisely when another notification matters.
         """
         with self._lock:
-            # 去重键的形态是 `kind:provider:once`（见 emit），provider 居中段
+            # Deduplication keys have the form kind:provider:once (see emit); provider is the middle segment.
             keys = [k for k in self._sent if f":{provider}:" in k]
             for k in keys:
                 del self._sent[k]
             return len(keys)
 
     def flush(self, timeout: float = 5.0) -> bool:
-        """把队列排空。异步投递下断言前必须调它，否则读到的是「还没发」。"""
+        """Drain the queue before async-delivery assertions; otherwise they may inspect an event not yet sent."""
         if self._q.unfinished_tasks:
             done = threading.Event()
 
@@ -381,10 +381,10 @@ class EventBus:
 
 
 def notifier_report(notifiers: Iterable[Notifier], skipped: Iterable[str] = ()) -> list[str]:
-    """把每条通道的**真实**可用性印成行。供 CLI / 看板用。"""
+    """Format each channel's actual availability for CLI and dashboard output."""
     rows = []
     for n in notifiers:
         ok, why = n.available()
-        rows.append(f"{n.name}: {'可用' if ok else '不可用'}（{why}）")
-    rows.extend(f"未构造 —— {s}" for s in skipped)
+        rows.append(f"{n.name}: {'available' if ok else 'unavailable'} ({why})")
+    rows.extend(f"Not constructed: {s}" for s in skipped)
     return rows

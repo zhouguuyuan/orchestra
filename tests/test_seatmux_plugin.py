@@ -1,5 +1,5 @@
-"""SeatMux 进程内插件的真实 NativeMessages 消费；受控 fake 入口点，不加载真实账号或模型。"""
-# ruff: noqa: F811  # native_app 为从 test_native_messages 复用的 pytest fixture
+"""Actual NativeMessages consumption through the in-process SeatMux plugin; controlled fake entrypoint, no real accounts/models."""
+# ruff: noqa: F811  # native_app is a pytest fixture reused from test_native_messages.
 import asyncio
 import dataclasses
 import json
@@ -18,7 +18,7 @@ DONE = {"type": "done", "status": "success", "protocol": "acp", "auth_method": "
 
 
 class FakeSession:
-    """内存 Session：按收到的命令吐出事件；wait/close 记录真实清理。"""
+    """In-memory Session emits events per received command; wait/close record actual cleanup."""
 
     def __init__(self, script, success=True):
         self.script, self.success = script, success
@@ -28,7 +28,7 @@ class FakeSession:
         self.closes = 0
 
     async def send(self, command):
-        assert not self.terminated, "终止后不应再发送"
+        assert not self.terminated, "Must not send after termination"
         self.sent.append(command)
         for event in self.script(command):
             if event.get("type") in {"done", "error"}:
@@ -53,11 +53,11 @@ class FakeSession:
 def tool_loop(command):
     if command["type"] == "start":
         return [{"type": "ready", "protocol_version": 1, "account": "plugin-account"},
-                {"type": "text", "text": "执行读取"},
+                {"type": "text", "text": "Execute read"},
                 {"type": "tool", "id": "toolu_p", "name": "Read", "input": {"file_path": "input.txt"}}]
     assert command == {"type": "tool_result", "id": "toolu_p",
-                       "content": [{"type": "text", "text": "实际内容"}], "is_error": False}
-    return [{"type": "text", "text": "读取结果：实际内容"}, DONE]
+                       "content": [{"type": "text", "text": "Actual contents"}], "is_error": False}
+    return [{"type": "text", "text": "Read result: actual contents"}, DONE]
 
 
 def install(monkeypatch, *, api_version=1, capabilities=("model_session",), script=tool_loop, success=True,
@@ -73,7 +73,7 @@ def install(monkeypatch, *, api_version=1, capabilities=("model_session",), scri
 
     def load():
         if load_fails:
-            pytest.fail("目录读取不应导入插件")
+            pytest.fail("Catalog reads must not import the plugin")
         return plugin
 
     entry = SimpleNamespace(value="seatmux.orchestra_plugin:plugin", load=load,
@@ -90,7 +90,7 @@ def use_plugin(app, monkeypatch, pool=("hydrogen4",)):
     cfg.model_pools["agentos-subordinate"] = pool
 
     async def no_spawn(*args, **kwargs):
-        raise AssertionError("插件路径不得启动 SeatMux 包装进程")
+        raise AssertionError("Plugin path must not start a SeatMux wrapper process")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", no_spawn)
     return app.state.gateway
 
@@ -125,13 +125,13 @@ def test_plugin_session_tool_loop_and_acceptance(native_app, monkeypatch):
         fake = sessions[0]
         start = fake.sent[0]
         assert start["type"] == "start" and start["protocol_version"] == 1 and start["model"] == MODEL
-        assert start["timeout"] == 15 and "读取 input.txt" in start["prompt"] and start["tools"][0]["name"] == "Read"
+        assert start["timeout"] == 15 and "Read input.txt" in start["prompt"] and start["tools"][0]["name"] == "Read"
         assert homes == [gw.cfg.external_sub.home] and fake.closes == 0
         body["messages"] += [{"role": "assistant", "content": first.body["content"]},
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "实际内容"}]}]
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "Actual contents"}]}]
         last = await gw.handle("anthropic", body)
         assert last.body["stop_reason"] == "end_turn"
-        assert "读取结果：实际内容" in json.dumps(last.body, ensure_ascii=False)
+        assert "Read result: actual contents" in json.dumps(last.body, ensure_ascii=False)
         assert fake.completion_success and fake.cleaned and fake.closes >= 1
         assert len(sessions) == 1 and not gw.native_messages.sessions
         assert seatmux_plugin.describe()["verified"] is True
@@ -143,12 +143,12 @@ def test_plugin_session_tool_loop_and_acceptance(native_app, monkeypatch):
                                            (DONE, False)])
 def test_nonzero_or_unclean_completion_is_not_success(native_app, monkeypatch, done, success):
     def script(command):
-        return [{"type": "ready", "protocol_version": 1}, {"type": "text", "text": "看似完成"}, done]
+        return [{"type": "ready", "protocol_version": 1}, {"type": "text", "text": "Appears complete"}, done]
     sessions, _ = install(monkeypatch, script=script, success=success)
     gw = use_plugin(native_app, monkeypatch)
 
     async def scenario():
-        with pytest.raises(GatewayError, match="成功契约"):
+        with pytest.raises(GatewayError, match="success contract"):
             await gw.handle("anthropic", request())
         assert sessions[0].closes >= 1 and not gw.native_messages.sessions
     run(gw, scenario)
@@ -156,7 +156,7 @@ def test_nonzero_or_unclean_completion_is_not_success(native_app, monkeypatch, d
 
 def test_stream_close_cancels_and_cleans_plugin_session(native_app, monkeypatch):
     def script(command):
-        return [{"type": "ready", "protocol_version": 1}, {"type": "text", "text": "进行中"}]
+        return [{"type": "ready", "protocol_version": 1}, {"type": "text", "text": "In progress"}]
     sessions, _ = install(monkeypatch, script=script)
     gw = use_plugin(native_app, monkeypatch)
 
@@ -165,7 +165,7 @@ def test_stream_close_cancels_and_cleans_plugin_session(native_app, monkeypatch)
         frames = []
         async for frame in result.stream:
             frames.append(frame)
-            if "进行中" in (frame.decode() if isinstance(frame, bytes) else frame):
+            if "In progress" in (frame.decode() if isinstance(frame, bytes) else frame):
                 break
         session = next(iter(gw.native_messages.sessions.values()))
         await result.stream.aclose()
@@ -185,7 +185,7 @@ def test_prestart_failure_uses_existing_candidate_rule(native_app, monkeypatch, 
     async def scenario():
         with pytest.raises(GatewayError) as caught:
             await gw.handle("anthropic", request())
-        # 未启动才进入下一候选（池中无后继 → no_target_available）；不确定是否启动则原样失败。
+        # Only confirmed-not-started can try another candidate; no successor yields no_target_available. Unknown startup fails unchanged.
         assert caught.value.code == ("no_target_available" if skipped else "no_available_account")
         assert sessions[0].cleaned and sessions[0].closes >= 1 and not gw.native_messages.sessions
     run(gw, scenario)
@@ -197,7 +197,7 @@ def test_prestart_failure_uses_existing_candidate_rule(native_app, monkeypatch, 
 def test_missing_or_incompatible_plugin_fails_without_replay(native_app, monkeypatch, kwargs, code):
     sessions, _ = install(monkeypatch, **kwargs)
     gw = use_plugin(native_app, monkeypatch, pool=("hydrogen4", "cpa-luna"))
-    monkeypatch.setattr(gw.router, "task_admission", lambda *a: pytest.fail("不得跨通道顺流到 HTTP 后继"))
+    monkeypatch.setattr(gw.router, "task_admission", lambda *a: pytest.fail("Must not fall through across channels to an HTTP successor"))
 
     async def scenario():
         with pytest.raises(GatewayError) as caught:
@@ -209,12 +209,12 @@ def test_missing_or_incompatible_plugin_fails_without_replay(native_app, monkeyp
 
 
 def test_disabled_backend_and_default_transport_never_load_plugin(native_app, monkeypatch):
-    monkeypatch.setattr(seatmux_plugin.metadata, "entry_points", lambda **_: pytest.fail("不得发现插件"))
+    monkeypatch.setattr(seatmux_plugin.metadata, "entry_points", lambda **_: pytest.fail("Must not discover plugins"))
     gw = native_app.state.gateway
     gw.cfg.model_pools["agentos-subordinate"] = ("hydrogen4",)
 
     async def scenario():
-        # 默认 subprocess 传输：旧包装进程路径照常完成工具往返首轮。
+        # Default subprocess transport: historical wrapper still completes the initial tool round trip.
         first = await gw.handle("anthropic", request())
         assert first.body["stop_reason"] == "tool_use" and first.account == "test-account"
         await gw.native_messages.aclose()

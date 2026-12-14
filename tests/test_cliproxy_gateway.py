@@ -1,12 +1,12 @@
-"""CPA（cliproxy）消费者路径测试。
+"""CPA cliproxy consumer-path tests.
 
-只消费已验模块：
-  · `quota.cliproxy.fetch_antigravity_usage` 的真实 HTTP 形状（auth_index/project）；
-  · `CpaAccountAffinity` 的账号选择/短冷却/长缓存复探语义；
-  · 既有 `Gateway` / `GatewayConfig`（不复制网关）。
+Consume only previously verified modules:
+  · `quota.cliproxy.fetch_antigravity_usage` actual HTTP shapes, including auth_index/project;
+  · `CpaAccountAffinity` account selection, short cooldown and long-cache reprobe semantics;
+  * Existing `Gateway` / `GatewayConfig`without duplicating the Gateway.
 
-全部使用 `httpx.MockTransport` + 假管理 key/假凭据文件名 + 临时 ledger，
-不读生产/候选 YAML，不连真实服务。
+Use only `httpx.MockTransport` with fake management keys/credential filenames and temporary ledgers,
+never production/candidate YAML or real services.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ MANAGEMENT_KEY = "fake-management-token"
 INFERENCE_KEY = "fake-inference-key"
 
 
-# --------------------------------------------------------------------------- 配置夹具
+# --------------------------------------------------------------------------- Configuration fixtures
 
 def _provider(pid: str, model: str, accounts: dict[str, str], **overrides) -> dict:
     spec = {
@@ -83,7 +83,7 @@ def _single(tmp_path, model: str = "gemini-3", accounts=None, **overrides):
     return cfg, accounts
 
 
-# --------------------------------------------------------------------------- 假 CPA
+# --------------------------------------------------------------------------- Fake CPA
 
 def _sse_body() -> bytes:
     return (
@@ -108,7 +108,7 @@ class _FailAfterFirstByte(httpx.AsyncByteStream):
 
 
 class FakeCpa:
-    """一个进程内的假 CPA：管理凭据 + api-call + 推理端点。"""
+    """In-process fake CPA: management credentials, api-call and inference endpoints."""
 
     def __init__(
         self,
@@ -127,8 +127,8 @@ class FakeCpa:
         self.api_calls: list[dict] = []
         self.inference_calls: list[dict] = []
         self.behaviors: dict[str, deque] = {p: deque() for p in accounts}
-        # 旧 provider（未声明 cliproxy）的 wire model **没有**账号前缀；
-        # 它的动作单独排队，⛔ 不去 alpha/beta 队列里按模型名乱取。
+        # Legacy providers without cliproxy have no account prefix in wire models;
+        # queue their actions separately rather than borrowing alpha/beta model queues.
         self.legacy_actions: deque = deque()
 
     def push(self, prefix: str, *actions) -> None:
@@ -182,13 +182,13 @@ class FakeCpa:
             body = json.loads(request.content.decode("utf-8"))
             wire_model = str(body.get("model") or "")
             if "/" in wire_model:
-                # 带 prefix 的 CPA 路径仍是**严格**的：prefix 必须是声明的账号，
-                # 否则 KeyError —— 这是夹具对「wire model 必须带真实账号前缀」的检测力。
+                # Prefixed CPA paths remain strict: prefix must identify a declared account,
+                # otherwise KeyError detects a wire model missing its actual account prefix.
                 prefix: str | None = wire_model.split("/", 1)[0]
                 queue = self.behaviors[prefix]
                 action = queue.popleft() if queue else "ok"
             else:
-                # 旧路径：wire model 就是公开模型名本身（无 prefix），没有账号可归。
+                # Legacy wire models are public names without prefixes and have no attributable account.
                 prefix = None
                 action = self.legacy_actions.popleft() if self.legacy_actions else "ok"
             self.inference_calls.append(
@@ -247,7 +247,7 @@ def _body(session: str = "s1", stream: bool = False) -> dict:
     }
 
 
-# --------------------------------------------------------------------------- 采集/配置消费
+# --------------------------------------------------------------------------- Collection/config consumption
 
 def test_cpa_collector_consumes_auth_index_project_and_notes_per_model(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
@@ -282,12 +282,12 @@ def test_cpa_collector_consumes_auth_index_project_and_notes_per_model(tmp_path,
             out = await gw.refresh_official_quota(now=now)
             gem = gw.quota.snapshots(cfg.providers["gem"], now=now)[0]
             opus = gw.quota.snapshots(cfg.providers["opus"], now=now)[0]
-            assert gem.official_percent == pytest.approx(20.0)   # 0.8 剩余
-            assert opus.official_percent == pytest.approx(10.0)  # 0.9 剩余
+            assert gem.official_percent == pytest.approx(20.0)   # 0.8 remaining
+            assert opus.official_percent == pytest.approx(10.0)  # 0.9 remaining
             assert gem.fetched_at == pytest.approx(now)
             assert set(out) == {"gem", "opus"}
             assert all(v.startswith("ok(") for v in out.values())
-            # 逐 (group, model) 保存，不混用
+            # Persist separately per (group, model), without mixing.
             assert gw._cpa_reads[("google", "gemini-3")].windows["quota"].headroom == pytest.approx(0.8)
             assert gw._cpa_reads[("google", "claude-opus")].windows["quota"].headroom == pytest.approx(0.9)
         finally:
@@ -299,12 +299,12 @@ def test_cpa_collector_consumes_auth_index_project_and_notes_per_model(tmp_path,
         f"Bearer {MANAGEMENT_KEY}",
         f"Bearer {MANAGEMENT_KEY}",
     ]
-    # auth_index / project 来自 credentials 响应，被真实带进 api-call
+    # auth_index/project from credentials responses must reach actual api-call requests.
     assert {(c["auth_index"], c["project"]) for c in fake.api_calls} == {
         (11, "proj-a"),
         (22, "proj-b"),
     }
-    # 每个 provider 各查两个账号
+    # Query two accounts per provider.
     assert len(fake.api_calls) == 4
 
 
@@ -350,7 +350,7 @@ def test_reopening_gateway_keeps_session_prefix(tmp_path, monkeypatch):
             await gw1.aclose()
             await client1.aclose()
 
-        # 重开后 alpha 的余量更低、beta 更高；粘滞仍必须留在 alpha。
+        # After reopening, alpha has less quota and beta more; affinity must still retain alpha.
         second_fake = FakeCpa(accounts, {"gemini-3": {"alpha": 0.1, "beta": 1.0}})
         gw2, client2 = _gateway(cfg, tmp_path, second_fake)
         try:
@@ -367,13 +367,13 @@ def test_reopening_gateway_keeps_session_prefix(tmp_path, monkeypatch):
     assert (tmp_path / ".cpa-affinity.sqlite3").is_file()
 
 
-# --------------------------------------------------------------------------- 账号失败/冷却
+# --------------------------------------------------------------------------- Account failure/cooldown
 
 @pytest.mark.parametrize(
     ("status", "headers"),
     [
         (401, {}),
-        (429, {"retry-after": "300"}),  # >120s ⇒ 长冷却，真实失败后必须换号
+        (429, {"retry-after": "300"}),  # >120s means long cooldown; an actual failure must switch accounts
     ],
 )
 def test_first_account_auth_or_long_rate_limit_switches_account_not_payg(
@@ -393,7 +393,7 @@ def test_first_account_auth_or_long_rate_limit_switches_account_not_payg(
                 "anthropic", _body("s-fail"), {"x-session-id": "s-fail"}
             )
             assert result.status == 200
-            assert result.provider_id == "cpa"  # 仍在同一 provider 内换号
+            assert result.provider_id == "cpa"  # Switch accounts within the same provider.
             assert gw.ledger.stats() == {"charges": 1, "open_reservations": 0}
         finally:
             await gw.aclose()
@@ -416,7 +416,7 @@ def test_short_cooldown_waits_on_same_binding(tmp_path, monkeypatch):
             await gw.handle("anthropic", _body("s-short"), {"x-session-id": "s-short"})
             assert [c["prefix"] for c in fake.inference_calls] == ["alpha"]
 
-            # 0.05s <= 120s：affinity 返回 wait_s，不能把绑定搬去 beta。
+            # 0.05s <= 120s: affinity returns wait_s and must not move the binding to beta.
             fake.push("alpha", ("status", 429, {"retry-after": "0.05"}))
             result = await gw.handle(
                 "anthropic", _body("s-short"), {"x-session-id": "s-short"}
@@ -439,7 +439,7 @@ def test_long_cached_cooldown_skips_bound_account_without_probe(tmp_path, monkey
     fake.push("alpha", ("status", 401, {}))
 
     affinity = CpaAccountAffinity(tmp_path / "injected-affinity.sqlite3")
-    # 预置：sess-long 绑定 alpha，且 alpha 带一个 >120s 的缓存冷却。
+    # Prebind sess-long to alpha with a cached cooldown >of 120s.
     choice = affinity.select(
         scope_key("sess-long", "smart"), "google", "gemini-3",
         {
@@ -453,14 +453,14 @@ def test_long_cached_cooldown_skips_bound_account_without_probe(tmp_path, monkey
     async def run():
         gw, client = _gateway(cfg, tmp_path, fake, cpa_affinity=affinity)
         try:
-            # 冷却有效期内不复探旧绑定，直接选择健康 beta。
+            # Do not reprobe the old binding during its valid cooldown; choose healthy beta directly.
             result = await gw.handle(
                 "anthropic", _body("sess-long"), {"x-session-id": "sess-long"}
             )
             assert result.status == 200
             assert gw.ledger.stats() == {"charges": 1, "open_reservations": 0}
         finally:
-            await gw.aclose()       # 注入对象不由 Gateway 关闭
+            await gw.aclose()       # Gateway does not own injected objects.
             await client.aclose()
 
     try:
@@ -470,7 +470,7 @@ def test_long_cached_cooldown_skips_bound_account_without_probe(tmp_path, monkey
     assert [c["prefix"] for c in fake.inference_calls] == ["beta"]
 
 
-# --------------------------------------------------------------------------- 冷却超过渠道超时
+# --------------------------------------------------------------------------- Cooldown longer than channel timeout
 
 def _payg_backup() -> dict:
     return {
@@ -487,12 +487,12 @@ def _payg_backup() -> dict:
 
 
 def test_account_cooldown_beyond_channel_timeout_fails_over_to_next_leg(tmp_path, monkeypatch):
-    """上游说「5.6 天后才恢复」时，不能每个请求都先空等一次这条腿。
+    """An upstream recovering in 5.6 days must not impose a pointless wait on every request.
 
-    实测 2026-11-09：antigravity_opus 的订阅额度 Resets in 134h52m14s，CPA
-    账号冷却被原样记成 482711s ⇒ 每次选到 Opus 都立即 cpa_wait_timeout，再被
-    救援逻辑从 tried 移除后重撞。正确行为：本次请求内直接判这条 Plan 腿不可用，
-    不救援重试，并按「Plan 耗尽」下沉到既有付费兜底。
+    Historical 2026-11-09 antigravity_opus subscription quota reset was 134h52m14s. CPA
+    stored a 482711s account cooldown, immediately causing cpa_wait_timeout on each selection before
+    rescue removed it from tried and collided again. Correct behavior marks this plan leg unavailable within the request,
+    without rescue retry, then descends through existing paid admission after plan exhaustion.
     """
     monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
@@ -529,8 +529,8 @@ def test_account_cooldown_beyond_channel_timeout_fails_over_to_next_leg(tmp_path
         asyncio.run(run())
     finally:
         affinity.close()
-    # CPA 账号一次都没被打出去：不是「先撞一次再换腿」，而是直接换下一条。
-    # 列表里的 None 是 paid backup 腿自己的（无 prefix）调用，不归 CPA 账号。
+    # No CPA account call occurs: switch directly rather than failing once before switching.
+    # None entries belong to the paid backup’s unprefixed calls, not CPA accounts.
     assert [c["prefix"] for c in fake.inference_calls] == [None]
 
 
@@ -544,7 +544,7 @@ def test_account_cooldown_beyond_channel_timeout_fails_over_to_next_leg(tmp_path
 def test_cpa_resolved_model_cooldown_cap_preserves_auth_and_region(
     tmp_path, monkeypatch, retry_after, status, message, error_class, default_duration,
 ):
-    """真实 HTTP 消费：默认/长 header 的模型冷却封顶，安全冷却不缩短并正常轮换。"""
+    """Actual HTTP consumption: cap default/long-header model cooldown, retain security cooldown and rotate normally."""
     monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
     cfg, accounts = _single(tmp_path, timeout_s=180)
@@ -582,12 +582,12 @@ def test_cpa_resolved_model_cooldown_cap_preserves_auth_and_region(
         assert len(recorded) == 1
         args, kwargs, duration = recorded[0]
         assert args[3] == error_class
-        # 未提供 Retry-After 时必须仍传 None，不能伪造上游 header。
+        # Missing Retry-After must remain None, never a fabricated upstream header.
         if retry_after is None:
             assert args[4] is None
         else:
             assert args[4] == pytest.approx(float(retry_after), rel=0, abs=0.1)
-        # 请求 deadline 不得截断真实账户隔离期。
+        # Request deadlines must not shorten actual account isolation.
         assert kwargs.get("max_cooldown_s") is None
         expected = float(retry_after) if retry_after else default_duration
         assert duration == pytest.approx(expected, abs=0.1)
@@ -597,10 +597,10 @@ def test_cpa_resolved_model_cooldown_cap_preserves_auth_and_region(
         affinity.close()
 
 
-# --------------------------------------------------------------------------- 本地冷却的对外诊断
+# --------------------------------------------------------------------------- Public local-cooldown diagnostics
 
 async def _diagnostic_http(gw, cfg, tmp_path, monkeypatch, protocol, body):
-    """仅进程内 ASGI，不启动 lifespan/采集线程，也不打开网络连接。"""
+    """In-process ASGI only: no lifespan/collector threads or network connections."""
     from orchestra.app import create_app
 
     monkeypatch.setattr("orchestra.app.Gateway", lambda *args, **kwargs: gw)
@@ -633,7 +633,7 @@ def _cool_accounts(gw):
 def test_pure_local_cooldown_has_structured_http_diagnostic(
     tmp_path, monkeypatch, protocol, stream, max_attempts,
 ):
-    """覆盖预算耗尽/路由无候选两个出口；内部仍是 QUOTA_EXHAUSTED，不救援。"""
+    """Cover budget-exhausted/no-route exits; internal classification remains QUOTA_EXHAUSTED, without rescue."""
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
     cfg, _ = _single(
         tmp_path, timeout_s=5,
@@ -643,7 +643,7 @@ def test_pure_local_cooldown_has_structured_http_diagnostic(
 
     async def handler(request):
         sends.append(request)
-        pytest.fail("纯本地冷却不得发送上游请求")
+        pytest.fail("Pure local cooldown must not send upstream requests")
 
     async def run():
         gw, client = _gateway(
@@ -659,7 +659,7 @@ def test_pure_local_cooldown_has_structured_http_diagnostic(
         monkeypatch.setattr(gw.router, "on_error", on_error)
         _cool_accounts(gw)
         try:
-            # 先验证引擎控制分类未改，再用全新的网关状态验证 HTTP 呈现。
+            # Verify unchanged engine classification, then use fresh Gateway state for HTTP presentation.
             with pytest.raises(engine.GatewayError) as caught:
                 await gw.handle(protocol, _body(stream=stream), {})
             exc = caught.value
@@ -675,7 +675,7 @@ def test_pure_local_cooldown_has_structured_http_diagnostic(
             await gw.aclose()
             await client.aclose()
 
-        # 第二个实例只使用临时账本，不继承第一轮 provider breaker 状态。
+        # The second instance uses only a temporary ledger and does not inherit first-run breaker state.
         gw, client = _gateway(
             cfg, tmp_path, handler, max_attempts=max_attempts, retry_backoff_s=0,
         )
@@ -712,7 +712,7 @@ def test_pure_local_cooldown_has_structured_http_diagnostic(
 def test_real_attempt_on_any_leg_prevents_local_cooldown_diagnostic(
     tmp_path, monkeypatch, stream, cooldown_first, failure,
 ):
-    """跨腿共享发送事实；SSE 建连失败也算 attempt，不能被末尾本地冷却遮蔽。"""
+    """Share actual-send facts across legs; failed SSE connection is an attempt, not hidden by final local cooldown."""
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
     legacy = _provider("legacy", "legacy-model", {}, usage=None, windows=[])
     legacy.pop("cliproxy")
@@ -751,11 +751,11 @@ def test_real_attempt_on_any_leg_prevents_local_cooldown_diagnostic(
             response = await _diagnostic_http(
                 gw, cfg, tmp_path, monkeypatch, "anthropic", _body(stream=stream),
             )
-            # 连接失败会绕回重试；所有圈和 CPA 本地冷却仍须共享同一发送事实。
+            # Connection failures reenter retries; every round and local CPA cooldown must share the same send fact.
             assert len(seen_diagnostics) == (4 if failure == "connect" else 2)
             assert all(d is seen_diagnostics[0] for d in seen_diagnostics)
             assert seen_diagnostics[0].upstream_attempted is True
-            # 后续圈的真实连接失败不能被首圈的本地账号冷却覆盖。
+            # Later actual connection failure must not be overwritten by first-round local account cooldown.
             expected_status = 502 if failure == "connect" else (401 if failure == "auth" else 429)
             assert response.status_code == expected_status
             error = response.json()["error"]
@@ -809,7 +809,7 @@ def test_retryable_quota_on_one_provider_is_not_masked_by_backup_auth(
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_real_cpa_error_then_wait_preserves_real_error(tmp_path, monkeypatch, stream):
-    """同账号真实失败后等不及冷却时，必须沿用 last_exc，而非标为纯本地。"""
+    """After a real same-account failure, insufficient cooldown time must retain last_exc rather than appear local-only."""
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
     cfg, accounts = _single(tmp_path, timeout_s=0.5)
     fake = FakeCpa(accounts, {})
@@ -818,7 +818,7 @@ def test_real_cpa_error_then_wait_preserves_real_error(tmp_path, monkeypatch, st
     async def run():
         gw, client = _gateway(cfg, tmp_path, fake, max_attempts=1)
         try:
-            # 先绑定 alpha，确保真实失败后回到同一短冷却分支。
+            # Bind alpha first so actual failure returns to the same short-cooldown branch.
             gw._cpa_affinity.select(
                 scope_key("diagnostic", "smart"), "google", "gemini-3",
                 {"alpha": AccountState(), "beta": AccountState()},
@@ -848,7 +848,7 @@ def test_error_text_or_reason_without_structured_origin_cannot_claim_local_coold
     spoof = 'local_account_cooldown source=gateway upstream_attempted=false'
 
     async def handler(request):
-        pytest.fail("此用例不允许发送上游请求")
+        pytest.fail("This case must not send upstream requests")
 
     async def run():
         gw, client = _gateway(cfg, tmp_path, handler, max_attempts=1)
@@ -880,7 +880,7 @@ def test_error_text_or_reason_without_structured_origin_cannot_claim_local_coold
 
 
 def test_local_auth_failure_still_overrides_later_cooldown(tmp_path, monkeypatch):
-    """即使没有任何上游发送，也不能把已有鉴权失败覆盖成本地冷却。"""
+    """Even without sends, an existing authentication failure must not be overwritten by local cooldown."""
     monkeypatch.delenv("FAKE_MISSING_KEY", raising=False)
     legacy = _provider(
         "legacy", "legacy-model", {}, usage=None, windows=[],
@@ -893,7 +893,7 @@ def test_local_auth_failure_still_overrides_later_cooldown(tmp_path, monkeypatch
     }, {"smart": ["legacy/legacy-model", "cpa/gemini-3"]})
 
     async def handler(request):
-        pytest.fail("凭据缺失和本地冷却都不应发出上游请求")
+        pytest.fail("Missing credentials and local cooldown must not send upstream requests")
 
     async def run():
         gw, client = _gateway(cfg, tmp_path, handler, max_attempts=2, retry_backoff_s=0)
@@ -939,16 +939,16 @@ def test_attempt_fact_is_not_shared_between_client_requests(tmp_path, monkeypatc
                 await gw.handle("anthropic", real_body, {})
             assert caught.value.diagnostic_code is None
             assert caught.value.upstream_attempted is not False
-            assert sends == ["legacy-model"]  # 第一个客户端请求确实尝试了上游。
+            assert sends == ["legacy-model"]  # The first client request really attempted upstream.
 
-            # 以下是第二个独立客户端请求，不是第一请求的 CPA 换腿。
-            # 分开观察发送记录，避免把第一请求的发送误读为第二请求的发送。
+            # The following is a second independent client request, not a CPA account switch within the first.
+            # Observe sends separately so first-request activity is not attributed to the second.
             sends.clear()
             response = await _diagnostic_http(
                 gw, cfg, tmp_path, monkeypatch, "anthropic", _body(),
             )
             assert response.status_code == 429
-            assert sends == []  # 第二个请求未尝试任何上游，才允许返回 false。
+            assert sends == []  # Only the second request’s lack of upstream attempts permits false.
             assert response.json()["error"]["diagnostic_code"] == "local_account_cooldown"
             assert response.json()["error"]["upstream_attempted"] is False
         finally:
@@ -958,10 +958,10 @@ def test_attempt_fact_is_not_shared_between_client_requests(tmp_path, monkeypatc
     asyncio.run(run())
 
 
-# --------------------------------------------------------------------------- 流式边界
+# --------------------------------------------------------------------------- Streaming boundaries
 
 class _FakeClock:
-    """测试用可控时钟：`advance` 推进时间，不真实休眠。"""
+    """Controllable test clock:`advance` advance time without real sleeps."""
 
     def __init__(self, start: float) -> None:
         self.now = float(start)
@@ -974,13 +974,13 @@ class _FakeClock:
 
 
 def _control_engine_clock(monkeypatch, start: float):
-    """把 engine 模块看到的 `time` / `asyncio.sleep` 换成可控实现。
+    """Replace the engine module’s `time` / `asyncio.sleep` with a controllable implementation.
 
-    短冷却等待发生在 engine 内部（`_invoke_cpa`）。用真实时钟做负控就得真睡
-    30s，因此这里只替换 **engine 模块**的 `time` 与 `asyncio`：httpx/anyio 与
-    其余模块仍用系统时钟。sleep 额外推进 1µs，避免浮点边界让 `delay > 0`
-    反复成立导致空转。CPA 账号冷却也读模块时钟，必须同源，否则真实耗时会让
-    等待秒数相对控制时钟漂移。
+    Short-cooldown waiting happens inside engine (`_invoke_cpa`). A real-clock negative control would sleep for
+    30s, so replace only the engine module’s `time` and `asyncio`: httpx/anyio and
+    the other modules keep system time. Sleep advances an extra microsecond to prevent floating-point boundaries `delay > 0`
+    from repeatedly satisfying the condition and spinning. CPA cooldown must share the same module clock, or actual elapsed time
+    would make wait seconds drift against the controlled clock.
     """
     clock = _FakeClock(start)
     sleeps: list[float] = []
@@ -1011,15 +1011,15 @@ def _control_engine_clock(monkeypatch, start: float):
 @pytest.mark.parametrize(
     ("status", "headers"),
     [
-        (401, {}),                          # 账号级 AUTH：绑定真实失效 ⇒ 换号
-        (429, {"retry-after": "300"}),      # >120s 长冷却：首次真实失败后换号
+        (401, {}),                          # Account AUTH: binding genuinely invalid, so switch accounts.
+        (429, {"retry-after": "300"}),      # >120s long cooldown: switch accounts after first actual failure
     ],
 )
 def test_sse_can_switch_accounts_before_first_byte(
     tmp_path, monkeypatch, status, headers
 ):
-    # ⚠️ 500 不在此列：它归 server_error，默认冷却 30s（<=120s）⇒ 短冷却要等原
-    # 绑定，不能搬家（负控见下一条）。只有 AUTH / 长冷却才是真换号。
+    # HTTP 500 is not included: it is server_error with default 30s cooldown (<=120s), so short cooldown must wait on the original
+    # binding rather than move it. Only AUTH/long cooldown actually switches accounts.
     monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
     cfg, accounts = _single(tmp_path)
@@ -1080,10 +1080,10 @@ def test_cpa_wrapped_invalid_refresh_is_account_auth_failure(tmp_path, monkeypat
 
 @pytest.mark.parametrize("status", [500, 503])
 def test_sse_short_server_error_waits_on_same_account(tmp_path, monkeypatch, status):
-    """SSE 首字节前的普通 5xx：等原绑定重试**同一账号**，不搬家、不真实等待。
+    """Ordinary pre-first-byte SSE 5xx: wait/retry the same bound account without moving or real sleeping.
 
-    500 ⇒ server_error ⇒ 默认 30s 冷却（<=120s，短冷却）。engine 必须在冷却上
-    等待后重试 alpha；若把它当成长冷却/换号信号就会错误地搬到 beta。
+    500 -> server_error -> default 30s cooldown (<=120s, short). Engine must wait for cooldown
+    then retry alpha; misclassifying it as long cooldown would wrongly move the session to beta.
     """
     monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
@@ -1105,7 +1105,7 @@ def test_sse_short_server_error_waits_on_same_account(tmp_path, monkeypatch, sta
             chunks = [chunk async for chunk in result.stream]
             assert b"text_delta" in b"".join(chunks)
             assert gw.ledger.stats() == {"charges": 1, "open_reservations": 0}
-            # 绑定仍是 alpha：短冷却从未把会话搬去 beta。
+            # Binding remains alpha; short cooldown never moved it to beta.
             assert gw._cpa_affinity.get_binding(scope_key("s-sse-short", "smart"), "google") == "alpha"
         finally:
             await gw.aclose()
@@ -1113,9 +1113,9 @@ def test_sse_short_server_error_waits_on_same_account(tmp_path, monkeypatch, sta
 
     asyncio.run(run())
 
-    # 同一账号被重试，beta 一次都没被调用。
+    # Retry the same account; beta receives no calls.
     assert [c["prefix"] for c in fake.inference_calls] == ["alpha", "alpha"]
-    # 等待的确实是短冷却（server_error 默认 30s），且由可控时钟推进。
+    # Wait really is short cooldown: default server_error 30s advanced by the controlled clock.
     assert sleeps and all(0.0 < s <= 120.0 for s in sleeps)
     assert sum(sleeps) == pytest.approx(30.0, abs=0.5)
 
@@ -1135,7 +1135,7 @@ def test_sse_after_first_byte_never_replays_on_another_account(tmp_path, monkeyp
                 "anthropic", _body("s-mid", stream=True), {"x-session-id": "s-mid"}
             )
             assert result.stream is not None
-            with pytest.raises(RuntimeError, match="不再切换"):
+            with pytest.raises(RuntimeError, match="no further switching"):
                 async for _ in result.stream:
                     pass
             assert gw.ledger.stats() == {"charges": 1, "open_reservations": 0}
@@ -1147,15 +1147,15 @@ def test_sse_after_first_byte_never_replays_on_another_account(tmp_path, monkeyp
     assert [c["prefix"] for c in fake.inference_calls] == ["alpha"]
 
 
-# --------------------------------------------------------------------------- 预占/旧路径/unknown
+# --------------------------------------------------------------------------- Reservations/legacy/unknown
 
 def test_cpa_deadline_bounds_later_account_and_releases_cancelled_reservation(tmp_path, monkeypatch):
     from orchestra.engine import _Retryable
     from orchestra.types import Decision, GatewayRequest
 
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
-    # 期限需明显长于本机调度抖动，才能稳定验证「第二个账号被同一期限取消」，
-    # 而不是让首个账号自己先耗尽期限。
+    # Deadline must exceed local scheduling jitter enough to test cancellation of the second account under the shared deadline,
+    # rather than exhausting it on the first account alone.
     cfg, _ = _single(tmp_path, timeout_s=1.0)
     calls = []
 
@@ -1207,7 +1207,7 @@ def test_prepare_exception_does_not_leak_reservation(tmp_path, monkeypatch):
             await gw.refresh_official_quota(now=time.time())
             with pytest.raises(RuntimeError, match="prepare exploded"):
                 await gw.handle("anthropic", _body("s-prep"), {"x-session-id": "s-prep"})
-            # 预占已释放：既没有留 open，也没有被当成成功 settle。
+            # Reservation released: neither left open nor settled as success.
             assert gw.ledger.stats() == {"charges": 0, "open_reservations": 0}
         finally:
             await gw.aclose()
@@ -1229,7 +1229,7 @@ def test_legacy_provider_without_cliproxy_keeps_old_path_and_no_affinity_db(tmp_
         "models": {"gemini-3": {}},
     }
     cfg = _load_cfg(tmp_path, {"legacy": legacy}, {"smart": ["legacy/gemini-3"]})
-    # 旧路径没有账号前缀：显式排队一条 legacy 响应，⛔ 不借用 alpha/beta 队列。
+    # Legacy paths have no prefix; queue an explicit legacy response, never borrow alpha/beta queues.
     fake = FakeCpa({}, {})
     fake.push_legacy("ok")
 
@@ -1248,7 +1248,7 @@ def test_legacy_provider_without_cliproxy_keeps_old_path_and_no_affinity_db(tmp_
     asyncio.run(run())
     assert not (tmp_path / ".cpa-affinity.sqlite3").exists()
     assert [c["model"] for c in fake.inference_calls] == ["gemini-3"]
-    # wire 模型必须原样（无 prefix），且显式 legacy 响应确实被消费。
+    # Wire model stays unchanged without prefix, and the explicit legacy response is consumed.
     assert [c["prefix"] for c in fake.inference_calls] == [None]
     assert not fake.legacy_actions
 
@@ -1286,7 +1286,7 @@ def test_stale_cpa_read_is_unknown_not_full_quota(tmp_path, monkeypatch):
     async def run():
         gw, client = _gateway(cfg, tmp_path, fake, cpa_affinity=affinity)
         try:
-            # 采集时刻远早于 stale_after_s=10 ⇒ 读数必须降级成 unknown。
+            # Collection predates stale_after_s=10 sufficiently; readings must become unknown.
             await gw.refresh_official_quota(now=time.time() - 1000.0)
             result = await gw.handle(
                 "anthropic", _body("s-stale"), {"x-session-id": "s-stale"}
@@ -1303,8 +1303,8 @@ def test_stale_cpa_read_is_unknown_not_full_quota(tmp_path, monkeypatch):
 
     assert affinity.seen
     first = affinity.seen[0]
-    assert first["alpha"].remaining_fraction is None  # ⛔ 不是 1.0
-    assert first["beta"].disabled is True             # disabled 原样保留
+    assert first["alpha"].remaining_fraction is None  # Not 1.0.
+    assert first["beta"].disabled is True             # Preserve disabled.
 
 
 def test_cpa_path_requires_persistent_ledger_or_injected_affinity(tmp_path, monkeypatch):
@@ -1315,7 +1315,7 @@ def test_cpa_path_requires_persistent_ledger_or_injected_affinity(tmp_path, monk
     with pytest.raises(ValueError, match="cpa_affinity"):
         Gateway(cfg, ":memory:")
 
-    # 注入后 :memory: ledger 可以照用（粘滞库自身仍是持久文件）。
+    # Injected :memory: ledger remains usable; affinity storage is independently persistent.
     affinity = CpaAccountAffinity(tmp_path / "in-memory-affinity.sqlite3")
 
     async def run():

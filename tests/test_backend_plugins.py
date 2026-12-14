@@ -1,4 +1,4 @@
-"""可选 SeatMux 适配：登记/启停不管理外部服务，默认原有接线兼容。"""
+"""Optional SeatMux adapter: registration/enablement never manages external services; preserve existing wiring."""
 import asyncio
 import json
 from types import SimpleNamespace

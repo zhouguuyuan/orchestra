@@ -1,4 +1,4 @@
-"""账本迁移须保留已有目标消费，dry-run 不写旧数据库。"""
+"""Ledger migration preserves existing destination usage; dry-run never writes the old database."""
 from __future__ import annotations
 
 import sqlite3
@@ -37,7 +37,7 @@ def test_merging_into_existing_target_preserves_base_and_reports_success(tmp_pat
     monkeypatch.setattr(cli, "_load", lambda _: _config())
     monkeypatch.setattr(cli.time, "time", lambda: 1000.0)
     assert cli.cmd_migrate_ledger(_args(path)) == 0
-    assert "对不上" not in capsys.readouterr().err
+    assert "do not reconcile" not in capsys.readouterr().err
     with closing(Ledger(path)) as ledger:
         assert ledger.usage("account", 0, 1000, 1000) == pytest.approx(18.5)
         assert ledger.usage("leg_a", 0, 1000, 1000) == 0
@@ -66,7 +66,7 @@ def test_dry_run_does_not_upgrade_or_rewrite_legacy_database(tmp_path, monkeypat
     monkeypatch.setattr(cli, "_load", lambda _: _config())
     monkeypatch.setattr(cli.time, "time", lambda: 1000.0)
     assert cli.cmd_migrate_ledger(_args(path, dry_run=True)) == 0
-    assert path.read_bytes() == before, "dry-run 不应建表、改 journal_mode 或更新旧冻结"
+    assert path.read_bytes() == before, "dry-run must not create tables, change journal_mode, or update old reservations"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["legacy.db"]
 
 

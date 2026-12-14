@@ -1,7 +1,7 @@
-"""渠道人工启停：Ledger 持久化 + /admin/providers + Router 统一闸门。
+"""Manual channel controls: persistent Ledger, /admin/providers and unified Router gate.
 
-语义固定：`disabled=true` 就停用该 provider，取消勾选恢复；不是暂停刷新，
-也不是停共享代理进程。所有用例只用**临时新账本 + 假 key**，不碰真实服务。
+Fixed semantics:`disabled=true` disables this provider; unchecking restores it, without pausing refresh
+or stopping a shared proxy process. Every case uses a fresh temporary ledger and fake keys, never real services.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ CAPS = frozenset({"tool_calling", "vision"})
 
 @pytest.fixture(autouse=True)
 def _fake_key(monkeypatch):
-    """ProviderSpec 只引用环境变量名；给个假值，避免任何路径去读真实凭据。"""
+    """ProviderSpec references environment variable names; inject fake values so no path reads actual credentials."""
     monkeypatch.setenv(FAKE_KEY_ENV, "fake-key")
 
 
@@ -92,24 +92,24 @@ def test_ledger_control_is_persistent_idempotent_and_rejects_non_bool(tmp_path):
     path = tmp_path / "ledger.db"
     led = Ledger(path)
     try:
-        assert led.is_provider_disabled("plan_a") is False, "无记录必须是启用（默认）"
+        assert led.is_provider_disabled("plan_a") is False, "Missing records must default to enabled"
         led.set_provider_disabled("plan_a", True)
-        led.set_provider_disabled("plan_a", True)      # 幂等
+        led.set_provider_disabled("plan_a", True)      # Idempotent.
         assert led.is_provider_disabled("plan_a") is True
         assert led.is_provider_disabled("plan_b") is False
 
-        # ⛔ 字符串 "false" 不得被当成 True（否则取消勾选反而继续停用）
+        # String "false" must not become True or unchecking would keep the provider disabled.
         with pytest.raises(TypeError):
             led.set_provider_disabled("plan_a", "false")
         assert led.is_provider_disabled("plan_a") is True
 
         led.set_provider_disabled("plan_a", False)
-        led.set_provider_disabled("plan_a", False)     # 幂等
+        led.set_provider_disabled("plan_a", False)     # Idempotent.
         assert led.is_provider_disabled("plan_a") is False
     finally:
         led.close()
 
-    # 同一账本文件重新打开，状态仍在（重建 app/刷新页面不会偷偷恢复）
+    # Reopening the ledger retains state; rebuilding app/refreshing page must not silently enable it.
     again = Ledger(path)
     try:
         assert again.is_provider_disabled("plan_a") is False
@@ -135,15 +135,15 @@ def test_api_lists_defaults_without_leaking_keys(tmp_path):
                 assert r.status_code == 200
                 payload = r.json()
                 by = {p["id"]: p for p in payload["providers"]}
-                assert set(by) == {"plan_a", "plan_b"}, "必须按真实 provider id 枚举"
+                assert set(by) == {"plan_a", "plan_b"}, "Enumerate actual provider IDs"
                 for p in by.values():
-                    assert p["disabled"] is False, "缺记录默认启用"
+                    assert p["disabled"] is False, "Missing records default to enabled"
                     assert p["enabled"] is True
                     assert p["adapter"] == "anthropic"
                     assert p["models"] == ["m"]
                 text = json.dumps(payload, ensure_ascii=False)
                 assert FAKE_KEY_ENV not in text and "fake-key" not in text, (
-                    "admin 列表不得泄露密钥/环境变量值"
+                    "Admin lists must not leak keys or environment values"
                 )
         finally:
             await gw.aclose()
@@ -162,7 +162,7 @@ def test_api_disable_really_removes_provider_and_reenable_restores(tmp_path):
                 assert r.json()["id"] == "plan_a"
                 assert r.json()["disabled"] is True and r.json()["enabled"] is False
 
-                # 真的消费这次设置：选择不再落到 plan_a
+                # Consume this setting: routing no longer selects plan_a.
                 landed = {gw.router.select(req(f"s{i}")).provider.id for i in range(6)}
                 assert landed == {"plan_b"}, landed
                 assert gw.ledger.is_provider_disabled("plan_a") is True
@@ -171,7 +171,7 @@ def test_api_disable_really_removes_provider_and_reenable_restores(tmp_path):
                 assert r2.status_code == 200
                 assert r2.json()["disabled"] is False and r2.json()["enabled"] is True
                 assert gw.ledger.is_provider_disabled("plan_a") is False
-                gw.router._active_plan = None       # 清掉热路径指针，验证恢复后的冷路径
+                gw.router._active_plan = None       # Clear hot pointer to test the restored cold path.
                 assert gw.router.select(req("after")).provider.id == "plan_a"
         finally:
             await gw.aclose()
@@ -185,13 +185,13 @@ def test_api_rejects_bad_writes_without_mutating_state(tmp_path):
         gw = app.state.gateway
         try:
             async with client(app) as c:
-                # 未知 ID -> 404，且不写
+                # Unknown ID ->> 404 without writes
                 assert (await c.put(
                     "/admin/providers/does-not-exist", json={"disabled": True}
                 )).status_code == 404
                 assert gw.ledger.is_provider_disabled("does-not-exist") is False
 
-                # 坏类型/坏字段 -> 422，且不写
+                # Invalid types/fields ->> 422 without writes
                 assert (await c.put(
                     "/admin/providers/plan_a", json={"disabled": "false"}
                 )).status_code == 422
@@ -204,7 +204,7 @@ def test_api_rejects_bad_writes_without_mutating_state(tmp_path):
                 assert (await c.put("/admin/providers/plan_a", json={})).status_code == 422
                 assert gw.ledger.is_provider_disabled("plan_a") is False
 
-                # text/plain 伪装的 JSON -> 415，且不写
+                # JSON disguised as text/plain ->> 415 without writes
                 form = await c.put(
                     "/admin/providers/plan_a",
                     content=b'{"disabled": true}',
@@ -213,7 +213,7 @@ def test_api_rejects_bad_writes_without_mutating_state(tmp_path):
                 assert form.status_code == 415
                 assert gw.ledger.is_provider_disabled("plan_a") is False
 
-                # 跨源浏览器写入 -> 403，且不写
+                # Cross-origin browser write ->> 403 without writes
                 cross = await c.put(
                     "/admin/providers/plan_a",
                     json={"disabled": True},
@@ -222,7 +222,7 @@ def test_api_rejects_bad_writes_without_mutating_state(tmp_path):
                 assert cross.status_code == 403
                 assert gw.ledger.is_provider_disabled("plan_a") is False
 
-                # 同源浏览器 / 无 Origin 的 CLI 都可以写
+                # Same-origin browser and origin-free CLI writes are allowed.
                 same = await c.put(
                     "/admin/providers/plan_a",
                     json={"disabled": True},
@@ -240,7 +240,7 @@ def test_api_rejects_bad_writes_without_mutating_state(tmp_path):
     run(body())
 
 
-# ---------------------------------------------------------------- Router 统一闸门
+# ---------------------------------------------------------------- Unified Router gate
 
 def test_sticky_binding_cannot_bypass_disable(tmp_path):
     async def body():
@@ -255,7 +255,7 @@ def test_sticky_binding_cannot_bypass_disable(tmp_path):
                     "/admin/providers/plan_a", json={"disabled": True}
                 )).status_code == 200
                 d = gw.router.select(req("s1"))
-                assert d.provider.id == "plan_b", "老粘滞不能豁免人工停用"
+                assert d.provider.id == "plan_b", "Old affinity cannot exempt manual disablement"
                 assert "sticky:dom_plan_a" not in d.reason
         finally:
             await gw.aclose()
@@ -281,8 +281,8 @@ def test_last_resort_and_forced_safety_net_cannot_bypass_disable(tmp_path):
                 with pytest.raises(NoProviderAvailable) as ei:
                     gw.router.select(req("s1"))
                 reasons = " ".join(ei.value.reasons)
-                # last_resort 自己的 `_admissible(ignore_breaker=True)` 也被同一闸门挡住
-                assert "payg" in reasons and "人工停用" in reasons, reasons
+                # last_resort’s own `_admissible(ignore_breaker=True)` is blocked by the same gate too.
+                assert "payg" in reasons and "Manually disabled" in reasons, reasons
         finally:
             await gw.aclose()
 
@@ -290,7 +290,7 @@ def test_last_resort_and_forced_safety_net_cannot_bypass_disable(tmp_path):
 
 
 def test_disabled_plans_do_not_fake_quota_exhaustion_to_unlock_payg(tmp_path):
-    """停用 ≠ 额度耗尽：⛔ 不得因为勾掉 Plan 就把付费兜底放出来烧现金。"""
+    """Disabled is not exhausted: unchecking a plan must not authorize paid cash fallback."""
     async def body():
         provs = [
             provider("plan_a"),
@@ -309,7 +309,7 @@ def test_disabled_plans_do_not_fake_quota_exhaustion_to_unlock_payg(tmp_path):
 
                 with pytest.raises(NoProviderAvailable) as ei:
                     gw.router.select(req("s1"))
-                assert "PAYG 未启用" in " ".join(ei.value.reasons), ei.value.reasons
+                assert "PAYG disabled" in " ".join(ei.value.reasons), ei.value.reasons
         finally:
             await gw.aclose()
 
@@ -328,7 +328,7 @@ def test_all_disabled_is_explicitly_unavailable(tmp_path):
                 with pytest.raises(NoProviderAvailable) as ei:
                     gw.router.select(req("s1"))
                 assert "only" in " ".join(ei.value.reasons)
-                assert "人工停用" in " ".join(ei.value.reasons)
+                assert "Manually disabled" in " ".join(ei.value.reasons)
         finally:
             await gw.aclose()
 
@@ -336,7 +336,7 @@ def test_all_disabled_is_explicitly_unavailable(tmp_path):
 
 
 def test_disable_is_per_provider_not_per_upstream_server(tmp_path):
-    """同一 server 上的另一条协议腿/另一个 provider 不能被顺手停掉。"""
+    """Do not disable another provider/protocol leg merely because it shares a server."""
     async def body():
         a = provider("leg_a", base_url="http://same-server")
         b = provider("leg_b", base_url="http://same-server")
@@ -362,7 +362,7 @@ def test_disable_is_per_provider_not_per_upstream_server(tmp_path):
     run(body())
 
 
-# --------------------------------------------------------------------------- 持久化
+# --------------------------------------------------------------------------- Persistence
 
 def test_state_survives_app_rebuild_and_does_not_reset_quota_or_breaker(tmp_path):
     ledger_path = tmp_path / "ledger.db"
@@ -388,11 +388,11 @@ def test_state_survives_app_rebuild_and_does_not_reset_quota_or_breaker(tmp_path
                     p["id"]: p
                     for p in (await c.get("/admin/providers")).json()["providers"]
                 }
-                assert by["plan_a"]["disabled"] is True, "重建 app 后停用状态必须还在"
+                assert by["plan_a"]["disabled"] is True, "Disabled state must survive rebuilding the app"
                 assert by["plan_b"]["enabled"] is True
                 assert gw.router.select(req("new")).provider.id == "plan_b"
 
-                # 给 plan_a 留下额度读数 + 打开熔断，再关/开一次
+                # Give plan_a quota usage and an open breaker, then disable/enable it.
                 now = time.time()
                 gw.ledger.record("plan_a", 123.0, now=now)
                 before = gw.ledger.usage("plan_a", now - 3600, now + 3600)
@@ -403,8 +403,8 @@ def test_state_survives_app_rebuild_and_does_not_reset_quota_or_breaker(tmp_path
                     "/admin/providers/plan_a", json={"disabled": False}
                 )).status_code == 200
 
-                # ⛔ 恢复启用不重置额度、不重置熔断：plan_a 仍被旧闸门挡着，
-                #    请求只能落到 plan_b（而不是因为「刚启用」就获得特权）。
+                # Reenabling resets neither quota nor breaker; original gates still block plan_a,
+                # so it has no special admission privilege and requests can reach plan_b.
                 assert gw.ledger.usage("plan_a", now - 3600, now + 3600) == before
                 assert gw.router.breaker.state("plan_a", now) == "open"
                 assert gw.router.select(req("after")).provider.id == "plan_b"
@@ -421,8 +421,8 @@ def test_state_survives_app_rebuild_and_does_not_reset_quota_or_breaker(tmp_path
                     for p in (await c.get("/admin/providers")).json()["providers"]
                 }
                 assert by["plan_a"]["disabled"] is False
-                # 账本里还留着上一轮记的 123 用量 ⇒ plan_a 的 headroom 低于 plan_b；
-                # 这里只验「恢复启用后重新通过原 quota/breaker 闸门」，不假定它会赢下打分。
+                # Prior ledger usage 123 remains, leaving plan_a less headroom than plan_b;
+                # verify restored quota/breaker checks, not a guaranteed score winner.
                 spec, model = next(
                     (p, m) for p, m in gw.cfg.candidates("smart") if p.id == "plan_a"
                 )

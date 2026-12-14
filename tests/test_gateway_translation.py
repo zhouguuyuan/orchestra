@@ -1,8 +1,8 @@
-"""跨协议翻译的端到端契约（引擎 → 适配器 → 上游 → codec → 客户端）。
+"""End-to-end cross-protocol contract: engine -> adapter -> upstream -> codec -> client.
 
-用 `httpx.MockTransport` 假上游，不起进程：这里要证的是**语义**——
-Anthropic 客户端的一次调用，能在 openai 腿上游成功往返，且账本按上游
-usage 结算。真实 HTTP/重试行为仍由 test_gateway_e2e 覆盖。
+Use `httpx.MockTransport` mock upstreams without processes. Verify semantics:
+an Anthropic client completes a round trip through an OpenAI upstream, and the ledger settles
+upstream usage. test_gateway_e2e covers real HTTP and retry behavior.
 """
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def test_anthropic_request_translated_to_openai_and_back(tmp_path, monkeypatch):
     assert result.body["stop_reason"] == "end_turn"
     assert result.body["usage"]["input_tokens"] == 7
     assert result.body["usage"]["output_tokens"] == 3
-    # 翻过协议必须写进 reason 头，排障时不能把翻译腿误读成直通
+    # Record translation in the reason header so diagnostics distinguish it from passthrough.
     assert "translate:anthropic->openai" in result.decision_reason
 
 
@@ -151,7 +151,7 @@ def test_without_translate_cross_protocol_is_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
 
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
-        raise AssertionError("不该发出跨协议请求")
+        raise AssertionError("Must not send a cross-protocol request")
 
     gw = _gateway(tmp_path, handler, translate=False)
 
@@ -161,7 +161,7 @@ def test_without_translate_cross_protocol_is_refused(tmp_path, monkeypatch):
     with pytest.raises(GatewayError) as exc:
         asyncio.run(go())
     assert exc.value.status == 503
-    assert "协议不匹配" in exc.value.message
+    assert "Protocol mismatch" in exc.value.message
 
 
 def test_native_protocol_endpoint_needs_no_translation(tmp_path, monkeypatch):
@@ -197,7 +197,7 @@ def test_native_protocol_endpoint_needs_no_translation(tmp_path, monkeypatch):
 
 
 def test_openai_request_translated_to_anthropic_and_back(tmp_path, monkeypatch):
-    """反方向：OpenAI 客户端 → Anthropic 上游。"""
+    """Reverse direction: OpenAI client -> Anthropic upstream."""
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
     seen: dict = {}
 
@@ -215,7 +215,7 @@ def test_openai_request_translated_to_anthropic_and_back(tmp_path, monkeypatch):
             },
         )
 
-    # 这一条用 anthropic 适配器 + translate，让 OpenAI 入口落到 Anthropic 上游
+    # Use the Anthropic adapter with translate so the OpenAI entry reaches an Anthropic upstream.
     gw = _gateway(
         tmp_path, handler, translate=True, adapter="anthropic",
     )
@@ -240,7 +240,7 @@ def test_openai_request_translated_to_anthropic_and_back(tmp_path, monkeypatch):
 
 
 def test_bad_upstream_reply_releases_reservation(tmp_path, monkeypatch):
-    """上游 200 但正文不是 JSON：退预占、换腿/502，不能留下 open reservation。"""
+    """Upstream200 with non-JSON body releases reservation and switches routes or returns 502, never leaving an open reservation."""
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -258,7 +258,7 @@ def test_bad_upstream_reply_releases_reservation(tmp_path, monkeypatch):
 
 
 def test_missing_upstream_usage_is_logged_as_unknown(tmp_path, monkeypatch):
-    """翻译腿没读到 usage 时必须记 None，而不是「实测 0」。"""
+    """Missing translated usage must be None, not a measured zero."""
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
     reply = dict(OPENAI_REPLY)
     reply.pop("usage")
@@ -284,7 +284,7 @@ def test_missing_upstream_usage_is_logged_as_unknown(tmp_path, monkeypatch):
 
 
 def test_native_session_header_binds_affinity(tmp_path, monkeypatch):
-    """x-conversation-id 这类原生会话头要真的成为粘滞键。"""
+    """Native session headers such as x-conversation-id must become actual affinity keys."""
     import time
 
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
@@ -300,13 +300,13 @@ def test_native_session_header_binds_affinity(tmp_path, monkeypatch):
         )
 
     asyncio.run(go())
-    # 粘滞键带入口别名：请求用的是配置里的别名 `claude-alias`。
+    # Scope affinity by entry alias, using the configured request alias. `claude-alias`.
     binding = gw.affinity.get(scope_key("conv-42", "claude-alias"), time.time())
     assert binding is not None and binding.provider_id == "ds"
 
 
 def test_translated_upstream_429_is_returned_as_429(tmp_path, monkeypatch):
-    """翻译腿的失败分类与原生腿共用同一条路径：429 必须原样交回客户端。"""
+    """Translated failures share native classification;429 must return to the client unchanged."""
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -327,12 +327,12 @@ def test_translated_upstream_429_is_returned_as_429(tmp_path, monkeypatch):
 
 
 def test_native_path_does_not_touch_codecs(tmp_path, monkeypatch):
-    """同协议直通必须逐字节直通：一个 codec 都不许被调用。"""
+    """Same-protocol passthrough preserves every byte and invokes no codec."""
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
     import orchestra.engine as engine_mod
 
     def boom(*a, **kw):  # pragma: no cover
-        raise AssertionError("同协议路径不该调用 codec_for")
+        raise AssertionError("Same-protocol path must not call codec_for")
 
     monkeypatch.setattr(engine_mod, "codec_for", boom)
 
@@ -419,7 +419,7 @@ def test_midstream_sse_error_is_not_success_or_replayed(tmp_path, monkeypatch, a
 
     async def go():
         result = await gw.handle("anthropic", _anthropic_body(True))
-        with pytest.raises(RuntimeError, match="流内错误"):
+        with pytest.raises(RuntimeError, match="In-stream upstream error"):
             async for _ in result.stream:
                 pass
         assert gw.records[-1].status == 429
@@ -456,7 +456,7 @@ def test_translated_stream_does_not_invent_a_successful_ending(tmp_path, monkeyp
             assert exc.value.status == 502
         else:
             result = await gw.handle("anthropic", _anthropic_body(True))
-            with pytest.raises(RuntimeError, match="结束事件"):
+            with pytest.raises(RuntimeError, match="end event"):
                 async for chunk in result.stream:
                     output.extend(chunk)
         assert gw.records[-1].error_class == "server_error"

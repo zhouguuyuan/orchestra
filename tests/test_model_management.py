@@ -1,8 +1,8 @@
-"""前端手动增删模型：候选配置的安全读写 + HTTP 契约。
+"""Manual frontend model edits: safe candidate-file writes and HTTP contracts.
 
-⛔ 这些用例永不触碰真实 `staging/` 或 `config/` 候选：每个用例都在 `tmp_path`
-里造小型假配置，并把候选路径注入 `create_app`。发布链（stage.sh）不在测试范围内，
-测试只证明「候选被安全改写、运行中配置与生产 YAML 一个字节都没动」。
+These cases never touch actual `staging/` or `config/` candidates; each creates a small synthetic configuration in `tmp_path`
+and injects its candidate path into `create_app`. The stage.sh release chain is outside this test scope;
+these tests establish safe candidate edits with runtime config and production YAML byte-for-byte unchanged.
 """
 from __future__ import annotations
 
@@ -83,8 +83,8 @@ model_aliases:
 """
 
 
-# YAML 锚点负控：safe_load 会让锚点两侧**共享同一个对象**。写入一个分支时，
-# 未经 copy-on-write 的实现会把改动泄漏到另一个分支。
+# YAML-anchor negative control: safe_load shares objects across aliases. Without copy-on-write,
+# changing one branch would leak edits into another.
 SHARED_ALIAS_YAML = BASE_YAML.replace(
     "model_aliases:\n"
     "  smart: [alpha/m1]\n",
@@ -132,7 +132,7 @@ model_aliases:
 
 
 class Harness:
-    """临时 live 配置 + 临时候选 + 注入路径的 app。"""
+    """Temporary live config, candidate and path-injected app."""
 
     def __init__(
         self,
@@ -204,7 +204,7 @@ def run(coro):
 def _concurrent_add_worker(
     path, source_path, revision, model, alias, barrier, queue
 ):
-    """真实多进程写者：只走本地候选文件与本地校验子进程，不碰任何 API。"""
+    """Real multiprocess writers using only local candidate files and validation processes, never APIs."""
     store = model_management.ModelCandidateStore(path, source_path)
     running = {"providers": [], "aliases": {}}
     try:
@@ -212,7 +212,7 @@ def _concurrent_add_worker(
         data = store.add(running, "alpha", model, alias, revision)
     except model_management.ModelConfigError as exc:
         queue.put({"ok": False, "status": exc.status})
-    except Exception as exc:  # noqa: BLE001 —— 负控要把真实失败原样报出来
+    except Exception as exc:  # noqa: BLE001 — preserve actual negative-control failures.
         queue.put({"ok": False, "status": -1, "type": type(exc).__name__})
     else:
         queue.put({"ok": True, "status": 200, "revision": data["revision"]})
@@ -277,7 +277,7 @@ def test_get_and_polling_never_write_candidate_or_live(tmp_path):
     assert h.live_bytes == before_live
 
 
-# --------------------------------------------------------------------------- 增
+# --------------------------------------------------------------------------- Add
 
 
 def test_add_persists_only_to_candidate_and_keeps_running_config_unchanged(tmp_path):
@@ -296,11 +296,11 @@ def test_add_persists_only_to_candidate_and_keeps_running_config_unchanged(tmp_p
     data = res.json()
     assert data["saved"] is True
     assert data["published"] is False
-    assert data["notice"] == "候选已保存，运行中未变"
+    assert data["notice"] == "Candidate saved; runtime unchanged"
     assert data["revision"] == h.revision()
     assert data["revision"] != old_revision
 
-    # 候选：新增模型用空 ModelSpec（不擅自声明 capabilities），alias 追加且不重复。
+    # Add models with empty ModelSpec, without invented capabilities; append aliases without duplicates.
     candidate_cfg = GatewayConfig.load(h.candidate)
     assert set(candidate_cfg.providers["alpha"].models) == {"m1", "m2", "shared"}
     model = candidate_cfg.providers["alpha"].models["m2"]
@@ -310,16 +310,16 @@ def test_add_persists_only_to_candidate_and_keeps_running_config_unchanged(tmp_p
         ("alpha", "m1"),
         ("alpha", "m2"),
     )
-    # 其他 provider / alias 不被动。
+    # Leave other providers and aliases unchanged.
     assert set(candidate_cfg.providers["beta"].models) == {"b1", "shared"}
     assert candidate_cfg.aliases["shared-alpha"].targets == (("alpha", "shared"),)
 
-    # 运行中的 cfg 与生产 YAML 均未改变。
+    # Runtime cfg and production YAML remain unchanged.
     assert set(h.cfg.providers["alpha"].models) == {"m1", "shared"}
     assert h.cfg.aliases["smart"].targets == (("alpha", "m1"),)
     assert h.live_bytes == before_live
 
-    # 响应报告未发布差异，但运行中快照保持旧值。
+    # Responses report unpublished differences while runtime snapshots retain old values.
     assert data["diff"]["changed"] is True
     assert {"id": "alpha", "added": ["m2"], "removed": []} in data["diff"]["providers"]
     running_alpha = next(
@@ -342,9 +342,9 @@ def test_new_alias_is_explicit_and_does_not_touch_existing_pools(tmp_path):
     assert res.status_code == 200
     candidate_cfg = GatewayConfig.load(h.candidate)
     assert candidate_cfg.aliases["manual-entry"].targets == (("beta", "b2"),)
-    # ⛔ 不自动加入 smart / Superior / Subordinate 等现有池。
+    # Never auto-enroll models in existing smart / Superior / Subordinate pools.
     assert candidate_cfg.aliases["smart"].targets == before_alias
-    assert "manual-entry" not in h.cfg.aliases  # 运行中的 cfg 不变
+    assert "manual-entry" not in h.cfg.aliases  # Runtime cfg unchanged.
     assert "manual-entry" in candidate_cfg.aliases
 
 
@@ -366,7 +366,7 @@ def test_add_model_to_other_provider_does_not_touch_same_named_model(tmp_path):
 
 
 def test_add_copies_shared_alias_list_before_appending(tmp_path):
-    """alias 锚点共享 list：只改 smart，不能把 backup 一起 append。"""
+    """Aliases share an anchored list: change smart without appending to backup."""
     h = Harness(tmp_path, source_text=SHARED_ALIAS_YAML)
     raw_before = yaml.safe_load(h.candidate.read_text(encoding="utf-8"))
     assert (
@@ -387,7 +387,7 @@ def test_add_copies_shared_alias_list_before_appending(tmp_path):
         ("alpha", "m1"),
         ("alpha", "m2"),
     )
-    # 未选中的池保持原值（共享对象不得被 append 污染）。
+    # Unselected pools keep their values; appends must not mutate shared aliases.
     assert candidate_cfg.aliases["backup"].targets == (("alpha", "m1"),)
     raw = yaml.safe_load(h.candidate.read_text(encoding="utf-8"))
     assert raw["model_aliases"]["backup"] == ["alpha/m1"]
@@ -404,7 +404,7 @@ def test_add_copies_shared_alias_list_before_appending(tmp_path):
 def test_add_copies_shared_provider_nodes_before_mutating(
     tmp_path, source_text, untouched_models
 ):
-    """provider 共享 spec 或 models：只改 alpha，beta 的渠道与模型必须不变。"""
+    """Providers share specs/models: changing alpha must leave beta’s channel and models unchanged."""
     h = Harness(tmp_path, source_text=source_text)
 
     res = run(
@@ -421,7 +421,7 @@ def test_add_copies_shared_provider_nodes_before_mutating(
     assert candidate_cfg.aliases["beta-alias"].targets == (("beta", "m1"),)
 
 
-# --------------------------------------------------------------------------- 删
+# --------------------------------------------------------------------------- Delete
 
 
 def test_delete_cleans_alias_references_and_only_the_target_provider(tmp_path):
@@ -441,14 +441,14 @@ def test_delete_cleans_alias_references_and_only_the_target_provider(tmp_path):
 
     assert res.status_code == 200
     data = res.json()
-    assert data["notice"] == "候选已保存，运行中未变"
+    assert data["notice"] == "Candidate saved; runtime unchanged"
 
     candidate_cfg = GatewayConfig.load(h.candidate)
     assert set(candidate_cfg.providers["alpha"].models) == {"m1"}
-    # 同名模型在另一个 provider 上必须原样保留。
+    # Preserve same-name models in other providers.
     assert "shared" in candidate_cfg.providers["beta"].models
     assert candidate_cfg.aliases["shared-beta"].targets == (("beta", "shared"),)
-    # 指向被删模型的 alias 清空后删除；仍有目标的 alias 不动。
+    # Remove aliases emptied by deletion; leave aliases with remaining targets unchanged.
     assert "shared-alpha" not in candidate_cfg.aliases
     assert candidate_cfg.aliases["smart"].targets == (("alpha", "m1"),)
     assert h.live_bytes == before_live
@@ -462,7 +462,7 @@ def test_delete_keeps_alias_when_other_targets_remain(tmp_path):
         "  smart: [alpha/m1, beta/b1]\n",
     )
     h = Harness(tmp_path, candidate_text=multi)
-    GatewayConfig.load(h.candidate)  # 基线自检
+    GatewayConfig.load(h.candidate)  # Baseline self-check.
 
     res = run(
         h.request(
@@ -489,7 +489,7 @@ def test_delete_last_model_is_422_and_bytes_are_unchanged(tmp_path):
     )
 
     assert res.status_code == 422
-    assert "未声明任何模型" in res.json()["detail"]
+    assert "provider declares no models" in res.json()["detail"]
     assert h.candidate_bytes == before_candidate
     assert h.live_bytes == before_live
 
@@ -510,11 +510,11 @@ def test_delete_that_would_leave_no_alias_is_422_and_bytes_unchanged(tmp_path):
     )
 
     assert res.status_code == 422
-    assert "至少需要一个 model_aliases 条目" in res.json()["detail"]
+    assert "at least one model_aliases or groups entry is required" in res.json()["detail"]
     assert h.candidate_bytes == before_candidate
 
 
-# --------------------------------------------------------------------------- 冲突 / 校验
+# --------------------------------------------------------------------------- Conflicts / validation
 
 
 def test_duplicate_model_is_409_and_candidate_unchanged(tmp_path):
@@ -529,13 +529,13 @@ def test_duplicate_model_is_409_and_candidate_unchanged(tmp_path):
     )
 
     assert res.status_code == 409
-    assert "模型已存在" in res.json()["detail"]
+    assert "Model already exists" in res.json()["detail"]
     assert h.candidate_bytes == before
 
 
 def test_duplicate_alias_target_is_409_before_any_mutation(tmp_path):
-    # 人为造一个「alias 已指向 m2、但 m2 不在 provider.models 里」的候选：
-    # 写入前的 alias 去重必须拦住它，不能先改结构再靠校验失败回滚。
+    # Construct a candidate alias targeting m2 while m2 is absent from provider.models.
+    # Pre-write alias deduplication must reject it before structural mutation, not rely on validation rollback.
     inconsistent = BASE_YAML.replace(
         "  smart: [alpha/m1]\n",
         "  smart: [alpha/m1, alpha/m2]\n",
@@ -551,7 +551,7 @@ def test_duplicate_alias_target_is_409_before_any_mutation(tmp_path):
     )
 
     assert res.status_code == 409
-    assert "已指向" in res.json()["detail"]
+    assert "already points to" in res.json()["detail"]
     assert h.candidate_bytes == before
 
 
@@ -559,9 +559,9 @@ def test_stale_revision_is_409_and_does_not_overwrite(tmp_path):
     h = Harness(tmp_path)
     stale = h.revision()
     before_live = h.live_bytes
-    # 模拟另一次已成功的候选修改。
+    # Simulate another successful candidate update.
     h.candidate.write_text(
-        h.candidate.read_text(encoding="utf-8") + "\n# 另一个写者\n",
+        h.candidate.read_text(encoding="utf-8") + "\n# Another writer\n",
         encoding="utf-8",
     )
     after_other_writer = h.candidate_bytes
@@ -574,7 +574,7 @@ def test_stale_revision_is_409_and_does_not_overwrite(tmp_path):
     )
 
     assert res.status_code == 409
-    assert "revision 冲突" in res.json()["detail"]
+    assert "revision conflict" in res.json()["detail"]
     assert h.candidate_bytes == after_other_writer
     assert h.live_bytes == before_live
 
@@ -583,7 +583,7 @@ def test_candidate_lock_is_reusable_and_private(tmp_path):
     h = Harness(tmp_path)
     before = h.candidate_bytes
     lock_path = h.candidate.with_name(h.candidate.name + ".lock")
-    # 未知文件（例如运维手工放置的标记）不得被锁逻辑删除。
+    # Lock handling must not delete unknown files such as operator-created markers.
     marker = h.candidate.with_name("keep-me.txt")
     marker.write_text("keep", encoding="utf-8")
 
@@ -596,7 +596,7 @@ def test_candidate_lock_is_reusable_and_private(tmp_path):
 
 
 def test_two_processes_with_same_revision_leave_one_winner(tmp_path):
-    """真实本地多进程并发：同一 revision 只能一成功一 409，且不丢更新。"""
+    """Real local multiprocess race: one matching revision succeeds, one gets 409, and updates are retained."""
     h = Harness(tmp_path)
     revision = h.revision()
     ctx = multiprocessing.get_context("fork")
@@ -645,11 +645,11 @@ def test_two_processes_with_same_revision_leave_one_winner(tmp_path):
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        ({"provider": "", "model": "m", "alias": "a", "revision": "x" * 64}, "provider 必须是非空字符串"),
-        ({"provider": "alpha", "model": "m 2", "alias": "a", "revision": "x" * 64}, "model 不能包含空白"),
-        ({"provider": "alpha", "model": "m\n2", "alias": "a", "revision": "x" * 64}, "model 不能包含控制字符"),
-        ({"provider": "alpha", "model": "m", "alias": "a/b", "revision": "x" * 64}, "alias 不能包含 /"),
-        ({"provider": "alpha", "model": "m" * 257, "alias": "a", "revision": "x" * 64}, "model 长度不能超过 256"),
+        ({"provider": "", "model": "m", "alias": "a", "revision": "x" * 64}, "provider must be a nonempty string"),
+        ({"provider": "alpha", "model": "m 2", "alias": "a", "revision": "x" * 64}, "model must not contain whitespace"),
+        ({"provider": "alpha", "model": "m\n2", "alias": "a", "revision": "x" * 64}, "model must not contain control characters"),
+        ({"provider": "alpha", "model": "m", "alias": "a/b", "revision": "x" * 64}, "alias must not contain /"),
+        ({"provider": "alpha", "model": "m" * 257, "alias": "a", "revision": "x" * 64}, "model length must not exceed 256"),
     ],
 )
 def test_name_validation_is_422_and_never_writes(tmp_path, body, expected):
@@ -669,14 +669,14 @@ def test_unknown_provider_and_model_return_404(tmp_path):
 
     res = run(h.request("POST", body=add_body("nope", "m", "smart", revision)))
     assert res.status_code == 404
-    assert "未知 provider" in res.json()["detail"]
+    assert "Unknown provider" in res.json()["detail"]
 
     res = run(h.request("DELETE", body={"provider": "nope", "model": "m", "revision": revision}))
     assert res.status_code == 404
 
     res = run(h.request("DELETE", body={"provider": "alpha", "model": "nope", "revision": revision}))
     assert res.status_code == 404
-    assert "模型不存在" in res.json()["detail"]
+    assert "Model does not exist" in res.json()["detail"]
 
 
 def test_cross_origin_and_non_json_writes_are_rejected(tmp_path):
@@ -685,7 +685,7 @@ def test_cross_origin_and_non_json_writes_are_rejected(tmp_path):
 
     res = run(h.request("POST", body=body, headers={"Origin": "http://evil.example"}))
     assert res.status_code == 403
-    assert "跨源" in res.json()["detail"]
+    assert "Cross-origin" in res.json()["detail"]
 
     res = run(
         h.request(
@@ -697,7 +697,7 @@ def test_cross_origin_and_non_json_writes_are_rejected(tmp_path):
     assert res.status_code == 415
     assert "application/json" in res.json()["detail"]
 
-    # 同源请求正常放行（证明上面的 403 不是「有 Origin 就拒」的假保护）。
+    # Same-origin writes succeed, proving the preceding 403 does not simply reject every Origin header.
     res = run(h.request("POST", body=body, headers={"Origin": "http://testserver"}))
     assert res.status_code == 200
 
@@ -744,20 +744,20 @@ def test_cpa_single_model_constraint_returns_readable_422_and_keeps_bytes(tmp_pa
     assert res.status_code == 422
     detail = res.json()["detail"]
     assert "cpa_antigravity" in detail
-    assert "拆成同 cliproxy.group 的独立模型 provider" in detail
+    assert "split into independent model providers with the same cliproxy.group" in detail
     assert h.candidate_bytes == before_candidate
     assert h.live_bytes == before_live
 
 
 def test_validation_is_isolated_and_does_not_pollute_parent_env(tmp_path, monkeypatch):
-    """候选里的 env_file 只能在校验子进程生效，父进程环境/cfg/候选字节全不变。"""
+    """Candidate env_file applies only in the validator process; parent environment, cfg and candidate bytes stay unchanged."""
     probe_name = "LLM_GATEWAY_VALIDATION_ISOLATION_PROBE"
     probe_value = "PROBE-VALUE-MUST-NOT-LEAK-20261107"
     monkeypatch.delenv(probe_name, raising=False)
     probe_env = tmp_path / "probe.env"
     probe_env.write_text(f"{probe_name}={probe_value}\n", encoding="utf-8")
 
-    # ⛔ 探针只放进**候选**；live 配置保持干净，否则 Harness 自己就会载入它。
+    # Put the probe only in the candidate; keep live config clean so the Harness does not load it.
     candidate = CPA_YAML.replace(
         "providers:\n",
         f'settings:\n  env_file: "{probe_env}"\nproviders:\n',
@@ -778,7 +778,7 @@ def test_validation_is_isolated_and_does_not_pollute_parent_env(tmp_path, monkey
     assert res.status_code == 422
     detail = res.json()["detail"]
     assert "cpa_antigravity" in detail
-    assert "拆成同 cliproxy.group 的独立模型 provider" in detail
+    assert "split into independent model providers with the same cliproxy.group" in detail
     assert probe_name not in os.environ
     assert probe_value not in res.text
     assert "127.0.0.1:9" not in res.text
@@ -788,7 +788,7 @@ def test_validation_is_isolated_and_does_not_pollute_parent_env(tmp_path, monkey
 
 
 def test_parse_errors_never_echo_raw_exception_secret_or_base_url(tmp_path, monkeypatch):
-    """PyYAML 原文可能带源码行；GET/POST 都只能返回白名单消息。"""
+    """PyYAML diagnostics may contain source lines; GET/POST must return only allowlisted messages."""
     h = Harness(tmp_path)
     secret = "sk-LEAK-MARKER-20261107-UNIQUE"
     raw_exception = (
@@ -837,13 +837,13 @@ def test_write_failure_keeps_bytes_and_cleans_own_temp_file(tmp_path, monkeypatc
     )
 
     assert res.status_code == 500
-    assert "候选写入失败" in res.json()["detail"]
+    assert "Cannot write candidate" in res.json()["detail"]
     assert h.candidate_bytes == before
     assert list((tmp_path / "staging").glob(".providers-candidate-*")) == []
     assert h.live_bytes == h.live.read_bytes()
 
 
-# --------------------------------------------------------------------------- 缺失 / 坏候选
+# --------------------------------------------------------------------------- Missing / invalid candidates
 
 
 def test_missing_candidate_is_initialized_from_live_read_only(tmp_path):
@@ -857,7 +857,7 @@ def test_missing_candidate_is_initialized_from_live_read_only(tmp_path):
     assert data["candidate_initialized_from_live"] is True
     assert data["revision"] == h.revision(before_live)
     assert data["candidate"]["providers"] == data["running"]["providers"]
-    # 只读初始化：GET 不得创建候选文件。
+    # Read-only initialization: GET must not create the candidate file.
     assert not h.candidate.exists()
     assert h.live_bytes == before_live
 

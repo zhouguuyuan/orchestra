@@ -1,4 +1,4 @@
-"""Codex 网关 Super 的目录、进程配置和候选消费；不执行真实模型。"""
+"""Codex Gateway Super catalog, process configuration and candidate consumption; no real model execution."""
 import asyncio
 import io
 

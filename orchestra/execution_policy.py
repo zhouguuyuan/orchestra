@@ -1,4 +1,4 @@
-"""Orchestra 托管执行入口的限制策略；不授予工具权限，不约束宿主旁路。"""
+"""Orchestra managed-execution limits grant no tool permissions and cannot constrain host bypass paths."""
 from __future__ import annotations
 
 import math
@@ -25,11 +25,11 @@ class ExecutionPolicy:
         for name, upper in (("max_concurrent_tasks", 64), ("min_available_memory_mb", 1048576)):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or not 1 <= value <= upper):
-                raise ValueError(f"{name} 须为 1–{upper} 的整数，省略时不启用")
+                raise ValueError(f"{name} must be an integer from 1 to {upper}; omission disables the limit")
         value = self.max_load_per_cpu
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
                                   or not math.isfinite(value) or not 0 < value <= 100):
-            raise ValueError("max_load_per_cpu 须大于 0 且不超过 100，省略时不启用")
+            raise ValueError("max_load_per_cpu must be greater than 0 and at most 100; omission disables the limit")
 
     @property
     def resources_enabled(self) -> bool:
@@ -44,12 +44,12 @@ class ExecutionPolicy:
 
     def check(self, channel: str, method: str, timeout: float | None = None) -> None:
         if channel not in self.allowed_channels:
-            raise ValueError(f"执行策略不允许渠道 {channel}；未启动任务或替换渠道")
+            raise ValueError(f"Execution policy forbids channel {channel}; no task started or channel substituted")
         if method not in self.allowed_methods:
-            raise ValueError(f"执行策略不允许方式 {method}；未启动任务或扩大权限")
+            raise ValueError(f"Execution policy forbids mode {method}; no task started or permission expanded")
         if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
                                    or not math.isfinite(timeout) or not 1 <= timeout <= self.max_task_seconds):
-            raise ValueError(f"执行策略要求任务超时为 1–{self.max_task_seconds:g} 秒")
+            raise ValueError(f"Execution policy requires task timeout from 1 to {self.max_task_seconds:g} seconds")
 
     def public(self) -> dict:
         return {"allowed_channels": sorted(self.allowed_channels), "allowed_methods": sorted(self.allowed_methods),
@@ -64,29 +64,29 @@ def load_policy(path: str | Path | None = None) -> ExecutionPolicy:
     try:
         raw = yaml.safe_load(Path(path).expanduser().read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        raise ValueError("无法读取执行策略；请选择有效的 YAML 文件") from exc
+        raise ValueError("Cannot read execution policy; select a valid YAML file") from exc
     resources = {"max_concurrent_tasks", "min_available_memory_mb", "max_load_per_cpu"}
     fields = {"allowed_channels", "allowed_methods", "max_task_seconds", "prefer_same_harness"} | resources
     if not isinstance(raw, dict) or set(raw) - fields:
-        raise ValueError("执行策略只接受 " + "/".join(sorted(fields)))
+        raise ValueError("Execution policy accepts only " + "/".join(sorted(fields)))
     values = {name: raw[name] for name in resources if name in raw}
     if any(value is None for value in values.values()):
-        raise ValueError("资源限制不能为 null；省略字段才能不启用")
+        raise ValueError("Resource limits cannot be null; omit fields to disable them")
     for key, supported in (("allowed_channels", CHANNELS), ("allowed_methods", METHODS)):
         if key in raw:
             items = raw[key]
             if (not isinstance(items, list) or not items or any(not isinstance(item, str) for item in items)
                     or set(items) - supported or len(set(items)) != len(items)):
-                raise ValueError(f"{key} 须为已支持值的非空、不重复列表；不接受通配符")
+                raise ValueError(f"{key} must be a nonempty distinct list of supported values, without wildcards")
             values[key] = frozenset(items)
     if "max_task_seconds" in raw:
         limit = raw["max_task_seconds"]
         if (isinstance(limit, bool) or not isinstance(limit, (int, float))
                 or not math.isfinite(limit) or not 1 <= limit <= 3600):
-            raise ValueError("max_task_seconds 须为 1–3600 秒")
+            raise ValueError("max_task_seconds must be 1–3600 seconds")
         values["max_task_seconds"] = limit
     if "prefer_same_harness" in raw:
         if type(raw["prefer_same_harness"]) is not bool:
-            raise ValueError("prefer_same_harness 须为布尔值")
+            raise ValueError("prefer_same_harness must be boolean")
         values["prefer_same_harness"] = raw["prefer_same_harness"]
     return ExecutionPolicy(**values)

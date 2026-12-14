@@ -1,4 +1,4 @@
-"""Codex 原生连接绑定；不读取认证文件，不修改权限、规则或共享配置。"""
+"""Native Codex connection binding without authentication-file reads or permission/rule/shared-config changes."""
 from __future__ import annotations
 
 import json
@@ -33,12 +33,12 @@ def prepare_codex_session(channel: str, cwd: str, model: str | None = None,
         return module("codex_session").prepare_codex_session(channel, cwd, model)
     workspace = Path(cwd).expanduser().resolve()
     if not workspace.is_dir():
-        raise ValueError("--cwd 必须是存在的项目目录")
+        raise ValueError("--cwd must be an existing project directory")
     executable = shutil.which("codex")
     if executable is None:
-        raise ValueError("未找到官方 Codex CLI；请先安装并确保 codex 在 PATH 中")
+        raise ValueError("Official Codex CLI not found; install it and ensure codex is on PATH")
     if model is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}", model):
-        raise ValueError("Codex 模型须为安全标识，不接受空白或命令参数")
+        raise ValueError("Codex model must be a safe identifier without whitespace/command arguments")
     environment = dict(os.environ)
     overrides = ()
     if channel == "codex-gateway":
@@ -50,8 +50,8 @@ def prepare_codex_session(channel: str, cwd: str, model: str | None = None,
                 or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
                 or parsed.username or parsed.password or parsed.query or parsed.fragment
                 or parsed.path not in {"", "/"}):
-            raise ValueError("Codex 网关地址须为无凭据、无路径的本机 HTTP(S) 地址")
-        # 整张子表替换，避免继承同名 provider 的认证头；不加载或转发原生 token。
+            raise ValueError("Codex gateway must be a local HTTP(S) address without credentials/path")
+        # Replace the whole subtable to avoid inherited same-name provider authentication headers; load/forward no native tokens.
         provider = ('{name="Orchestra",base_url=' + json.dumps(gateway_url.rstrip("/") + "/v1")
                     + ',wire_api="responses",requires_openai_auth=false,supports_websockets=false}')
         overrides = ('model_provider="orchestra"', "model_providers.orchestra=" + provider)

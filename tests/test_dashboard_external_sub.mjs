@@ -78,7 +78,7 @@ function makeExternalSubPayload(overrides = {}) {
     ],
     quota: {
       group: 'gemini',
-      source: 'SeatMux 官方 CLI 快照',
+      source: 'SeatMux official CLI snapshot',
       fresh_accounts: 1,
       stale_accounts: 1,
       unknown_accounts: 0,
@@ -95,7 +95,7 @@ function makeExternalSubPayload(overrides = {}) {
         finished: 1800000000,
       },
     ],
-    history_source: 'SeatMux（包含所有入口，不等于网关派工记录）',
+    history_source: 'SeatMux (all entry points, not gateway delegation records alone)',
     ...overrides,
   };
 }
@@ -255,12 +255,12 @@ test('dashboard shows one unified Sub pool with agent/gateway/model/account and 
 
   assert.ok(dashboardHtml.includes('<div class="card" id="http-sub-compat">'));
   assert.doesNotMatch(dashboardHtml, /<details\b[^>]*\bid="http-sub-compat"/);
-  assert.ok(dashboardHtml.includes('Sub · 统一执行池'));
-  assert.ok(dashboardHtml.includes('每个目标明确记录 agent、gateway、model、account'));
+  assert.ok(dashboardHtml.includes('Sub · Unified execution pool'));
+  assert.ok(dashboardHtml.includes('Each target explicitly records agent, gateway, model, and account'));
   assert.ok(!dashboardHtml.includes('Sub · Gemini 4 Hydrogen'));
   assert.ok(dashboardHtml.indexOf('id="top-pool-subordinate"') < dashboardHtml.indexOf('id="external-sub-status"'));
-  assert.ok(!dashboardHtml.includes('首选 Sub · Gemini'));
-  assert.ok(!dashboardHtml.includes('首选外部 Sub：'));
+  assert.ok(!dashboardHtml.includes('Preferred Sub · Gemini'));
+  assert.ok(!dashboardHtml.includes('Preferred external Sub:'));
 
   assert.ok(dashboardScript.includes('loadAllData'));
   assert.ok(dashboardScript.includes('loadExternalSub'));
@@ -278,11 +278,11 @@ test('unlimited, finite and unknown account parallelism render without a fake ca
   const app = boot({ externalSub: payload });
   await flush();
   const text = elementText(app.externalAccounts);
-  assert.ok(text.includes('unlimited · 不设账号并发上限'));
-  assert.ok(text.includes('finite · 并发上限 37'));
-  assert.ok(text.includes('unknown · 并发上限未知'));
-  assert.ok(text.includes('invalid · 并发上限未知'));
-  assert.doesNotMatch(text, /并发上限 0|并发上限 -1/);
+  assert.ok(text.includes('unlimited · no per-account concurrency limit'));
+  assert.ok(text.includes('finite · concurrency limit 37'));
+  assert.ok(text.includes('unknown · concurrency limit unknown'));
+  assert.ok(text.includes('invalid · concurrency limit unknown'));
+  assert.doesNotMatch(text, /concurrency limit 0|concurrency limit -1/);
 });
 
 test('all four external sub regions render Hydrogen model cleanly and keep HTTP activity separate', async () => {
@@ -303,7 +303,7 @@ test('all four external sub regions render Hydrogen model cleanly and keep HTTP 
   const statusText = elementText(app.externalStatus);
   assert.ok(statusText.includes('Gemini 4 Hydrogen'));
   assert.ok(statusText.includes('gemini-4-hydrogen-medium'));
-  assert.match(statusText, /就绪|ready/i);
+  assert.match(statusText, /ready/i);
   assert.ok(!statusText.includes('gemini-3.8-flash-high'));
   assert.doesNotMatch(statusText, /flash/i);
 
@@ -313,7 +313,7 @@ test('all four external sub regions render Hydrogen model cleanly and keep HTTP 
   assert.ok(accountsText.includes('b'));
 
   const quotaText = elementText(app.externalQuota);
-  assert.ok(quotaText.includes('SeatMux 官方 CLI 快照'));
+  assert.ok(quotaText.includes('SeatMux official CLI snapshot'));
   assert.ok(quotaText.includes('1'));
   assert.ok(quotaText.includes('0'));
 
@@ -325,7 +325,7 @@ test('all four external sub regions render Hydrogen model cleanly and keep HTTP 
   assert.ok(runsText.includes('2'));
   assert.ok(runsText.includes('SeatMux'));
 
-  // 统一 Sub 池同时渲染 WK、Hydrogen、CPA 三个目标及其四属性；不再保留旧 Gemini。
+  // The unified Sub pool renders WK, Hydrogen, and CPA with all four attributes; no old Gemini entry remains.
   const poolText = app.topPoolSubordinate.innerHTML;
   assert.ok(poolText.includes('hy4-preview-f'));
   assert.ok(poolText.includes('gemini-4-hydrogen-medium'));
@@ -349,7 +349,7 @@ test('served_model null renders explicit unknown state', async () => {
 
   const statusText = elementText(app.externalStatus);
   assert.ok(statusText.includes('gemini-4-hydrogen-medium'));
-  assert.match(statusText, /未知|unknown/i);
+  assert.match(statusText, /unknown|unknown/i);
 });
 
 test('unconfigured external sub renders explicit unconfigured notice without healthy quota', async () => {
@@ -368,11 +368,11 @@ test('unconfigured external sub renders explicit unconfigured notice without hea
   await flush();
 
   const statusText = elementText(app.externalStatus);
-  assert.match(statusText, /未配置|unconfigured/i);
-  assert.doesNotMatch(statusText, /已就绪/);
+  assert.match(statusText, /not configured/i);
+  assert.doesNotMatch(statusText, /ready/);
 
   const quotaText = elementText(app.externalQuota);
-  assert.doesNotMatch(quotaText, /100%|满额|健康|充足|正常/);
+  assert.doesNotMatch(quotaText, /100%|full|healthy|ample|normal/);
 });
 
 test('missing or empty quota never shows full or healthy status', async () => {
@@ -382,7 +382,7 @@ test('missing or empty quota never shows full or healthy status', async () => {
       accounts: [],
       quota: {
         group: 'gemini',
-        source: 'SeatMux 官方 CLI 快照',
+        source: 'SeatMux official CLI snapshot',
         fresh_accounts: 0,
         stale_accounts: 0,
         unknown_accounts: 0,
@@ -395,7 +395,7 @@ test('missing or empty quota never shows full or healthy status', async () => {
   await flush();
 
   const quotaText = elementText(app.externalQuota);
-  assert.doesNotMatch(quotaText, /100%|满额|健康|充足|正常/);
+  assert.doesNotMatch(quotaText, /100%|full|healthy|ample|normal/);
 });
 
 test('external-sub fetch failure degrades external regions without breaking HTTP health', async () => {
@@ -415,9 +415,9 @@ test('external-sub fetch failure degrades external regions without breaking HTTP
   await flush();
 
   const statusText = elementText(app.externalStatus);
-  assert.match(statusText, /失败|error|不可用/i);
-  assert.doesNotMatch(statusText, /已就绪/);
-  assert.ok(app.elements.get('sys-status-text').innerText.includes('网关在线'));
+  assert.match(statusText, /Failed to read external Sub status/i);
+  assert.doesNotMatch(statusText, /ready/);
+  assert.ok(app.elements.get('sys-status-text').innerText.includes('Gateway online'));
 });
 
 for (const oldStatus of [200, 500]) {

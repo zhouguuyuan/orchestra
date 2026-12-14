@@ -1,4 +1,4 @@
-"""Anthropic Messages codec 的单测：纯 JSON 进、纯 JSON 出，不起网络。"""
+"""Anthropic Messages codec unit tests: JSON input/output only, without network."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ from orchestra.core.protocols.anthropic import AnthropicCodec, AnthropicStreamRe
 
 
 def frames(raw_frames) -> list[tuple[str | None, dict | None]]:
-    """把 render_stream 吐出的 SSE 字节拆成 (event 名, data 对象)。"""
+    """Split render_stream SSE bytes into (event name, data object)."""
     out: list[tuple[str | None, dict | None]] = []
     for raw in raw_frames:
         lines = raw.decode("utf-8").strip().split("\n")
@@ -300,8 +300,8 @@ def test_build_skips_empty_text_and_forces_tool_result_into_user():
         ]
     )
     out = codec.build(req, "m")
-    # 连续同角色（assistant 的 tool_result 被强制成 user）会并成一条：
-    # Anthropic 把连续 user 当成同一轮，分开写只会让上游多做一次合并。
+    # Consecutive same-role messages merge; assistant tool_result is coerced to user.
+    # Anthropic treats consecutive users as one turn; separate messages only add another upstream merge.
     assert len(out["messages"]) == 1
     content = out["messages"][0]["content"]
     assert content[0] == {"type": "text", "text": "ok"}
@@ -311,7 +311,7 @@ def test_build_skips_empty_text_and_forces_tool_result_into_user():
         "content": [{"type": "text", "text": "r"}],
         "is_error": False,
     }
-    # 空 content 的 tool_result 必须渲染成 ""
+    # Empty tool_result content must render as ""
     assert content[2]["content"] == ""
 
 
@@ -542,14 +542,14 @@ def test_render_stop_mapping_and_stop_raw_preference():
         )
         assert rendered["stop_reason"] == expected
 
-    # 上游自己的合法 stop_reason 优先
+    # Prefer a valid upstream stop_reason.
     assert (
         codec.render(
             Result(parts=[], stop="end_turn", stop_raw="pause_turn"), "m"
         )["stop_reason"]
         == "pause_turn"
     )
-    # 非 Anthropic 的厂商词不往客户端漏
+    # Do not leak non-Anthropic vendor terms to clients.
     assert (
         codec.render(
             Result(parts=[], stop="end_turn", stop_raw="weird_vendor"), "m"
@@ -563,7 +563,7 @@ def test_render_tool_use_and_usage():
     rendered = codec.render(
         Result(
             parts=[
-                Part("text", text=""),  # 空文本不输出
+                Part("text", text=""),  # Do not emit empty text.
                 Part("tool_call", id="tu_1", name="f", args={"a": 1}),
             ],
             stop="tool_use",
@@ -704,7 +704,7 @@ def test_render_stream_thinking_signature_and_empty_blocks():
     }
     assert out[2][1]["delta"] == {"type": "thinking_delta", "thinking": "think"}
     assert out[3][1]["delta"] == {"type": "signature_delta", "signature": "sig"}
-    # 一个只有 thinking_start、没有任何内容的块不应被发出来
+    # A thinking_start-only block without content must not be emitted.
     empty = frames(
         codec.render_stream([Event("thinking_start"), Event("text", text="x")], "m")
     )
@@ -720,7 +720,7 @@ def test_render_stream_ping_and_error():
     codec = AnthropicCodec()
     ping = frames(codec.render_stream([Event("alive")], "m"))
     assert ping[0] == ("ping", {"type": "ping"})
-    # 只有心跳的流也要以一条完整的空消息收口，客户端不会挂在开着的流上。
+    # A heartbeat-only stream still ends as a complete empty message, avoiding an indefinitely open client stream.
     assert [name for name, _ in ping[1:]] == [
         "message_start",
         "message_delta",
@@ -753,7 +753,7 @@ def test_render_stream_ping_and_error():
 
 
 def test_stream_renderer_feeds_incrementally():
-    """引擎可以边收边发：内容帧在 finish 之前就已返回。"""
+    """Engine streams incrementally: content frames return before finish."""
     renderer = AnthropicStreamRenderer("claude-x")
 
     first = frames(
@@ -773,7 +773,7 @@ def test_stream_renderer_feeds_incrementally():
     third = frames(renderer.feed(Event("text", text="!")))
     assert [name for name, _ in third] == ["content_block_delta"]
 
-    # 到这里为止还没有任何收口帧
+    # No closing frames have appeared yet.
     emitted = first + second + third
     assert all(
         name not in ("content_block_stop", "message_delta", "message_stop")
@@ -786,7 +786,7 @@ def test_stream_renderer_feeds_incrementally():
         "message_delta",
         "message_stop",
     ]
-    # finish 幂等：重复调用不再吐帧
+    # Finish is idempotent: repeated calls emit no frames.
     assert renderer.finish() == []
 
 

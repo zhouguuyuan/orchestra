@@ -1,9 +1,9 @@
-"""额度读数采集与错误分类。
+"""Quota reading collection and error classification.
 
-优先级（高 → 低）：
-    官方 quota API  >  响应头  >  本地账本  >  429/错误反推
-置信度依次下降，**任何读数都必须带 source 与 confidence**，否则下游会把
-「本地估计」当成「官方精值」用。
+Priority (high -> low):
+    official quota API  >  response headers  >  local ledger  >  inferred from 429/errors
+Confidence drops in that order, and **every reading must carry source and confidence**, otherwise downstream
+treats a "local estimate" as an "official exact value".
 """
 from __future__ import annotations
 
@@ -12,36 +12,36 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any, Mapping
 
-# --------------------------------------------------------------------------- 错误分类
+# --------------------------------------------------------------------------- error classification
 
 OK = "ok"
-INVALID_REQUEST = "invalid_request"      # 400 请求本身错 → 不切
-AUTH = "auth"                            # 401/403 → 凭据坏了 → 禁用+告警
-REGION_BLOCKED = "region_blocked"        # 403 出口地区不受支持 → 换 key 没用，得换出口
-RATE_LIMIT = "rate_limit"                # 429 RPM/TPM → cooldown → 可切
-CAPACITY_SHED = "capacity_shed"          # 实时额度有余量但上游削峰 → 短暂让路，不在本请求内重撞
-QUOTA_EXHAUSTED = "quota_exhausted"      # 429/402 plan 额度耗尽 → 等 reset
-SERVER_ERROR = "server_error"            # 5xx → 重试/切换
-MODEL_UNAVAILABLE = "model_unavailable"  # 400「模型不存在/不可用」→ 该渠道配错了，切下一个
-# 200 但 max_tokens 全被 thinking 吃掉、没有可见 text。**不是渠道故障**：
-# 换个 max_tokens 就能出话，记进熔断会让一条健康的腿被小 token 请求打成 cooldown。
+INVALID_REQUEST = "invalid_request"      # 400 the request itself is wrong -> do not switch
+AUTH = "auth"                            # 401/403 -> bad credentials -> disable + alert
+REGION_BLOCKED = "region_blocked"        # 403 egress region unsupported -> changing keys does not help, the egress must change
+RATE_LIMIT = "rate_limit"                # 429 RPM/TPM -> cooldown -> can switch
+CAPACITY_SHED = "capacity_shed"          # live quota has headroom but upstream sheds load -> yield briefly, do not re-hit within this request
+QUOTA_EXHAUSTED = "quota_exhausted"      # 429/402 plan quota exhausted -> wait for reset
+SERVER_ERROR = "server_error"            # 5xx -> retry/switch
+MODEL_UNAVAILABLE = "model_unavailable"  # 400 "model does not exist/unavailable" -> this channel is misconfigured, switch to the next
+# 200 but max_tokens was entirely eaten by thinking, with no visible text. **Not a channel fault**:
+# a different max_tokens produces output, and counting it toward the breaker would let small-token requests push a healthy leg into cooldown.
 EMPTY_TEXT = "empty_text"
 TIMEOUT = "timeout"
 UNKNOWN = "unknown"
 
-# 默认**没有**致命类：上游模型/协议是**网关自己**选的，同一条请求在一家被拒、
-# 在另一家能过是常态（实测 2026-10-24：DeepSeek 官方对 Claude Code 的某条请求回
-# 400，而同一请求走 Google 200）。被判成致命时，客户端直接拿到 400，后面的候选
-# 一次都没被调用 —— 对一个**依赖本网关**的客户端等于当场断。
-# ⇒ 400 也先换腿；所有腿都 400 时，客户端拿到的仍是那一条上游原话，只是多几次往返。
-# 协议不匹配（`_Fatal` 直接抛，不经分类）仍然是致命的：换谁都一样。
+# By default there is **no** fatal class: the upstream model/protocol is chosen by the **gateway itself**, so a request
+# rejected by one provider and accepted by another is normal (measured 2026-10-24: DeepSeek official returned
+# 400 for one Claude Code request while the same request via Google returned 200). If classified fatal, the client gets the 400 directly and the later candidates
+# are never called, which for a client that **depends on this gateway** means an immediate outage.
+# => a 400 also switches legs first; when every leg returns 400 the client still gets that one upstream message verbatim, just after a few more round trips.
+# Protocol mismatch (`_Fatal` is raised directly, without classification) remains fatal: no one else would do better.
 FATAL_CLIENT: frozenset[str] = frozenset()
-# 换一个 provider 可能就好了 ⇒ 本次请求内排除它、继续试下一个
+# Switching provider may fix it => exclude it for this request and try the next one
 RETRYABLE = frozenset({
     SERVER_ERROR, TIMEOUT, RATE_LIMIT, CAPACITY_SHED, QUOTA_EXHAUSTED, AUTH, REGION_BLOCKED,
     MODEL_UNAVAILABLE, UNKNOWN,
 })
-# 熔断器不该计数的：请求本身错、额度耗尽（后者由 QuotaManager 管，重复计会双重惩罚）
+# What the circuit breaker must not count: a wrong request itself, and quota exhaustion (the latter is handled by QuotaManager; counting twice would double-penalize)
 NO_COUNT = frozenset({INVALID_REQUEST, QUOTA_EXHAUSTED, EMPTY_TEXT})
 
 _QUOTA_HINTS = (
@@ -54,34 +54,34 @@ _QUOTA_HINTS = (
     "spend limit",
     "usage limit",
     "plan limit",
-    # Google 的额度耗尽用的是**另一个词**，且常常包在 400 里：
-    #   实测（2026-10-24，本机 Antigravity 代理）：
+    # Google's quota exhaustion uses **a different phrase**, and is often wrapped in a 400:
+    #   measured (2026-10-24, local Antigravity proxy):
     #   {"error":{"type":"invalid_request_error","message":
     #     "400 RESOURCE_EXHAUSTED: You have exhausted your capacity on gemini-3.
     #      Quota will reset after 1h59m59s."}}
-    # ⛔ 不认它 ⇒ 被归成 INVALID_REQUEST（不可重试）⇒ **整条兜底链当场中断**，
-    # 请求带着上游的 400 直接回给客户端，而不是下沉到下一级。
+    # Not recognizing it => classified INVALID_REQUEST (non-retryable) => **the whole fallback chain breaks on the spot**,
+    # and the request goes back to the client with the upstream 400 instead of sinking to the next tier.
     "resource_exhausted",
     "exhausted your capacity",
     "quota will reset",
-    # Google 在 429 里的**显式配额耗尽陈述**（不是 RPM 抖动）：
-    #   实测（2026-11-08 21:04，生产 antigravity_opus）：
+    # Google's **explicit quota-exhausted statement** in a 429 (not RPM jitter):
+    #   measured (2026-11-08 21:04, production antigravity_opus):
     #   429 {"error":{"message":"Resource has been exhausted (e.g. check quota)."}}
-    # ⛔ 不认它就会被归成 RATE_LIMIT ⇒ 只当瞬时削峰让路，永远不封这条已耗尽的腿。
-    # 对 `live_readout` 渠道 on_error 已把封禁封顶到 600s，不会长期误封。
+    # Not recognizing it would classify it as RATE_LIMIT => treated only as transient load shedding, so this exhausted leg is never blocked.
+    # For `live_readout` channels on_error already caps the block at 600s, so there is no long-term false blocking.
     "resource has been exhausted",
     "check quota",
-    # Antigravity 的**个人配额**耗尽措辞（带明确重置倒计时）：
-    #   实测（2026-11-08 21:21，生产 antigravity_opus）：
+    # Antigravity's **personal quota** exhaustion wording (with an explicit reset countdown):
+    #   measured (2026-11-08 21:21, production antigravity_opus):
     #   429 "Individual quota reached. Please upgrade your subscription to increase
     #        your limits. Resets in 2h29m36s."
-    # ⛔ 不认它 ⇒ 归成 RATE_LIMIT ⇒ 只当瞬时抖动，这条已耗尽的腿每分钟被重复撞。
+    # Not recognizing it => RATE_LIMIT => treated as transient jitter, and this exhausted leg is hit again every minute.
     "individual quota",
     "quota reached",
 )
 
-# 「这个渠道上没有这个模型」的特征串。判据：模型名是**网关配置**从候选集里选的，
-# 客户端从没写过它 ⇒ 这类 400 不是客户端请求错，而是渠道配置/上游下架。
+# Signature strings for "this channel does not have this model". Criterion: the model name was chosen by the **gateway config** from the candidate set,
+# and the client never wrote it => this kind of 400 is not a wrong client request but a channel config problem / upstream removal.
 _MODEL_HINTS = (
     "model is unavailable",
     "requested model is unavailable",
@@ -89,48 +89,48 @@ _MODEL_HINTS = (
     "model not found",
     "model_not_found",
     "does not support this protocol",
-    # 上游把模型**下线/改名**时用的措辞（不是「这个渠道没有这个模型」，而是
-    # 「这个名字已经不叫这个了」）。实测 2026-10-28，本机 OpenCode Go：
+    # Wording the upstream uses when a model is **taken offline/renamed** (not "this channel does not have this model", but
+    # "this name no longer means this"). Measured 2026-10-28, local OpenCode Go:
     #   410 {"error":{"type":"api_error","message":"Model deepseek-flash has been
     #        deprecated. Use deepseek-v4.1-flash instead."}}
-    # 判成 UNKNOWN 的代价是实测过的：UNKNOWN ∈ RETRYABLE 但不 ∈ NO_COUNT ⇒
-    # **每撞一次就记一次熔断失败**，三次之后整条 Go 腿进 cooldown 30s→翻倍，
-    # 于是「tier 3 还有额度却一次都没被真正用上」，流量直接掉到 tier 4 的 PAYG。
-    # 而它的处置与「模型下架」完全一样：换下一个渠道，⛔ 不是冷却。
-    # ⛔ 只认「模型」这个词的主语：裸 `deprecated` 会把「某参数已废弃」这类
-    #    **请求侧** 400 也吞进来，那会让一条健康腿被计成「模型下架」并逐条连坐。
+    # The cost of classifying as UNKNOWN has been measured: UNKNOWN is in RETRYABLE but not in NO_COUNT =>
+    # **every hit records a breaker failure**; after three, the whole Go leg enters cooldown 30s -> doubling,
+    # so "tier 3 still has quota yet is never actually used", and traffic drops straight to tier 4's PAYG.
+    # Its handling is exactly the same as "model removed": switch to the next channel, never a cooldown.
+    # Only recognize the subject "model": a bare `deprecated` would also swallow **request-side** 400s such as "parameter X is deprecated",
+    #    so a healthy leg would be counted as "model removed" and penalized one by one.
     "has been deprecated",
     "has been retired",
     "model has been decommissioned",
 )
 
-# 地区封锁的**特征串**。必须单独认它：它和「凭据坏了」同为 403，处置却完全相反 ——
-# 换 key、查余额、重试**全都无效**，唯一的开关是**出口地区**。
-# 实测（2026-10-06，本机）openai_official 经代理返：
+# **Signature strings** for region blocks. They must be recognized separately: it is a 403 like "bad credentials", yet the handling is the exact opposite --
+# changing keys, checking balance and retrying are **all useless**; the only switch is the **egress region**.
+# Measured (2026-10-06, local) openai_official via proxy returned:
 #   {"error":{"code":"unsupported_country_region_territory",
 #             "message":"Country, region, or territory not supported",
 #             "type":"request_forbidden"}}
-# 判成 AUTH 的代价是实测过的：运维读到的信号会变成「去查 key / 查余额」，
-# 排查方向整个反过来 —— 而且这两者的读数会**互相冒充**（同一个 403）。
+# The cost of classifying as AUTH has been measured: the signal operators read becomes "check the key / check the balance",
+# the troubleshooting direction is entirely reversed -- and the two readings **impersonate each other** (the same 403).
 _REGION_HINTS = (
     "unsupported_country_region_territory",
     "country, region, or territory not supported",
     "unsupported_country",
-    # Google 同样把「地区不受支持」包在 **400** 里（不是 403）：
-    #   实测（2026-10-24，本机 Antigravity 代理 gemini-* 模型）：
+    # Google likewise wraps "region not supported" in a **400** (not a 403):
+    #   measured (2026-10-24, local Antigravity proxy, gemini-* models):
     #   {"code":400,"message":"User location is not supported for the API use.",
     #    "status":"FAILED_PRECONDITION"}
-    # ⛔ 不认它 ⇒ 归成 INVALID_REQUEST ⇒ 直接回给客户端，且排查方向会变成「去查请求体」。
+    # Not recognizing it => INVALID_REQUEST => returned straight to the client, and the troubleshooting direction becomes "check the request body".
     "user location is not supported",
     "location is not supported for the api use",
 )
 
 
 def classify_error(status: int, body: Any = None, message: str = "") -> str:
-    """把上游错误归成一类。
+    """Classify an upstream error into one class.
 
-    ⚠️ 429 必须分两类：RPM/TPM 限流是**暂时**的，plan 额度耗尽是**要等 reset** 的。
-    混为一谈会让网关在额度耗尽时疯狂重试。
+    WARNING: 429 must be split into two kinds: RPM/TPM throttling is **temporary**, while plan quota exhaustion **must wait for reset**.
+    Conflating them makes the gateway retry frantically when quota is exhausted.
     """
     text = (message or "").lower()
     if isinstance(body, Mapping):
@@ -144,26 +144,26 @@ def classify_error(status: int, body: Any = None, message: str = "") -> str:
     if status == 200:
         return OK
     if status == 403 and any(h in text for h in _REGION_HINTS):
-        # 排在 AUTH 前面：同为 403，但「换 key」救不了地区封锁
+        # Placed before AUTH: also a 403, but "changing keys" cannot rescue a region block
         return REGION_BLOCKED
     if status in (401, 403):
         return AUTH
-    # 410 Gone = 上游把这条资源**永久移除**了。本仓只在这个位置见到它（模型下架），
-    # 所以与 400/404/422 同一支：靠关键词分流，⛔ 不能落到最后的 UNKNOWN ——
-    # UNKNOWN 会记进熔断，把「配置写错了模型名」变成「这条腿坏了」。
+    # 410 Gone = the upstream **permanently removed** this resource. This repo only sees it in this position (model removal),
+    # so it takes the same branch as 400/404/422: split by keyword, and it must not fall through to the final UNKNOWN --
+    # UNKNOWN is counted by the breaker and turns "wrong model name in config" into "this leg is broken".
     if status in (400, 404, 410, 422):
-        # 400 也可能是「余额不足」「地区封锁」「渠道模型配错了」，靠关键词兜一层。
-        # ⛔ 地区必须先判：它的处置是「换渠道」，与 403 那条同一个理由。
+        # A 400 may also mean "insufficient balance", "region block" or "channel model misconfigured"; a keyword layer covers it.
+        # The region check must come first: its handling is "switch channel", for the same reason as the 403 branch.
         if any(h in text for h in _REGION_HINTS):
             return REGION_BLOCKED
         if any(h in text for h in _QUOTA_HINTS):
             return QUOTA_EXHAUSTED
         if any(h in text for h in _MODEL_HINTS):
-            # 上游模型名是**本仓配置选的**，不是客户端选的 ⇒ 「模型不可用」是
-            # 渠道侧的配置/下架问题，换下一个渠道可能就好了。
-            # ⛔ 判成 INVALID_REQUEST（不可重试）的代价是实测过的（2026-10-24）：
-            #    Go 兜底腿的 `deepseekv4.1flashfree` 下线后，整条会话直接收到
-            #    400 "Upstream request failed: Model is unavailable."。
+            # The upstream model name is **chosen by this repo's config**, not by the client => "model unavailable" is
+            # a channel-side config/removal problem, and the next channel may work.
+            # The cost of classifying as INVALID_REQUEST (non-retryable) has been measured (2026-10-24):
+            #    after Go's fallback leg `deepseekv4.1flashfree` went offline, the whole session directly received
+            #    400 "Upstream request failed: Model is unavailable.".
             return MODEL_UNAVAILABLE
         return INVALID_REQUEST
     if status == 402:
@@ -177,13 +177,13 @@ def classify_error(status: int, body: Any = None, message: str = "") -> str:
     return UNKNOWN
 
 
-# --------------------------------------------------------------------------- 头解析
+# --------------------------------------------------------------------------- header parsing
 
 _DUR_RE = re.compile(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$")
 
 
 def parse_duration(value: str | None) -> float | None:
-    """把 '1s' / '6m0s' / '1h2m3s' / '120' / ISO8601 解析成秒。"""
+    """Parse '1s' / '6m0s' / '1h2m3s' / '120' / ISO8601 into seconds."""
     if value is None:
         return None
     v = str(value).strip()
@@ -216,11 +216,11 @@ _RESET_RE = re.compile(r"reset\s+(?:after|in)\s+((?:\d+(?:\.\d+)?[hms])+)", re.I
 
 
 def retry_after_from_text(text: str) -> float | None:
-    """从错误正文里取「多久后重置」。
+    """Extract "how long until reset" from an error body.
 
-    有些上游把重置时刻只写在 message 里、**不给 Retry-After 头**
-    （实测 2026-10-24：'Quota will reset after 1h59m59s.'）。
-    不取它 ⇒ 只能按 1 小时的兜底冷却，短于真实窗口 ⇒ 每小时白撞一次同样的 400。
+    Some upstreams write the reset time only in the message, **without a Retry-After header**
+    (measured 2026-10-24: 'Quota will reset after 1h59m59s.').
+    Without it we can only use the 1-hour fallback cooldown, shorter than the real window => the same 400 is hit needlessly every hour.
     """
     if not text:
         return None
@@ -230,7 +230,7 @@ def retry_after_from_text(text: str) -> float | None:
 
 @dataclass(frozen=True)
 class HeaderReading:
-    """一次响应里读到的一组限流读数（通用形状，两个厂商都能落进来）。"""
+    """A group of rate-limit readings from one response (generic shape; both vendors fit into it)."""
 
     bucket: str          # requests | tokens | input_tokens | output_tokens
     limit: float
@@ -244,12 +244,12 @@ _PREFIXES = ("x-ratelimit", "anthropic-ratelimit")
 
 
 def parse_rate_limit_headers(headers: Mapping[str, str]) -> list[HeaderReading]:
-    """解析两家官方的 rate-limit 响应头。
+    """Parse both vendors' official rate-limit response headers.
 
-    形如：
+    Shaped like:
         x-ratelimit-limit-tokens / -remaining-tokens / -reset-tokens
         anthropic-ratelimit-tokens-limit / -remaining / -reset
-    ⚠️ 这些是 **rate limit**，不是 plan 的 5h/周/月 quota，两者不可互相冒充。
+    WARNING: these are **rate limits**, not the plan's 5h/weekly/monthly quota; the two must not impersonate each other.
     """
     low = {k.lower(): v for k, v in headers.items()}
     found: dict[str, dict[str, Any]] = {}
@@ -262,7 +262,7 @@ def parse_rate_limit_headers(headers: Mapping[str, str]) -> list[HeaderReading]:
                 break
         if base is None:
             continue
-        # 两种词序： tokens-limit / limit-tokens
+        # Two word orders: tokens-limit / limit-tokens
         m = re.match(r"^(.*?)-(limit|remaining|reset)$", base)
         if m:
             bucket, field = m.group(1), m.group(2)
@@ -296,9 +296,9 @@ def parse_rate_limit_headers(headers: Mapping[str, str]) -> list[HeaderReading]:
 
 
 def header_usage(headers: Mapping[str, str]) -> dict[str, int]:
-    """从响应里取**本次实际消耗**（用于 settle）。
+    """Take the **actual consumption of this request** from the response (used for settle).
 
-    两家字段名不同，这里做一次归一。
+    The two vendors use different field names; normalize them here.
     """
     low = {k.lower(): v for k, v in headers.items()}
     out: dict[str, int] = {}

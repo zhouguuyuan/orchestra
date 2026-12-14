@@ -1,4 +1,4 @@
-"""HTTP首字节前断线也须取消本次推理，不留下原生执行。"""
+"""HTTP disconnect before first output must cancel this inference without leaving native execution."""
 import asyncio
 import json
 
@@ -25,7 +25,7 @@ def test_disconnect_during_handle_cancels_only_owned_request(native_app, monkeyp
             try:
                 await asyncio.Event().wait()
             finally:
-                # 取消后的异步收尾不能被主动断开监视器反复打断。
+                # Active-disconnect monitoring must not repeatedly interrupt cancellation cleanup.
                 await asyncio.sleep(.01)
                 stopped.set()
 

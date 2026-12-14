@@ -1,4 +1,4 @@
-"""失败绑定不享有健康腿的驻留保护；全灭后自动重新择路。"""
+"""Failed bindings do not receive healthy-leg dwell protection; reselect after total outage."""
 from dataclasses import replace
 
 import pytest
@@ -15,7 +15,7 @@ def test_failed_tail_does_not_keep_dwell_after_full_outage(tmp_path, error_class
     _, router, ledger = build_schedule_router(
         tmp_path, providers, {ALIAS: [(p.id, "m") for p in providers]},
     )
-    # 逐级失败至末腿；禁用只模拟全灭后的准入，错误才应使绑定失效。
+    # Fail through the final leg; disablement only models later admission, while actual errors invalidate bindings.
     for index, spec in enumerate(providers):
         assert router.select(request(ALIAS), now=START + index).provider.id == spec.id
         router.on_error(spec, error_class, now=START + index)
@@ -23,11 +23,11 @@ def test_failed_tail_does_not_keep_dwell_after_full_outage(tmp_path, error_class
     with pytest.raises(NoProviderAvailable):
         router.select(request(ALIAS), now=START + 3)
 
-    # 前级与末级同时恢复；末级冷却也已结束，但远未满足两小时驻留。
+    # Earlier/final legs recover together; final cooldown ended but two-hour dwell is far from complete.
     ledger.set_provider_disabled("first", False)
     ledger.set_provider_disabled("third", False)
     if error_class == "quota_exhausted":
-        # 模拟官方额度/窗口恢复，而不是让路由越过真实额度封禁。
+        # Simulate official quota/window recovery rather than bypassing actual quota bans.
         now = START + 3603
     else:
         now = START + 601
@@ -64,7 +64,7 @@ def test_repeated_request_exclusion_does_not_renew_failed_binding(tmp_path):
     ledger.set_provider_disabled("first", True)
     router.select(request(ALIAS), now=START)
     router.on_error(second, "server_error", now=START + 1)
-    # 其它请求在同腿成功不能把旧会话的失效绑定变回健康粘滞。
+    # Other requests succeeding on that leg must not restore an old session’s failed sticky binding.
     router.on_success(second, 0.1)
     with pytest.raises(NoProviderAvailable):
         router.select(replace(request(ALIAS), exclude=frozenset({"second"})), now=START + 2)
@@ -90,7 +90,7 @@ def test_failed_binding_is_visible_and_can_reuse_only_recovered_tail(tmp_path):
     binding = router.affinity.get(scope_key("s1", ALIAS), now=START + 2)
     assert binding.routing_state == "degraded"
     assert binding.bound_at == START + 2
-    # 重新选择可用末腿之后，后续请求重新享有正常驻留。
+    # Once a usable final leg is reselected, later requests regain normal dwell.
     ledger.set_provider_disabled("first", False)
     assert router.select(request(ALIAS), now=START + 3).stuck_to_session
 
@@ -126,7 +126,7 @@ def test_failed_existing_session_can_retry_draining_tail_without_new_admission(t
         ledger.record("second", 51, now=START + 1)
     elif block == "breaker":
         router.breaker.open_for("second", 600, now=START + 1)
-    # 低于 10% 不接新会话，但原会话尚有额度；重选仍须遵守所有真实硬闸。
+    # Below 10%, reject new sessions but existing sessions retain quota; reselect still obeys every hard gate.
     if block == "none":
         decision = router.select(request(ALIAS), now=START + 2)
         assert decision.provider.id == "second"

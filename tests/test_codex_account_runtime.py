@@ -598,7 +598,7 @@ def test_checkpoint_access_only_and_full_strip_and_validate_derived_prefix(
     }
     assert summary["pending_codex_prefixes"] == 1
     assert "prefix" not in json.loads((runtime / "auth" / adopted_name).read_text())
-    # 只有物化真正生成 runtime prefix 后，新账号才是可精确路由的候选。
+    # New accounts become precisely routable only after materialization creates their runtime prefix.
     cpa_runtime.materialize(
         vault=vault, runtime_root=runtime, output=manifest_path,
         binary_path=binary, binary_verifier=lambda _p: digest, now=now + 80,

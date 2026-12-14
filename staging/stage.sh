@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
-# 旧网关发布协议已退役；历史实现仅保留在 docs/archive/legacy-stage.sh.txt。
-printf '%s\n' '旧 staging 发布入口已退役；使用 orchestra publish 校验、备份并发布所选独立实例。' >&2
+# The legacy gateway release protocol is retired; the historical implementation is kept only in docs/archive/legacy-stage.sh.txt.
+printf '%s\n' 'The legacy staging release entry point is retired; use orchestra publish to validate, back up and publish the selected standalone instance.' >&2
 exit 2

@@ -1,26 +1,26 @@
-"""官方额度读数采集（OpenCode Go `/v1/usage`）。
+"""Official quota collection (OpenCode Go `/v1/usage`).
 
-为什么必须有这一层：本仓的额度判定原先 100% 靠本地账本（`source=local_ledger`），
-而 `QuotaManager.note_official()` **在生产路径上没有任何调用方** ⇒ `_official` 恒为空
-dict ⇒「官方 API > 响应头 > 本地账本」只是注释里的承诺（见 collectors.py 模块 docstring）。
+Previously quota decisions relied entirely on the local ledger (`source=local_ledger`),
+while `QuotaManager.note_official()` had no production caller, leaving `_official` permanently empty
+and making official API > response headers > local ledger precedence only a comment-level promise; see collectors.py.
 
-实测（2026-10-09，本机，三个 Go 账号）：
+Observed locally on 2026-10-09 across three Go accounts:
 
     GET https://opencode.ai/zen/go/v1/usage
-      Authorization: Bearer <GO_KEY>   + User-Agent（缺 UA → Cloudflare 403 error 1010）
+      Authorization: Bearer <GO_KEY>   plus User-Agent; missing UA caused Cloudflare 403 error 1010
     → 200 {"usage":{"rolling":{...}, "weekly":{...}, "monthly":{...}}}
-      每窗 {status, percent, resetsAt}
+      per window {status, percent, resetsAt}
 
-同一时刻官方与本地账本**在两周窗上方向相反**（这个反差是本模块存在的理由）：
+Official and local readings diverged in opposite directions across the two windows at the same instant:
 
-    go   : 官方 weekly 29% / monthly 86%   本地 weekly 98.6% / monthly 49.3%
-    go2  : 官方 weekly 28% / monthly 14%   本地 weekly 94.2% / monthly 43.4%
-    go3  : 官方 weekly 29% / monthly 14%   本地 weekly 98.8% / monthly 33.4%
+    go   : official weekly 29% / monthly 86%; local weekly 98.6% / monthly 49.3%
+    go2  : official weekly 28% / monthly 14%; local weekly 94.2% / monthly 43.4%
+    go3  : official weekly 29% / monthly 14%; local weekly 98.8% / monthly 33.4%
 
-⇒ 没有任何一组单价/limit 能同时对上这两个方向，「本地美元 ÷ 自填 limit」结构上
-复现不了官方 percent。⛔ 所以这里**只搬 percent，不去反推美元**。
+No single price/limit pair reconciles both directions: local dollars divided by a configured limit
+cannot reproduce official percentages. Transfer percentages only, never reverse-engineer dollars.
 
-⛔ 本模块是**只读**的：`/v1/usage` 不消耗额度，也⛔ 不写账本。
+This module is read-only:`/v1/usage` it consumes no inference quota and writes no ledger entries.
 """
 from __future__ import annotations
 
@@ -32,17 +32,17 @@ from typing import Any, Mapping
 
 import httpx
 
-# 缺这个头会被 Cloudflare 挡在门外（实测 403 `error code: 1010`，body 不是 JSON）。
+# Missing this header caused Cloudflare rejection (observed 403 `error code: 1010`with a non-JSON body).
 DEFAULT_UA = "orchestra/0.1 (coding-agent gateway)"
 DEFAULT_PATH = "/v1/usage"
 
-# `percent` 的两种词序都容忍（上游改过一次形状，见下）
+# `percent` accepts both word orders after an upstream response-shape change noted below
 _PERCENT_KEYS = ("percent", "utilization", "used_percent")
 _RESET_KEYS = ("resetsAt", "resets_at", "reset_at", "resetAt")
 
 
 class OfficialUsageError(RuntimeError):
-    """官方读数没拿到。`kind` 是给调用方分流用的，不是给人看的散文。"""
+    """Official reading unavailable.`kind` is a machine classification for callers, not human prose."""
 
     def __init__(self, kind: str, message: str, status: int | None = None) -> None:
         super().__init__(f"{kind}: {message}")
@@ -53,18 +53,18 @@ class OfficialUsageError(RuntimeError):
 
 @dataclass(frozen=True)
 class OfficialWindow:
-    """一个上游窗口的官方读数。
+    """One upstream window’s official reading.
 
-    ⚠️ 只有 `percent`，**没有美元**。上游不给 used/limit 的金额，所以任何
-    「官方 used 美元 = percent × 本地 limit」的换算是**自欺**：分母是上游的、
-    分子是本地编的，两者不同源（实测两个窗的比值差 3 倍以上且方向相反）。
+    Only `percent`, never dollar amounts. Upstream exposes no monetary used/limit, so
+    multiplying official percentage by a local dollar limit mixes unrelated denominators
+    and fabricated numerators; observed ratios differed by over threefold and opposite direction.
     """
 
-    name: str            # 上游自己的窗口名：rolling / weekly / monthly
-    status: str          # 上游给的状态词，原样保留
-    percent: float       # **已用**百分比（与网页看板一致），0~100
-    reset_at: float | None   # epoch 秒；None = 此刻没有真实归零点（见 parse 里的说明）
-    observed_at: float | None = None  # 上游自身观测时刻；None ⇒ 由 fetch 层时刻代替
+    name: str            # Upstream window name: rolling / weekly / monthly.
+    status: str          # Preserve the upstream status verbatim.
+    percent: float       # Used percentage, 0–100, matching the upstream dashboard.
+    reset_at: float | None   # Epoch seconds; None means no actual reset anchor is available.
+    observed_at: float | None = None  # Upstream observation time, otherwise fetch time.
 
     @property
     def used_fraction(self) -> float:
@@ -77,12 +77,12 @@ class OfficialWindow:
 
 @dataclass
 class UsageRead:
-    """一次采集的结果。`fetched_at` 是**本机**读数时刻（用于判 stale）。"""
+    """One collection result.`fetched_at` is the local reading time used for staleness."""
 
     fetched_at: float
     windows: dict[str, OfficialWindow] = field(default_factory=dict)
     raw_status: int | None = None
-    # 仅主动账户额度查询可声明。缺失窗口仍未知，不伪造百分比。
+    # Only active account-quota queries may declare this; missing windows stay unknown, never fabricated percentages.
     availability_confirmed: bool = False
     accounts: dict[str, dict[str, OfficialWindow]] = field(default_factory=dict)
     complete_accounts: set[str] = field(default_factory=set)
@@ -91,7 +91,7 @@ class UsageRead:
     notes: dict[str, str] = field(default_factory=dict)
 
 
-# --------------------------------------------------------------------------- 解析
+# --------------------------------------------------------------------------- Parsing
 
 def _num(v: Any) -> float | None:
     if isinstance(v, bool) or v is None:
@@ -104,7 +104,7 @@ def _num(v: Any) -> float | None:
 
 
 def _moment(v: Any) -> float | None:
-    """ISO 8601 / epoch 秒 → epoch 秒。只有一份解析器（types.parse_moment）。"""
+    """ISO 8601 / epoch seconds to epoch seconds; use the single types.parse_moment parser."""
     from ..types import parse_moment
 
     if v is None:
@@ -116,21 +116,21 @@ def _moment(v: Any) -> float | None:
 
 
 def parse_usage_payload(payload: Any, *, now: float | None = None) -> dict[str, OfficialWindow]:
-    """把 `/v1/usage` 的响应体解析成 `{上游窗口名: OfficialWindow}`。
+    """Parse `/v1/usage` response bodies into `{upstream window name: OfficialWindow}`.
 
-    宽进严出：包一层 `usage` 或不包都认（上游改过一次形状），未知窗口名**原样保留**
-    （映射到本仓窗口名是配置的事，见 `usage.window_map`）。
+    Accept an optional `usage` wrapper after the upstream shape change; retain unknown window names verbatim
+    (mapping into repository names belongs to configuration; see `usage.window_map`).
 
-    ⚠️ `percent == 0` 时丢弃 `resetsAt`：实测那不是锚点而是**投影** ——
-    2026-10-09 在 12:34:37Z 取的两次读数分别是 `17:34:12.748Z` / `17:34:18.186Z`，
-    逐次随请求时刻平移（= 请求时刻 + 5h 窗口长，正是网页上那句 "Starts on first use"）。
-    把它当锚点存下来，看板会印出一个每次刷新都往后跳的归零时刻。
+    ⚠️ `percent == 0` Discard when `resetsAt`: observed values are projections, not anchors.
+    Two readings on 2026-10-09 at 12:34:37Z were `17:34:12.748Z` / `17:34:18.186Z`,
+    shifted with each request time, equal to request time plus the five-hour window, matching "Starts on first use").
+    Saving these as anchors makes the dashboard reset time move forward on every refresh.
     """
     import time
 
     now = time.time() if now is None else now
     if not isinstance(payload, Mapping):
-        raise OfficialUsageError("shape", f"响应不是 mapping：{type(payload).__name__}")
+        raise OfficialUsageError("shape", f"Response is not a mapping:{type(payload).__name__}")
 
     block = payload.get("usage")
     body = block if isinstance(block, Mapping) else payload
@@ -145,7 +145,7 @@ def parse_usage_payload(payload: Any, *, now: float | None = None) -> dict[str, 
             if pct is not None:
                 break
         if pct is None:
-            continue   # 不是窗口条目（如顶层还挂了别的键）
+            continue   # Not a window entry, such as unrelated top-level keys.
         reset = None
         for k in _RESET_KEYS:
             reset = _moment(raw.get(k))
@@ -160,37 +160,37 @@ def parse_usage_payload(payload: Any, *, now: float | None = None) -> dict[str, 
             reset_at=reset,
         )
     if not out:
-        raise OfficialUsageError("shape", f"响应里没有任何窗口读数：{list(body)[:8]}")
+        raise OfficialUsageError("shape", f"Response contains no window readings:{list(body)[:8]}")
     return out
 
 
-# --------------------------------------------------------------------------- 网络
+# --------------------------------------------------------------------------- Network
 
 def build_url(base_url: str, path: str = DEFAULT_PATH) -> str:
-    """`base_url` 只写到主机根/渠道前缀，路径由这里拼（与 providers/base.py 同法）。"""
+    """`base_url` Configure only host root/channel prefix; construct paths here as providers/base.py does."""
     return base_url.rstrip("/") + path
 
 
 def _classify(status: int, body: str) -> OfficialUsageError:
-    """把上游的错误分流。
+    """Classify upstream errors.
 
-    ⚠️ 403 必须分两种，处置相反：
-      · Cloudflare `1010`（缺 UA）⇒ 改请求头就行，是**我们的**问题；
-      · 其余 403 ⇒ key 有效但没有 Go 订阅（Zen 与 Go 共用同一把 workspace key）。
-    混成一种，排障会往「key 坏了」那条路上跑，而真正要动的是请求头。
+    403 has two distinct causes requiring opposite responses:
+      · Cloudflare `1010`(missing UA) is our request-header defect;
+      - Other 403s mean a valid key without a Go subscription; Zen/Go share workspace keys.
+    Conflating them incorrectly sends diagnosis toward credentials instead of headers.
     """
     text = (body or "").strip()
     if status == 403 and ("1010" in text or "cloudflare" in text.lower() or text.startswith("<")):
-        return OfficialUsageError("blocked", f"被 Cloudflare 拦下（多半缺 User-Agent）：{text[:120]}", status)
+        return OfficialUsageError("blocked", f"Blocked by Cloudflare, likely missing User-Agent:{text[:120]}", status)
     if status == 403:
-        return OfficialUsageError("no_subscription", f"key 有效但无 Go 订阅：{text[:160]}", status)
+        return OfficialUsageError("no_subscription", f"Valid key without a Go subscription:{text[:160]}", status)
     if status == 401:
-        return OfficialUsageError("auth", f"凭据被拒：{text[:160]}", status)
+        return OfficialUsageError("auth", f"Credentials rejected:{text[:160]}", status)
     if status == 404:
-        return OfficialUsageError("unsupported", "上游没有 /v1/usage 这个端点", status)
+        return OfficialUsageError("unsupported", "Upstream has no /v1/usage endpoint", status)
     if status >= 500:
-        return OfficialUsageError("upstream", f"上游 {status}：{text[:160]}", status)
-    return OfficialUsageError("http", f"HTTP {status}：{text[:160]}", status)
+        return OfficialUsageError("upstream", f"Upstream {status}: {text[:160]}", status)
+    return OfficialUsageError("http", f"HTTP {status}: {text[:160]}", status)
 
 
 async def fetch_usage(
@@ -204,15 +204,15 @@ async def fetch_usage(
     timeout_s: float = 20.0,
     now: float | None = None,
 ) -> UsageRead:
-    """取一次官方读数。失败一律抛 `OfficialUsageError`（调用方按 kind 分流）。
+    """Fetch one official reading; failures raise `OfficialUsageError`for caller classification by kind.
 
-    ⛔ 不带 `x-opencode-session`：那是**推理**请求的路由/缓存头，额度查询不需要；
-    实测带 Bearer 就够。
+    Do not send `x-opencode-session`: inference routing/cache headers are unnecessary for quota queries;
+    Bearer authentication alone was sufficient in the observed check.
     """
     import time
 
     if not api_key:
-        raise OfficialUsageError("no_key", "该渠道没有可用的 key（池文件里缺 api_key）")
+        raise OfficialUsageError("no_key", "No usable channel key; api_key missing from pool file")
 
     hdrs: dict[str, str] = {
         "accept": "application/json",
@@ -223,7 +223,7 @@ async def fetch_usage(
     else:
         hdrs["x-api-key"] = api_key
     for k, v in (headers or {}).items():
-        # 配置里的出站头可以覆盖 UA（有的渠道认自己的名字），⛔ 但不许覆盖鉴权头
+        # Configured outbound headers may override UA for channel compatibility, but never authentication headers.
         if k.lower() in ("authorization", "x-api-key"):
             continue
         hdrs[k.lower()] = v
@@ -240,7 +240,7 @@ async def fetch_usage(
     try:
         payload = resp.json()
     except (json.JSONDecodeError, ValueError) as exc:
-        raise OfficialUsageError("shape", f"响应不是 JSON：{resp.text[:160]}") from exc
+        raise OfficialUsageError("shape", f"Response is not JSON:{resp.text[:160]}") from exc
 
     windows = parse_usage_payload(payload, now=now)
     return UsageRead(
@@ -259,9 +259,9 @@ _CODEX_WINDOWS = {
 def parse_antigravity_limits(
     payload: Any, *, model: str, now: float | None = None
 ) -> dict[str, OfficialWindow]:
-    """解析 Antigravity 代理的 `GET /account-limits`，取出**指定模型**的余量。
+    """Parse the Antigravity proxy’s `GET /account-limits`for remaining quota of the selected model.
 
-    实测（2026-10-28，本机 `http://127.0.0.1:8080/account-limits?password=…`）：
+    Observed locally on 2026-10-28: `http://127.0.0.1:8080/account-limits?password=…`):
 
         {"totalAccounts":1,
          "accounts":[{"email":"…","status":"ok",
@@ -271,36 +271,36 @@ def parse_antigravity_limits(
                                   {"remaining":"100%","remainingFraction":1,
                                    "resetTime":"2026-10-28T15:29:36Z"}}}]}
 
-    多账号取可读账号中最高的剩余比例：此值仅表示账号池内至少一个账号的余量，
-    不是总额度，也不代表当前粘滞账号可用。账号切换由代理根据实际请求处理。
+    For multiple readable accounts, take the highest actual remaining fraction: at least one account has that headroom,
+    not total pool quota or proof the sticky account works. The proxy handles actual account switching.
 
-    ⭐ `modelRateLimits[model].isRateLimited` 是代理缓存的限制状态，不一定等于当前推理可用性。
-    实测（2026-10-28 19:57 本机）：它对 3.8 / 2.5 都是 true、resetTime 在两小时后，
-    但同一时刻对这两个模型各发真实 `/v1/messages` 都返回 200（可见文本）。如果把缓存
-    标志当硬配额，生命周期会报 exhausted、`./gw.sh gemini` 会拒绝，而真实推理其实可用。
-    ⇒ **额度准入只用 `limits[model].remainingFraction`**；上游 `isRateLimited` 用作诊断，
-    不用作门禁。若上游真实返回 quota error，`live_readout` 矛盾判据会将其短暂退避，
-    真实调用结果才是最终裁判。
+    ⭐ `modelRateLimits[model].isRateLimited` is cached proxy limit state, not necessarily current inference availability.
+    At 19:57 on 2026-10-28 it was true for both 3.8/2.5 with reset two hours away,
+    yet actual requests to both models at that instant `/v1/messages` returned 200 with visible text. Treating the cached
+    flag as hard quota would mark lifecycle exhausted and`./gw.sh gemini` reject requests despite working inference.
+    Quota admission therefore uses only `limits[model].remainingFraction`; upstream `isRateLimited` is diagnostic,
+    not an admission gate. Actual upstream quota errors trigger`live_readout` brief contradiction backoff;
+    actual call outcomes remain authoritative.
 
-    窗口名固定 `quota`——这个上游没有 5h/周/月的分层，它只给「这个模型现在还能用多少」。
-    本仓把 `quota` 声明成 `WindowSpec("quota", …)`，只借它的 percent 做准入，⛔ 不用它
-    折算金额（语义不相同：这里的分母是**上游的配额**，不是我们的美元）。
+    Window name is fixed `quota`because upstream reports current model headroom, not separate five-hour/weekly/monthly tiers.
+    Here, `quota` is declared as `WindowSpec("quota", …)`and only its percentage drives admission, never monetary conversion
+    because upstream quota, not local dollars, defines the denominator.
     """
     import time
 
     now = time.time() if now is None else now
     if not isinstance(payload, Mapping):
-        raise OfficialUsageError("shape", f"响应不是 mapping：{type(payload).__name__}")
+        raise OfficialUsageError("shape", f"Response is not a mapping:{type(payload).__name__}")
     accounts = payload.get("accounts")
     if not isinstance(accounts, list) or not accounts:
-        raise OfficialUsageError("shape", "/account-limits 里没有 accounts")
+        raise OfficialUsageError("shape", "/account-limits contains no accounts")
 
     best: float | None = None
     best_reset: float | None = None
     for acc in accounts:
         if not isinstance(acc, Mapping):
             continue
-        # `isInvalid` 的账号读不出额度，⛔ 不要把它当成 0% 或用 —— 它只是**没有读数**。
+        # `isInvalid` accounts provide no readable quota; this is missing data, not 0% or availability.
         if acc.get("isInvalid") or acc.get("status") == "invalid" or acc.get("enabled") is False:
             continue
         limits = acc.get("limits")
@@ -311,7 +311,7 @@ def parse_antigravity_limits(
             continue
         frac = _num(entry.get("remainingFraction"))
         if frac is None:
-            # 有的版本只给 "100%" 这种字符串
+            # Some versions expose only "100%" as a string
             pct = _num(entry.get("remaining"))
             frac = None if pct is None else pct / 100.0
         if frac is None:
@@ -324,7 +324,7 @@ def parse_antigravity_limits(
 
     if best is None:
         raise OfficialUsageError(
-            "shape", f"/account-limits 里没有模型 {model!r} 的余量读数"
+            "shape", f"/account-limits contains no model {model!r} remaining-quota reading"
         )
     return {
         "quota": OfficialWindow(
@@ -347,9 +347,9 @@ async def fetch_antigravity_limits(
     timeout_s: float = 20.0,
     now: float | None = None,
 ) -> UsageRead:
-    """读 Antigravity 代理的账号余量表（纯读取，不触发推理、不耗配额）。"""
+    """Read the Antigravity account-headroom table without inference or quota spending."""
     if not password:
-        raise OfficialUsageError("no_key", "该渠道没有可用的 WebUI 密码（WEBUI_PASSWORD）")
+        raise OfficialUsageError("no_key", "No usable channel WebUI password (WEBUI_PASSWORD)")
     try:
         resp = await client.get(
             build_url(base_url, path),
@@ -360,14 +360,14 @@ async def fetch_antigravity_limits(
     except httpx.HTTPError as exc:
         raise OfficialUsageError("network", f"{type(exc).__name__}: {exc}") from exc
     if resp.status_code == 401:
-        raise OfficialUsageError("auth", f"WebUI 密码被拒：{resp.text[:160]}", resp.status_code)
+        raise OfficialUsageError("auth", f"WebUI password rejected:{resp.text[:160]}", resp.status_code)
     if resp.status_code != 200:
-        raise OfficialUsageError("http", f"HTTP {resp.status_code}：{resp.text[:160]}",
+        raise OfficialUsageError("http", f"HTTP {resp.status_code}: {resp.text[:160]}",
                                  resp.status_code)
     try:
         payload = resp.json()
     except (json.JSONDecodeError, ValueError) as exc:
-        raise OfficialUsageError("shape", "/account-limits 响应不是 JSON") from exc
+        raise OfficialUsageError("shape", "/account-limits response is not JSON") from exc
     return UsageRead(
         fetched_at=time.time() if now is None else now,
         windows=parse_antigravity_limits(payload, model=model, now=now),
@@ -566,7 +566,7 @@ def _parse_cpa_management_inventory(
     stale_after_s: float | None = None,
 ) -> _CpaInventory:
     if not isinstance(payload, Mapping) or not isinstance(payload.get("files"), list):
-        raise OfficialUsageError("shape", "CPA auth-files 响应缺少 files 列表")
+        raise OfficialUsageError("shape", "CPA auth-files response lacks a files list")
 
     files = payload["files"]
     eligible_entries: list[tuple[str, Mapping[str, Any]]] = []
@@ -620,7 +620,7 @@ def _parse_cpa_management_inventory(
             eligible_entries.append((key, file))
 
     if not eligible_entries:
-        raise OfficialUsageError("no_accounts", "CPA 中没有启用的 Codex 账号")
+        raise OfficialUsageError("no_accounts", "No enabled Codex accounts in CPA")
 
     passive_accounts: dict[str, dict[str, OfficialWindow]] = {}
     complete_accounts: set[str] = set()
@@ -647,9 +647,9 @@ def _parse_cpa_management_inventory(
     if not passive_accounts:
         err = OfficialUsageError(
             "no_observation",
-            "CPA quota signal 缺少 observed_at，不能把缓存旧值冒充新读数"
+            "CPA quota signal lacks observed_at; cached values cannot masquerade as fresh readings"
             if missing_observation_time
-            else "CPA 可用账号没有当前 Codex 限额读数",
+            else "Available CPA accounts have no current Codex limit readings",
         )
         return _CpaInventory(
             eligible_entries=eligible_entries,
@@ -700,7 +700,7 @@ def _parse_cpa_management_inventory(
         # of inheriting 100% or unlocking paid fallback on its behalf.
         obs_error = OfficialUsageError(
             "no_observation",
-            "CPA 已知账号已达准入上限，但仍有启用账号额度未知，不能判定整池耗尽",
+            "Known CPA accounts reached admission limits, but enabled accounts with unknown quota prevent declaring pool exhaustion",
         )
         best = {}
 
@@ -800,7 +800,7 @@ def _parse_wham_rate_limit(
         if key not in rate:
             return None, False, f"wham/usage missing {key}"
         window = rate[key]
-        if window is None:  # 官方明确无该窗口，不是缺读数；不制造 0% 窗口。
+        if window is None:  # Officially absent window, not missing data; never fabricate a 0% window.
             continue
         if not isinstance(window, Mapping):
             return None, False, f"wham/usage invalid {key}"
@@ -888,7 +888,7 @@ async def _fetch_cpa_live_usage(
     now: float,
     admit_max_percent: float,
 ) -> UsageRead | None:
-    """复用 CPA 账户绑定的 API-call，只读 wham/usage，不发推理或读取 OAuth token。"""
+    """Reuse account-bound CPA API-call for read-only wham/usage, without inference or reading OAuth tokens."""
     deadline = time.monotonic() + timeout_s
     live_accounts: dict[str, dict[str, OfficialWindow]] = {}
     healthy_keys: list[str] = []
@@ -1042,9 +1042,9 @@ async def fetch_cpa_management_usage(
     model: str | None = None,
     stale_after_s: float | None = _DEFAULT_CPA_STALE_S,
 ) -> UsageRead:
-    """先读被动 signals；缺失、过期或全耗尽时主动只读复查，绝不发推理。"""
+    """Read passive signals first, then actively recheck missing/stale/all-exhausted readings without inference."""
     if not api_key:
-        raise OfficialUsageError("no_key", "缺少 CPA Management API key")
+        raise OfficialUsageError("no_key", "Missing CPA Management API key")
     try:
         resp = await client.get(
             build_url(base_url, path),
@@ -1058,7 +1058,7 @@ async def fetch_cpa_management_usage(
     try:
         payload = resp.json()
     except (json.JSONDecodeError, ValueError) as exc:
-        raise OfficialUsageError("shape", "CPA management 响应不是 JSON") from exc
+        raise OfficialUsageError("shape", "CPA management response is not JSON") from exc
 
     fetched_at = time.time() if now is None else now
     inv = _parse_cpa_management_inventory(

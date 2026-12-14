@@ -1,13 +1,13 @@
-"""Anthropic Messages 协议 codec。
+"""Anthropic Messages codec.
 
-四个方向都是**纯转换**，不碰路由/额度/重试：
+All four directions are pure conversions without routing, quota or retries:
 
-- `read` / `build`：客户端 body ↔ IR
-- `read_response` / `decode_sse`：上游回复 → IR
-- `render` / `render_stream`：IR → 客户端要的 JSON / SSE
+- `read` / `build`: client body <-> IR
+- `read_response` / `decode_sse`: upstream response -> IR
+- `render` / `render_stream`: IR -> client JSON / SSE
 
-同协议直通不走这里（引擎直接转发字节），所以本模块只需要把语义翻译对，
-不必复刻 Anthropic 的每一个厂商怪癖；认不出的字段由 `Request.raw` 原样兜底。
+Same-protocol passthrough bypasses this module, forwarding bytes directly. Translate semantics correctly
+rather than reproducing every vendor-specific behavior; unknown fields fall back to `Request.raw` without modification.
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from .base import (
     stop_to_ir,
 )
 
-# Anthropic 自己认的 stop_reason。render 时 `stop_raw` 落在这里就优先用原文。
+# Anthropic-supported stop_reason values. Prefer the original during rendering when `stop_raw` is in this set.
 _ANTHROPIC_STOP_REASONS = {
     "end_turn",
     "max_tokens",
@@ -44,11 +44,11 @@ _ANTHROPIC_STOP_REASONS = {
     "pause_turn",
 }
 
-# 请求没带 max_tokens 时的兜底（Anthropic Messages 必填）。
+# Fallback when max_tokens is absent; Anthropic Messages requires it.
 _DEFAULT_MAX_TOKENS = 4096
 
 
-# ---------------------------------------------------------------- 通用小工具
+# ---------------------------------------------------------------- Shared helpers
 
 
 def _int(value: Any) -> int:
@@ -59,10 +59,10 @@ def _int(value: Any) -> int:
 
 
 def _usage_from(data: dict | None, *, output: bool = True) -> Usage | None:
-    """Anthropic usage 字段 → IR Usage。
+    """Anthropic usage fields to IR Usage.
 
-    `message_start` 只上报输入侧（output_tokens 在真实流里是占位值），
-    因此用 `output=False` 把这部分清零，避免把占位值当成最终输出量。
+    `message_start` reports input only; output_tokens is a placeholder in real streams,
+    so use `output=False` to clear that value rather than treating it as final output usage.
     """
     data = data or {}
 
@@ -91,7 +91,7 @@ def _render_usage(usage: Usage) -> dict:
 
 
 def _image_block(part: Part) -> dict:
-    """IR image Part → Anthropic image 内容块（base64 或 url）。"""
+    """IR image Part to Anthropic image block, using base64 or URL."""
     if part.url:
         return {"type": "image", "source": {"type": "url", "url": part.url}}
     return {
@@ -110,7 +110,7 @@ def _render_stop(result: Result) -> str:
     return IR_TO_ANTHROPIC_STOP.get(result.stop, "end_turn")
 
 
-# ---------------------------------------------------------------- 入站：JSON → IR
+# ---------------------------------------------------------------- Inbound: JSON -> IR
 
 
 def _read_image(block: dict) -> Part:
@@ -125,7 +125,7 @@ def _read_image(block: dict) -> Part:
 
 
 def _read_system(system: Any) -> list[Part]:
-    """system 可以是字符串，也可以是 text 块列表。"""
+    """system accepts a string or text-block list."""
     if isinstance(system, str):
         return [Part("text", text=system)] if system else []
     if not isinstance(system, list):
@@ -138,11 +138,11 @@ def _read_system(system: Any) -> list[Part]:
 
 
 def _read_tool_result(block: dict) -> Part:
-    """content 支持字符串及 text/image/tool_reference 块列表。
+    """content accepts strings and lists of text/image/tool_reference blocks.
 
-    引用转成包含工具名的 JSON 文本；跨到 Chat 时函数 schema 已全量提供。
-    IR 的 tool_result 只有一个文本槽 + 一张图的字段；多图时保留第一张，
-    完整原文仍在 `Request.raw` 里。
+    Represent references as JSON text containing tool names; Chat already receives complete function schemas.
+    IR tool_result has one text slot and one image; retain the first image when several are present,
+    while the complete original remains in `Request.raw`.
     """
     part = Part(
         "tool_result",
@@ -160,10 +160,10 @@ def _read_tool_result(block: dict) -> Part:
             if item.get("type") == "text":
                 texts.append(item.get("text", ""))
             elif item.get("type") == "tool_reference":
-                # Chat 没有引用展开机制，但已收到全部函数定义；保留搜索命中的身份。
+                # Chat has no reference expansion but receives all function definitions; retain search-result identity.
                 name = item.get("tool_name", item.get("name"))
                 if not isinstance(name, str) or not name:
-                    raise ValueError("tool_reference 需要非空的 tool_name")
+                    raise ValueError("tool_reference requires a nonempty tool_name")
                 texts.append(json.dumps({"type": "tool_reference", "tool_name": name}, ensure_ascii=False))
             elif item.get("type") == "image" and not part.data and not part.url:
                 image = _read_image(item)
@@ -196,13 +196,13 @@ def _read_block(block: dict) -> Part | None:
             signature=block.get("signature", ""),
         )
     if kind == "redacted_thinking":
-        # IR 没有 redacted 槽位：把密文放进 data，render 时按同一约定还原。
+        # IR has no redacted slot: retain ciphertext in data and restore using the same rendering convention.
         return Part("thinking", data=block.get("data", ""))
     return None
 
 
 def _read_tool_choice(tool_choice: Any) -> dict:
-    """Anthropic tool_choice → IR 的 auto / none / required / {name}。"""
+    """Anthropic tool_choice to IR auto / none / required / {name}."""
     if not isinstance(tool_choice, dict):
         return {}
     kind = tool_choice.get("type")
@@ -215,13 +215,13 @@ def _read_tool_choice(tool_choice: Any) -> dict:
     return {}
 
 
-# ---------------------------------------------------------------- 出站：IR → JSON
+# ---------------------------------------------------------------- Outbound: IR -> JSON
 
 
 def _render_part(part: Part) -> dict | None:
-    """一个 IR Part → Anthropic 内容块；空文本等不可表达的内容返回 None。"""
+    """One IR Part to Anthropic block; return None for unrepresentable content, including empty text."""
     if part.kind == "text":
-        # Anthropic 拒绝空 text 块。
+        # Anthropic rejects empty text blocks.
         return {"type": "text", "text": part.text} if part.text else None
     if part.kind == "image":
         return _image_block(part)
@@ -245,7 +245,7 @@ def _render_part(part: Part) -> dict | None:
             "is_error": part.is_error,
         }
     if part.kind == "thinking":
-        # data 是 redacted_thinking 的密文（read() 的约定）。
+        # data contains redacted_thinking ciphertext by the read() convention.
         if part.data and not part.text:
             return {"type": "redacted_thinking", "data": part.data}
         if not part.text and not part.signature:
@@ -256,7 +256,7 @@ def _render_part(part: Part) -> dict | None:
         return block
     if part.kind == "provider_block" and part.raw.get("type") in {"server_tool_use", "web_search_tool_result"}:
         return dict(part.raw)
-    # file 等 IR 专有块在 Anthropic Messages 里没有直接对应，丢弃。
+    # Omit IR-specific blocks such as file, which have no direct Anthropic Messages equivalent.
     return None
 
 
@@ -271,7 +271,7 @@ def _build_tool_choice(tool_choice: dict) -> dict | None:
     if kind == "required":
         return {"type": "any"}
     if kind in ("tool", "any"):
-        # 已经是 Anthropic 原样形状：直接透传。
+        # Already in the original Anthropic shape: pass through.
         return dict(tool_choice)
     return None
 
@@ -282,7 +282,7 @@ def _build_tool_choice(tool_choice: dict) -> dict | None:
 class AnthropicCodec(Codec):
     protocol = "anthropic"
 
-    # ------------------------------------------------------------ 请求
+    # ------------------------------------------------------------ Requests
 
     def read(self, body: dict) -> Request:
         req = Request(raw=body)
@@ -348,8 +348,8 @@ class AnthropicCodec(Codec):
             content = [block for block in (_render_part(p) for p in message.parts) if block is not None]
             if not content:
                 continue
-            # Anthropic 的 user/assistant 必须交替；OpenAI 的多个 tool 消息会
-            # 渲染成连续 user ⇒ 必须并进同一条，否则上游直接 400。
+            # Anthropic requires alternating user/assistant turns. Multiple OpenAI tool messages
+            # become consecutive user messages; merge them to avoid an upstream 400.
             if messages and messages[-1]["role"] == role:
                 messages[-1]["content"].extend(content)
             else:
@@ -392,12 +392,12 @@ class AnthropicCodec(Codec):
             body["tool_choice"] = tool_choice
         return body
 
-    # ------------------------------------------------------------ 上游回复
+    # ------------------------------------------------------------ Upstream responses
 
     def read_response(self, payload: dict) -> Result:
-        """一次性回复 → 事件序列 → Collector。
+        """Nonstreaming response -> event sequence -> Collector.
 
-        与流式共用同一条折叠路径，用量/结束原因的结算口径不会分叉。
+        Share the streaming collection path so usage and finish-reason settlement cannot diverge.
         """
         collector = Collector()
         collector.add(
@@ -425,7 +425,7 @@ class AnthropicCodec(Codec):
                 if block.get("signature"):
                     collector.add(Event("signature", text=block["signature"]))
             elif kind == "redacted_thinking":
-                # IR 没有 redacted 事件：开一个 thinking 块，把密文放到 data。
+                # IR has no redacted event: start a thinking block and retain ciphertext in data.
                 collector.add(Event("thinking_start"))
                 if collector.parts:
                     collector.parts[-1].data = block.get("data", "")
@@ -433,7 +433,7 @@ class AnthropicCodec(Codec):
                 collector.add(
                     Event(
                         "tool_start",
-                        # 请求侧可能把客户端 id 编码过；上游若原样回传，解回原 id
+                        # The request may encode client IDs; decode original IDs if upstream returns them unchanged.
                         id=from_anthropic_id(block.get("id", "")),
                         name=block.get("name", ""),
                     )
@@ -444,7 +444,7 @@ class AnthropicCodec(Codec):
                         text=json.dumps(block.get("input", {}), ensure_ascii=False),
                     )
                 )
-            # 其他厂商块在 IR 里没有槽位，跳过；原文仍在调用方手里。
+            # Skip other vendor blocks without IR slots; the caller still retains their originals.
 
         raw_stop = payload.get("stop_reason")
         collector.add(Event("stop", stop=stop_to_ir(raw_stop), text=raw_stop or ""))
@@ -499,8 +499,8 @@ class AnthropicCodec(Codec):
                         name=block.get("name", ""),
                     )
                 ]
-                # 正常流在 start 里给 `input: {}`，真正的参数走 input_json_delta；
-                # 只有上游直接给了非空 input 才在这里补一条。
+                # Normal streams send `input: {}`at start; actual arguments arrive through input_json_delta.
+                # Add an argument event here only when upstream supplied nonempty input directly.
                 if block.get("input"):
                     events.append(
                         Event(
@@ -525,7 +525,7 @@ class AnthropicCodec(Codec):
             return []
 
         if kind == "content_block_stop":
-            # 块的边界由下一条 text/thinking/tool_start 事件隐式收口。
+            # The next text/thinking/tool_start event implicitly closes the current block.
             return []
 
         if kind == "message_delta":
@@ -559,7 +559,7 @@ class AnthropicCodec(Codec):
 
         return []
 
-    # ------------------------------------------------------------ 客户端回复
+    # ------------------------------------------------------------ Client responses
 
     def render(self, result: Result, model: str) -> dict:
         content = [
@@ -577,26 +577,26 @@ class AnthropicCodec(Codec):
         }
 
     def render_stream(self, events: Iterable[Event], model: str) -> Iterator[bytes]:
-        """流式渲染的便捷入口：逐个事件喂给有状态渲染器，边收边发。"""
+        """Convenient streaming renderer: feed events individually and emit frames as they arrive."""
         renderer = AnthropicStreamRenderer(model)
         for event in events:
             yield from renderer.feed(event)
         yield from renderer.finish()
 
     def stream_renderer(self, model: str) -> "AnthropicStreamRenderer":
-        """引擎实时翻译用：一条事件进、一批帧出。"""
+        """For realtime engine translation: one event in, a batch of frames out."""
         return AnthropicStreamRenderer(model)
 
 
 class AnthropicStreamRenderer:
-    """有状态 Anthropic SSE 渲染器。
+    """Stateful Anthropic SSE renderer.
 
-    为什么要拆出来：跨协议转发时引擎拿到的是**上游事件流**，它需要
-    「收到一件事就立刻发一批帧」，而不是等整条流结束再统一渲染。
-    `feed()` 只追加、不回写已经发过的帧；`finish()` 只负责收口。
+    Cross-protocol forwarding receives an upstream event stream and must emit frames immediately,
+    rather than waiting until the complete stream ends.
+    `feed()` appends without rewriting frames already sent; `finish()` closes the stream.
 
-    帧顺序（与 `render_stream` 完全一致）：
-    message_start → 每个块的 content_block_start/delta*/content_block_stop
+    Frame order, identical to `render_stream`:
+    message_start -> content_block_start/delta*/content_block_stop for each block
     → message_delta → message_stop
     """
 
@@ -607,20 +607,20 @@ class AnthropicStreamRenderer:
         self.started = False
         self.finished = False
         self.errored = False
-        self.current: str | None = None  # 当前打开的块类型
-        self.index = -1  # 当前块的 index
+        self.current: str | None = None  # Currently open block type
+        self.index = -1  # Current block index
         self.stop_reason = "end_turn"
-        # 跨协议来源没有签名：Anthropic 官方会校验签名，伪造的 thinking 一旦
-        # 被客户端回放就会被 400。跨协议时置 True，整块推理不发给客户端。
+        # Cross-protocol reasoning has no valid signature. Anthropic validates signatures and rejects
+        # fabricated thinking replay with 400. Set True across protocols to omit the reasoning block.
         self.drop_unsigned_thinking = False
-        # 并行工具调用：index → (id, name) / 参数片段 / 出现顺序。
-        # Anthropic 的 content block 必须逐个连续输出，而 OpenAI 的参数按 index
-        # 交错到达 ⇒ 先缓存，finish() 时按顺序各发一个完整块。
+        # Parallel calls: index -> (id, name) / argument fragments / appearance order.
+        # Anthropic requires sequential complete content blocks, but OpenAI arguments arrive interleaved
+        # by index. Buffer them and emit complete blocks in order at finish().
         self._tool_meta: dict[int, tuple[str, str]] = {}
         self._tool_args: dict[int, list[str]] = {}
         self._tool_order: list[int] = []
 
-    # ------------------------------------------------------------ 内部状态
+    # ------------------------------------------------------------ Internal state
 
     def _merge_usage(self, value: Usage | None) -> None:
         if value is None:
@@ -690,17 +690,17 @@ class AnthropicStreamRenderer:
     def _thinking_block() -> dict:
         return {"type": "thinking", "thinking": "", "signature": ""}
 
-    # ------------------------------------------------------------ 对外接口
+    # ------------------------------------------------------------ Public interface
 
     def feed(self, event: Event) -> list[bytes]:
-        """喂一个 IR 事件，返回**现在就该发**的 SSE 帧。"""
+        """Feed one IR event and return SSE frames ready to send now."""
         if self.finished:
             return []
 
         if event.kind == "start":
             self.message_id = event.id or self.message_id
-            # ⛔ 不覆盖构造时传入的公开模型名：上游 wire model（如 deepseek-reasoner）
-            # 不该泄漏给客户端；非流式 render() 用的就是公开别名。
+            # Retain the public model name supplied at construction; never expose upstream wire models
+            # such as deepseek-reasoner to the client. Nonstreaming render() also uses the public alias.
             self._merge_usage(event.usage)
             return self._start()
 
@@ -724,7 +724,7 @@ class AnthropicStreamRenderer:
             )
             return frames
 
-        # 报错之后上游可能还有残帧，一律不再发给客户端。
+        # Ignore residual upstream frames after an error.
         if self.errored:
             return []
 
@@ -752,7 +752,7 @@ class AnthropicStreamRenderer:
         elif event.kind == "thinking_start":
             if self.drop_unsigned_thinking:
                 return frames
-            # 只做块边界；空推理块不发，等真的来了文本/签名再开块。
+            # Establish block boundaries only; defer empty reasoning blocks until text/signature actually arrives.
             frames += self._close_block()
         elif event.kind == "thinking":
             if self.drop_unsigned_thinking or not event.text:
@@ -786,7 +786,7 @@ class AnthropicStreamRenderer:
             )
         elif event.kind == "tool_start":
             if event.index >= 0:
-                # 并行调用：只登记，等 finish() 按顺序各发一个完整块
+                # Register parallel calls now; finish() emits complete blocks in order.
                 self._tool_meta[event.index] = (event.id, event.name)
                 if event.index not in self._tool_args:
                     self._tool_args[event.index] = []
@@ -807,8 +807,8 @@ class AnthropicStreamRenderer:
                 if event.index not in self._tool_order:
                     self._tool_order.append(event.index)
                 return frames
-            # Event.tool_args 一般带 JSON 片段原文；若调用方塞的是
-            # dict/list，就在这里序列化。
+            # Event.tool_args usually contains raw JSON fragments; if the caller supplies
+            # dict/list, serialize it here.
             fragment = event.text
             if isinstance(fragment, str):
                 if not fragment:
@@ -841,19 +841,19 @@ class AnthropicStreamRenderer:
         elif event.kind == "usage":
             self._merge_usage(event.usage)
         elif event.kind == "stop":
-            # 裸 stop（例如 message_stop 解码出来的）不该把已有 stop_reason 覆盖成 end_turn
+            # A bare stop, such as decoded message_stop, must not replace an existing stop_reason with end_turn.
             if not event.stop and not event.text:
                 return frames
             raw = event.text if event.text in _ANTHROPIC_STOP_REASONS else ""
             self.stop_reason = raw or IR_TO_ANTHROPIC_STOP.get(
                 event.stop or "end_turn", "end_turn"
             )
-        # 未知事件类型忽略。
+        # Ignore unknown event types.
 
         return frames
 
     def _flush_indexed_tools(self) -> list[bytes]:
-        """把缓存的并行工具调用逐个发成完整的 content block（顺序 = 首次出现）。"""
+        """Emit buffered parallel tool calls as complete content blocks in first-appearance order."""
         frames: list[bytes] = []
         for idx in self._tool_order:
             tid, name = self._tool_meta.get(idx, ("", ""))
@@ -887,7 +887,7 @@ class AnthropicStreamRenderer:
         return frames
 
     def finish(self) -> list[bytes]:
-        """收口：关掉未闭合的块，补 message_delta / message_stop（幂等）。"""
+        """Close open blocks and append message_delta / message_stop; idempotent."""
         if self.finished:
             return []
         self.finished = True

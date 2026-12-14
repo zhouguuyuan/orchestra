@@ -6,22 +6,22 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-// 与网关 router/affinity.py 的 TTL 对齐：超过 6 小时没再出现的绑定不再算
-// 「在跑的会话」，只作为历史痕迹保留在库里。
+// Match router/affinity.py TTL: bindings unseen for six hours no longer count as
+// active sessions; retain them in the database for historical provenance only.
 const ACTIVE_BINDING_TTL_MS = 6 * 60 * 60 * 1000;
-// 额度读数有噪声（同一档 100% / 99% 没有实质区别），先按 5% 分桶再比较；
-// 桶相同时才用「绑定数、最近使用」分流，避免新会话在相邻读数之间来回跳。
+// Bucket noisy quota readings by 5% before comparison; 100% and 99% are effectively equivalent.
+// Break bucket ties by binding count/last use, avoiding oscillation between adjacent readings.
 const QUOTA_BUCKET = 0.05;
 
 function remainingFraction(account, model) {
-    // 两个来源：`/account-limits` 的响应用 `limits`；代理在内存里刷新的是
-    // `account.quota.models`（server.js 的 /account-limits handler 写入，并异步
-    // 落盘到 accounts.json）。⛔ 不要只读 `limits`：账户对象上没有这个字段，
-    // 实测会让分流静默退回全局 sticky 指针。
+    // Two sources: /account-limits responses use limits; in-memory proxy refreshes use
+    // account.quota.models, populated by the server.js handler and asynchronously
+    // persisted to accounts.json. Reading only limits misses account objects and
+    // was observed to silently revert distribution to the global sticky pointer.
     const entry = account?.limits?.[model] || account?.quota?.models?.[model];
     if (!entry) return null;
     if (typeof entry.remainingFraction === 'number') {
-        // 非有限读数是未知，不夹成满额／零，也不让 NaN 进入额度分桶。
+        // Nonfinite readings are unknown, never clamped to full/zero or allowed into quota buckets.
         return Number.isFinite(entry.remainingFraction)
             ? Math.max(0, Math.min(1, entry.remainingFraction)) : null;
     }
@@ -33,15 +33,15 @@ function remainingFraction(account, model) {
 }
 
 /**
- * 给**没有旧前缀**的会话挑账号：先看剩余额度档位，再让绑定数少的账号接手。
+ * Choose accounts for sessions without existing prefixes by remaining-quota bucket, then fewer bindings.
  *
- * 为什么不直接调用代理自带的 sticky 策略：那个策略是**全局** `#currentIndex`
- * ——所有新会话都会绑到同一个「当前账号」，直到它被打空才换下一个。实测
- * 2026-11-02：5 个账号、165 个绑定 = 48/38/35/26/18，三个账号被依次打光，
- * 另外两个还剩 93%~100% ⇒ 「明明还有额度」却已经在新会话上失败。
+ * The proxy's original sticky strategy uses global #currentIndex:
+ * all new sessions bind the current account until it empties. Observed on
+ * 2026-11-02: five accounts had 165 bindings, distributed 48/38/35/26/18; three emptied sequentially
+ * while two retained 93%–100%, yet new sessions already failed despite available capacity.
  *
- * 这里只改**新会话**的落点；`select()` 上半段对已有绑定直接返回，老会话
- * 一个都不搬家（「新 session 才分流，老 session 不搬家」）。
+ * Change new-session selection only; the first half of select() returns existing bindings directly,
+ * preserving every existing session's account.
  */
 function chooseByQuota(accounts, model, strategy, counts, choose) {
     const entries = typeof strategy.getUsableAccounts === 'function'
@@ -53,8 +53,8 @@ function chooseByQuota(accounts, model, strategy, counts, choose) {
     let best = null;
     for (const entry of entries) {
         const fraction = remainingFraction(entry.account, model);
-        // 没有额度读数的账号不参与分流：否则一个还没拉到 limits 的账号会
-        // 永远抢不到新会话。所有账号都没读数时才退回 choose()（见函数末尾）。
+        // Accounts without readings do not enter quota comparisons; otherwise missing limits would
+        // prevent fair selection. If all accounts lack readings, fall back to choose() below.
         if (fraction === null) continue;
         const candidate = {
             ...entry,
@@ -85,8 +85,8 @@ export class AccountAffinity {
         this.db = new DatabaseSync(join(directory, 'sessions.sqlite'));
         chmodSync(join(directory, 'sessions.sqlite'), 0o600);
         this.db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS bindings (session TEXT PRIMARY KEY, account TEXT NOT NULL)');
-        // 旧库没有 updated_at：补一列。已有行的值为 NULL，只作为历史痕迹，
-        // 不参与「活跃绑定数」——升级后的第一轮会从 0 开始重新计数。
+        // Add updated_at to legacy databases. Existing NULL rows retain historical provenance but
+        // do not count as active bindings; the first postupgrade round recounts from zero.
         const columns = this.db.prepare('PRAGMA table_info(bindings)').all();
         if (!columns.some(column => column.name === 'updated_at')) {
             this.db.exec('ALTER TABLE bindings ADD COLUMN updated_at REAL');

@@ -1,4 +1,4 @@
-"""Responses 原生直通：不翻译工具/推理块，不消费官方订阅认证。"""
+"""Native Responses passthrough: no tool/reasoning translation or official subscription authentication."""
 from __future__ import annotations
 
 import json
@@ -14,34 +14,34 @@ def response_usage(payload) -> Usage | None:
     raw = payload["usage"]
     details = raw.get("input_tokens_details") or {}
     if not isinstance(details, dict):
-        raise TypeError("无效 Responses 缓存用量")
+        raise TypeError("Invalid Responses cached usage")
     counts = [raw.get("input_tokens"), raw.get("output_tokens"), details.get("cached_tokens", 0)]
     if any(type(value) is not int or value < 0 for value in counts):
-        raise ValueError("无效 Responses 用量")
+        raise ValueError("Invalid Responses usage")
     incoming, outgoing, cached = counts
     if cached > incoming:
-        raise ValueError("Responses 缓存用量超过输入")
+        raise ValueError("Responses cached usage exceeds input")
     return Usage(input_tokens=incoming - cached, output_tokens=outgoing,
                  cache_read_tokens=cached, cache_write_tokens=0)
 
 
 def validate_request(body: dict) -> None:
-    """只接无服务端状态的完整历史请求；不暗改 store 或承诺持久化。"""
+    """Accept complete-history requests without server-side state; never silently change store or promise persistence."""
     if not isinstance(body.get("model"), str) or not body["model"].strip():
-        raise ValueError("Responses model 必须为非空字符串")
+        raise ValueError("Responses model must be a nonempty string")
     if not isinstance(body.get("input"), (str, list)):
-        raise TypeError("Responses input 必须为字符串或数组")
+        raise TypeError("Responses input must be a string or array")
     if body.get("store") is not False:
-        raise ValueError("本网关 Responses 要求显式 store=false；不提供响应持久化")
+        raise ValueError("Gateway Responses requires explicit store=false; response persistence is unavailable")
     if body.get("previous_response_id") is not None or body.get("conversation") is not None:
-        raise ValueError("请提交完整 input 历史；不支持 previous_response_id/conversation 服务端状态")
+        raise ValueError("Submit complete input history; previous_response_id/conversation server-side state is unsupported")
     if body.get("background") is not None and body.get("background") is not False:
-        raise ValueError("不支持 Responses background；请使用同步或 SSE")
+        raise ValueError("Responses background is unsupported; use synchronous requests or SSE")
     if "stream" in body and type(body["stream"]) is not bool:
-        raise ValueError("Responses stream 必须为布尔值")
+        raise ValueError("Responses stream must be a boolean")
     budget = body.get("max_output_tokens")
     if budget is not None and (type(budget) is not int or budget < 1):
-        raise ValueError("Responses max_output_tokens 必须为正整数")
+        raise ValueError("Responses max_output_tokens must be a positive integer")
 
 
 class ResponsesAdapter(ProviderAdapter):
@@ -50,7 +50,7 @@ class ResponsesAdapter(ProviderAdapter):
 
     def auth_headers(self) -> dict[str, str]:
         if not self.api_key:
-            raise RuntimeError(f"{self.spec.id}: 环境变量 {self.spec.api_key_env} 未设置")
+            raise RuntimeError(f"{self.spec.id}: environment variable {self.spec.api_key_env} is not set")
         return {"authorization": f"Bearer {self.api_key}"}
 
     def parse_usage(self, payload) -> Usage | None:
@@ -68,7 +68,7 @@ class ResponsesAdapter(ProviderAdapter):
 
 
 class ResponsesStreamState:
-    """只保留终态布尔值与稳定错误；原始 SSE 字节仍直通。"""
+    """Retain terminal booleans and stable errors only; original SSE bytes still pass through."""
     def __init__(self):
         self.terminal = False
 
@@ -97,4 +97,4 @@ class ResponsesStreamState:
 
     @staticmethod
     def _error(code):
-        return Event("error", code=code, status=502, text="上游 Responses 流未正常完成；不会重放任务")
+        return Event("error", code=code, status=502, text="Upstream Responses stream did not complete normally; the task will not be replayed")

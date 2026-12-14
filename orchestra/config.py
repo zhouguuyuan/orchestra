@@ -1,8 +1,8 @@
-"""配置载入。
+"""Configuration loading.
 
-两条不变量：
-  1. 配置文件里**不出现 API key**，只出现环境变量名（key 永不进 git）。
-  2. Agent 只请求 **model alias**（smart / fast），真实模型由网关决定。
+Two invariants:
+  1. Configuration contains environment-variable names, never API keys; keys stay out of Git.
+  2. Agents request model aliases (smart / fast); the gateway chooses the actual model.
 """
 from __future__ import annotations
 
@@ -56,34 +56,34 @@ class GatewayConfig:
     aliases: dict[str, AliasSpec] = field(default_factory=dict)
     settings: dict = field(default_factory=dict)
     source_path: str | None = None
-    # settings.env_file 里实际载入了几个变量（0 = 没配或文件不存在）
+    # Number of variables loaded from settings.env_file; 0 means unconfigured or absent.
     extra_env_loaded: int = 0
-    # 账号池（见 pool.py）。没配 pool: 段时这三个字段保持默认 ⇒ 行为与从前逐位相同。
+    # Account pool (see pool.py). Without a pool section, these three defaults preserve existing behavior.
     pool_file: str | None = None
     pool_accounts: tuple[PoolAccount, ...] = ()
     pool_skipped: int = 0
-    # 控制面（Plan 生命周期 + 通知）。没配 `control:` 段时是**默认值**，
-    # ⚠️ 其中 drain_headroom=0.10 会改变路由行为（见 types.ControlConfig）。
+    # Control plane: Plan lifecycle and notifications. Without control, use defaults.
+    # Note that drain_headroom=0.10 changes routing behavior (see types.ControlConfig).
     control: ControlConfig = field(default_factory=ControlConfig)
-    # 请求/回复改写钩子（见 core/middleware.py）。没配 ⇒ 空链，行为逐位不变。
+    # Request/response middleware (see core/middleware.py); omitted means an empty, behavior-preserving chain.
     middleware: tuple = ()
-    # 路由组（见 core/groups.py）。没配 ⇒ 只有 model_aliases，行为逐位不变。
+    # Routing groups (see core/groups.py); omitted leaves model_aliases alone, preserving behavior.
     groups: dict = field(default_factory=dict)
-    # 手工账号 overlay（见 cpa_accounts.py）。None ⇒ 没有配置也没有 discover。
+    # Manual account overlay (see cpa_accounts.py); None means neither configuration nor discovery.
     cpa_accounts_file: str | None = None
-    # 外部代理任务与HTTP模型池分开；不参与 /v1/messages 的 provider 路由。
+    # External agent tasks are separate from HTTP model pools and do not join /v1/messages provider routing.
     external_sub: ExternalSub | None = None
     backend_plugins: dict[str, bool] = field(default_factory=dict)
-    # 统一执行目标：agent/gateway/model/account 四属性 + 可选 HTTP 后端绑定。
-    # 没配 execution_targets 时保持旧的 model_aliases 行为逐位不变。
+    # Unified execution targets: agent/gateway/model/account attributes plus optional HTTP backend binding.
+    # Omitting execution_targets preserves existing model_aliases behavior.
     execution_targets: dict[str, ExecutionTarget] = field(default_factory=dict)
-    # 统一 Sub 池：目标 id 的有序序列；HTTP alias 由它派生，不能双写。
+    # Unified Sub pools: ordered target IDs. Derive HTTP aliases from these; never maintain both independently.
     model_pools: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    # 由统一目录派生、不属于候选手写范围的 alias 名（管理视图不把它们当成
-    # 候选缺失项）。
+    # Alias names derived from the unified catalog rather than handwritten candidates.
+    # Management views do not count these as missing candidates.
     derived_aliases: frozenset[str] = frozenset()
 
-    # ------------------------------------------------------------------ 构造
+    # ------------------------------------------------------------------ Construction
 
     @classmethod
     def load(cls, path: str | Path) -> "GatewayConfig":
@@ -92,14 +92,14 @@ class GatewayConfig:
         if raw is None:
             raw = {}
         if not isinstance(raw, dict):
-            raise ConfigError(f"{p}: 顶层必须是 mapping")
+            raise ConfigError(f"{p}: top level must be a mapping")
         for section in ("settings", "providers", "model_aliases"):
             if raw.get(section) is not None and not isinstance(raw[section], dict):
-                raise ConfigError(f"{section} 必须是 mapping")
+                raise ConfigError(f"{section} must be a mapping")
 
         settings = raw.get("settings") or {}
         if "native_claude_bridge" in settings and type(settings["native_claude_bridge"]) is not bool:
-            raise ConfigError("settings.native_claude_bridge 必须是布尔值")
+            raise ConfigError("settings.native_claude_bridge must be a boolean")
         cfg = cls(
             settings=settings,
             source_path=str(p),
@@ -113,25 +113,25 @@ class GatewayConfig:
             cfg.backend_plugins = parse_backend_plugins(raw.get("backend_plugins"))
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
-        # key 只存在于环境 / 凭据文件里；配置里永远只有变量名。
+        # Keys live only in the environment or credential files; configuration stores variable names only.
         env_files = cfg.settings.get("env_files")
         if env_files is None:
             cfg.extra_env_loaded = load_env_file(cfg.settings.get("env_file"))
         else:
             if not isinstance(env_files, list) or not env_files:
-                raise ConfigError("settings.env_files 必须是非空列表")
+                raise ConfigError("settings.env_files must be a nonempty list")
             cfg.extra_env_loaded = sum(load_env_file(item) for item in env_files)
 
         for pid, spec in (raw.get("providers") or {}).items():
             cfg.providers[pid] = _parse_provider(
                 pid, spec, default_proxy=cfg.settings.get("proxy") or None
             )
-        # 手工账号 overlay 在组一致性检查**之前**并入：它和配置里的 accounts 一样，
-        # 是同一份手工层的两个入口，冲突必须在载入期就被拒绝。
+        # Merge the manual account overlay before group-consistency checks. Like configured accounts,
+        # it is an entry point to the same manual layer, so reject conflicts during loading.
         cfg.cpa_accounts_file = _manual_accounts_path(cfg.settings, p, cfg.providers)
         _apply_manual_accounts(cfg, cfg.cpa_accounts_file)
-        # 同组（例如 Gemini 与 Opus 共享的 Google 组）必须声明同一份账户映射，
-        # 否则同一个上游账号会在不同 provider 里被当成不同容量的池。
+        # Providers in the same group (for example, Gemini and Opus in one Google group) must share an account mapping;
+        # otherwise the same upstream account appears to have different pool capacity across providers.
         _check_cliproxy_groups(cfg.providers)
 
         for alias, targets in (raw.get("model_aliases") or {}).items():
@@ -142,21 +142,21 @@ class GatewayConfig:
                 elif isinstance(t, dict):
                     prov, model = t.get("provider"), t.get("model")
                 else:
-                    raise ConfigError(f"alias {alias}: 无法解析目标 {t!r}")
+                    raise ConfigError(f"alias {alias}: cannot resolve target {t!r}")
                 if prov not in cfg.providers:
-                    raise ConfigError(f"alias {alias}: 未知 provider {prov!r}")
+                    raise ConfigError(f"alias {alias}: unknown provider {prov!r}")
                 if model not in cfg.providers[prov].models:
                     raise ConfigError(
-                        f"alias {alias}: provider {prov!r} 未声明模型 {model!r}"
+                        f"alias {alias}: provider {prov!r} does not declare model {model!r}"
                     )
                 parsed.append((prov, model))
             cfg.aliases[alias] = AliasSpec(name=alias, targets=tuple(parsed))
 
-        # 统一执行目标与池：先解析并校验四属性；HTTP 投影在 pool 展开后派生。
+        # Parse and validate all four unified-target attributes first; derive HTTP projections after pool expansion.
         has_targets = "execution_targets" in raw
         has_pools = "model_pools" in raw
         if has_targets != has_pools:
-            raise ConfigError("execution_targets 与 model_pools 必须同时配置")
+            raise ConfigError("execution_targets and model_pools must be configured together")
         try:
             cfg.execution_targets = parse_execution_targets(
                 raw.get("execution_targets"), cfg.providers, cfg.external_sub
@@ -167,8 +167,8 @@ class GatewayConfig:
         except TargetError as exc:
             raise ConfigError(str(exc)) from exc
 
-        # 路由组在 pool 展开**之前**解析：成员可能指向池模板 id，_apply_pool
-        # 会像改写别名那样把它们展开成各账号的副本。
+        # Parse routing groups before pool expansion: members may refer to template IDs,
+        # which _apply_pool expands into per-account copies just like aliases.
         from .core.groups import GroupError, parse_groups
 
         try:
@@ -176,22 +176,22 @@ class GatewayConfig:
         except GroupError as exc:
             raise ConfigError(str(exc)) from exc
 
-        # 账号池在**别名解析之后**展开：展开要改别名（模板 id → 各账号的变体 id），
-        # 而上面的循环已经在校验「别名指向的 provider 与模型存在」。
+        # Expand account pools after alias resolution: expansion rewrites template IDs to account-variant IDs,
+        # while the preceding loop validates that each alias points to an existing provider and model.
         _apply_pool(cfg, raw.get("pool"))
         for target in cfg.execution_targets.values():
             if target.provider is not None and target.provider not in cfg.providers:
                 raise ConfigError(
-                    f"execution_targets.{target.id}: 请绑定展开后的账号 provider，不能绑定已展开的池模板"
+                    f"execution_targets.{target.id}: bind an expanded account provider, not an already-expanded pool template"
                 )
 
-        # 统一池的 HTTP 投影由 canonical 目录自动派生；不允许另手写同名 alias。
+        # Derive unified-pool HTTP projections from the canonical catalog; reject handwritten aliases with the same names.
         if cfg.execution_targets:
             derived = set()
             for name, targets in derive_aliases(cfg.execution_targets, cfg.model_pools).items():
                 if name in cfg.aliases:
                     raise ConfigError(
-                        f"alias {name} 与统一执行目标派生入口冲突；不要双写"
+                        f"alias {name} conflicts with an entry derived from unified execution targets; do not define it twice"
                     )
                 cfg.aliases[name] = AliasSpec(name=name, targets=targets)
                 derived.add(name)
@@ -200,28 +200,28 @@ class GatewayConfig:
         cfg.validate()
         return cfg
 
-    # ------------------------------------------------------------------ 校验
+    # ------------------------------------------------------------------ Validation
 
     def validate(self) -> None:
         native_only = bool(self.execution_targets) and all(
             target.native_session_only for target in self.execution_targets.values()
         )
         if not self.providers and not native_only:
-            raise ConfigError("至少需要一个 provider 或官方原生会话目标")
+            raise ConfigError("At least one provider or official native session target is required")
         for pid, spec in self.providers.items():
             if spec.tier < 1:
-                raise ConfigError(f"{pid}: tier 必须是正整数")
+                raise ConfigError(f"{pid}: tier must be a positive integer")
             if spec.windows and spec.billing == "plan":
                 names = [w.name for w in spec.windows]
                 if len(set(names)) != len(names):
-                    raise ConfigError(f"{pid}: 窗口名重复 {names}")
+                    raise ConfigError(f"{pid}: duplicate window names {names}")
         if not self.aliases and not self.groups and not native_only:
-            raise ConfigError("至少需要一个 model_aliases 条目、groups 条目或官方原生会话目标")
+            raise ConfigError("At least one model_aliases entry, groups entry, or official native session target is required")
         for alias, a in self.aliases.items():
             if not a.targets:
-                raise ConfigError(f"alias {alias}: 目标为空")
+                raise ConfigError(f"alias {alias}: no targets")
 
-    # ------------------------------------------------------------------ 查询
+    # ------------------------------------------------------------------ Queries
 
     def candidates(self, alias: str) -> list[tuple[ProviderSpec, ModelSpec]]:
         a = self.aliases.get(alias)
@@ -231,8 +231,8 @@ class GatewayConfig:
             g = self.groups.get(alias)
             if g is None:
                 raise ConfigError(
-                    f"未知 model alias/group {alias!r}；"
-                    f"可用 alias：{sorted(self.aliases)}；group：{sorted(self.groups)}"
+                    f"Unknown model alias/group {alias!r}; "
+                    f"available aliases: {sorted(self.aliases)}; groups: {sorted(self.groups)}"
                 )
             targets = g.members
         out = []
@@ -242,7 +242,7 @@ class GatewayConfig:
         return out
 
     def uses_native_backend(self, alias: object) -> bool:
-        """含原生目标的完整池交给异构执行入口，不能只路由HTTP投影。"""
+        """Send pools containing native targets to heterogeneous execution, not only their HTTP projection."""
         if not isinstance(alias, str):
             return False
         from .claude_bridge import bridges
@@ -255,20 +255,20 @@ class GatewayConfig:
         )
 
     def is_ordered(self, alias: str) -> bool:
-        """这个入口是否**严格按成员顺序**尝试（组 routing=order）。
+        """Whether this entry tries members strictly in order (group routing=order).
 
-        ⛔ 顺序只决定「先试谁」，不绕过任何准入/额度/熔断检查 —— 这一点由
-        Router._pick_role_plan 的注释与测试共同钉住。
+        Order decides only which member is tried first; it never bypasses admission, quota, or breaker checks.
+        Router._pick_role_plan comments and tests establish that boundary.
         """
         g = self.groups.get(alias)
         return g is not None and g.routing == "order"
 
     def api_key(self, spec: ProviderSpec) -> str | None:
-        """内联 key（账号池）优先，否则读它声明的环境变量。
+        """Prefer an inline account-pool key; otherwise read the declared environment variable.
 
-        顺序不能反：池变体的 `api_key_env` 是从模板继承来的，同一把变量名被
-        N 个变体共用 —— 先读环境变量就会让**所有**变体拿到同一把 key，
-        池子当场退化成一个账号，而且不报错。
+        The order matters: pool variants inherit one api_key_env name from their template.
+        Reading the environment first would give every variant the same key,
+        silently reducing the pool to one account.
         """
         return spec.api_key or os.environ.get(spec.api_key_env) or None
 
@@ -281,19 +281,19 @@ class GatewayConfig:
 
 
 def load_env_file(path: str | Path | None) -> int:
-    """把 `export K=V` 形式的凭据文件读进 os.environ。
+    """Load an `export K=V` credential file into os.environ.
 
-    这不是为了「方便」—— 是为了让「key 不进配置文件」这条不变量在**使用上**
-    也成立。否则用户唯一的办法就是手动 export，很容易顺手把 key 敲进 yaml。
+    This makes the no-keys-in-config invariant practical, rather than requiring users
+    to export every key manually and risking plaintext keys being placed in YAML.
 
-    ⛔ 已存在的环境变量**不覆盖**：真实环境优先于文件，这是 dotenv 的标准语义，
-    也是让 `K=v cmd` 这种临时覆盖能生效的前提。
+    Existing environment variables are never overwritten, following standard dotenv semantics
+    and allowing temporary overrides such as `K=v cmd`.
     """
     if not path:
         return 0
     p = Path(path).expanduser()
     if not p.is_file():
-        raise ConfigError(f"settings.env_file 指向的文件不存在：{p}")
+        raise ConfigError(f"settings.env_file does not exist: {p}")
 
     n = 0
     for lineno, raw_line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
@@ -305,7 +305,7 @@ def load_env_file(path: str | Path | None) -> int:
         key, sep, val = line.partition("=")
         key = key.strip()
         if not sep or not key:
-            raise ConfigError(f"{p}:{lineno}: 不是 KEY=VALUE 形式")
+            raise ConfigError(f"{p}:{lineno}: expected KEY=VALUE")
         val = val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
             val = val[1:-1]
@@ -317,10 +317,10 @@ def load_env_file(path: str | Path | None) -> int:
 
 def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> ProviderSpec:
     if not isinstance(raw, dict):
-        raise ConfigError(f"provider {pid}: 必须是 mapping")
+        raise ConfigError(f"provider {pid}: must be a mapping")
     for req in ("adapter", "base_url", "api_key_env", "cache_domain"):
         if req not in raw:
-            raise ConfigError(f"provider {pid}: 缺字段 {req}")
+            raise ConfigError(f"provider {pid}: missing field {req}")
 
     models: dict[str, ModelSpec] = {}
     for mname, mraw in (raw.get("models") or {}).items():
@@ -331,22 +331,22 @@ def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> Pr
             context=int(mraw.get("context") or 0),
         )
     if not models:
-        raise ConfigError(f"provider {pid}: 未声明任何模型")
+        raise ConfigError(f"provider {pid}: no models declared")
     inline_tools = raw.get("supports_inline_tool_additions", True)
     if not isinstance(inline_tools, bool):
-        raise ConfigError(f"provider {pid}: supports_inline_tool_additions 必须是布尔值")
+        raise ConfigError(f"provider {pid}: supports_inline_tool_additions must be a boolean")
     thinking_echo = raw.get("thinking_echo_required", False)
     if not isinstance(thinking_echo, bool):
-        raise ConfigError(f"provider {pid}: thinking_echo_required 必须是布尔值")
+        raise ConfigError(f"provider {pid}: thinking_echo_required must be a boolean")
     last_resort = raw.get("last_resort", False)
     if type(last_resort) is not bool:
-        raise ConfigError(f"provider {pid}: last_resort 必须是布尔值；字符串不能授权付费兜底")
+        raise ConfigError(f"provider {pid}: last_resort must be a boolean; strings cannot authorize paid fallback")
     billing = raw.get("billing", "plan")
     if not isinstance(billing, str) or billing not in {"plan", "payg", "free"}:
-        raise ConfigError(f"provider {pid}: billing 必须是 plan、payg 或 free")
+        raise ConfigError(f"provider {pid}: billing must be plan, payg, or free")
     timeout = raw.get("timeout_s", 600.0)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not isfinite(timeout) or timeout <= 0:
-        raise ConfigError(f"provider {pid}: timeout_s 必须是有限正数")
+        raise ConfigError(f"provider {pid}: timeout_s must be finite and positive")
 
     try:
         windows = tuple(
@@ -360,7 +360,7 @@ def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> Pr
         )
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ConfigError(
-            f"provider {pid}: windows 必须声明 name、有限正数 seconds 和 limit"
+            f"provider {pid}: windows must declare name and finite, positive seconds and limit"
         ) from exc
 
     meter_raw = raw.get("meter") or {}
@@ -374,31 +374,31 @@ def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> Pr
     cliproxy = _parse_cliproxy(pid, raw.get("cliproxy"))
     usage = _parse_usage_endpoint(pid, raw.get("usage"), cliproxy=cliproxy)
     if cliproxy is not None and cliproxy.discover is not None:
-        # 镜像需要管理端点和凭据文件：auth_file 的位置还决定了 runtime auth/
-        # 目录（同一父目录下的 auth/），所以只认文件，不认环境变量。
+        # Mirroring needs a management endpoint and credential file. The auth_file location also determines
+        # the runtime auth/ directory beside it, so accept a file reference, not an environment variable.
         if usage is None or not usage.auth_file:
             raise ConfigError(
-                f"provider {pid}: cliproxy.discover 需要 usage.auth_file"
-                "（管理密钥文件，用于读取 runtime auth/ 目录）"
+                f"provider {pid}: cliproxy.discover requires usage.auth_file "
+                "(management key file used to locate the runtime auth/ directory)"
             )
         if usage.format not in ("cpa_management", "cpa_antigravity"):
             raise ConfigError(
-                f"provider {pid}: cliproxy.discover 只支持 usage.format="
+                f"provider {pid}: cliproxy.discover only supports usage.format="
                 "cpa_management / cpa_antigravity"
             )
     protocols = _parse_protocols(pid, raw.get("protocols"))
     translate = raw.get("translate", False)
     if not isinstance(translate, bool):
-        raise ConfigError(f"provider {pid}: translate 必须是布尔值")
-    # CPA 的官方读数按**账本键**注入（一个 provider 一份），而账本键不含模型名。
-    # 一个 provider 挂多个模型时，refresh 只能取 next(iter(models)) 去采一个模型，
-    # 另一个模型的账号选择会**静默**复用错模型的余量（例如把 Gemini 的额度写到
-    # Opus 上）。⇒ 在载入期就要求拆成同 group 的独立模型 provider。
+        raise ConfigError(f"provider {pid}: translate must be a boolean")
+    # CPA official readings are injected by ledger key, one per provider, without a model component.
+    # For a multi-model provider, refresh samples only next(iter(models)), so another model's
+    # account selection could silently reuse the wrong model's remaining quota (for example, Gemini quota
+    # for Opus). Require separate single-model providers in the same group during loading.
     if usage is not None and usage.format in {"cpa_antigravity", "cpa_management"} and len(models) != 1:
         raise ConfigError(
-            f"provider {pid}: usage.format={usage.format!r} 要求恰好 1 个 model，"
-            f"实得 {sorted(models)} —— 额度按 provider ledger_key 记、不按模型分账；"
-            "请拆成同 cliproxy.group 的独立模型 provider"
+            f"provider {pid}: usage.format={usage.format!r} requires exactly 1 model, "
+            f"got {sorted(models)}; quota uses provider ledger_key rather than model-specific accounts; "
+            "split into single-model providers in the same cliproxy.group"
         )
 
     return ProviderSpec(
@@ -417,15 +417,15 @@ def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> Pr
         windows=windows,
         meter=meter,
         probe_model=raw.get("probe_model"),
-        # 订阅到期。池变体会被账号自己的到期时刻覆盖（见 pool.build_variants）——
-        # 同一个模板展开出来的账号，到期日**不必**相同。
+        # Subscription expiry; account variants may override it with their own expiry (see pool.build_variants).
+        # Accounts expanded from one template do not have to expire together.
         expires_at=_parse_time(pid, "expires_at", raw.get("expires_at")),
-        # 该渠道的额度块大小（见 policy.py）。None ⇒ 用 control 里的全局值。
+        # Provider quota-block size (see policy.py); None uses the global control value.
         activation_quantum=_opt_unit(pid, "activation_quantum", raw.get("activation_quantum")),
         fragment_floor=_opt_unit(pid, "fragment_floor", raw.get("fragment_floor")),
-        # 渠道自己的 proxy 优先；写了 "none"/"" 表示**显式直连**（覆盖全局代理）
+        # Provider proxy takes precedence; "none" or "" explicitly selects direct access over the global proxy.
         proxy=_resolve_proxy(raw.get("proxy"), default_proxy),
-        # 只收字符串→字符串。写成数字/列表会在出站时才炸，不如载入时就拦住。
+        # Accept only string-to-string headers. Reject numeric/list values now rather than at outbound send time.
         headers=_parse_headers(pid, raw.get("headers")),
         supports_inline_tool_additions=inline_tools,
         thinking_echo_required=thinking_echo,
@@ -437,61 +437,61 @@ def _parse_provider(pid: str, raw: dict, default_proxy: str | None = None) -> Pr
 
 
 def _parse_middleware(raw: object) -> tuple:
-    """`middleware: [max_tokens_floor, {name: ..., floor: 2048}]` → 元组。
+    """Parse `middleware: [max_tokens_floor, {name: ..., floor: 2048}]` into a tuple.
 
-    ⛔ 只允许**内置名**：配置文件不是代码加载入口。名字拼错在载入期就拒绝，
-    否则一个本该生效的钩子会静默不存在。
+    Only built-in names are allowed: configuration is not a code-loading entry point.
+    Reject misspellings on load rather than silently omitting an intended hook.
     """
     if raw is None:
         return ()
     if not isinstance(raw, list):
-        raise ConfigError("middleware 必须是列表")
+        raise ConfigError("middleware must be a list")
     from .core.middleware import BUILTINS
 
     for item in raw:
         spec = {"name": item} if isinstance(item, str) else item
         if not isinstance(spec, dict) or not spec.get("name"):
-            raise ConfigError(f"middleware 条目无法识别：{item!r}")
+            raise ConfigError(f"Unrecognized middleware entry: {item!r}")
         name = spec["name"]
         if name not in BUILTINS:
             raise ConfigError(
-                f"middleware 未知：{name!r}；可用：{sorted(BUILTINS)}"
+                f"Unknown middleware: {name!r}; available: {sorted(BUILTINS)}"
             )
     return tuple(raw)
 
 
 def _parse_protocols(pid: str, raw: object) -> dict[str, str]:
-    """provider 声明的多协议原生入口：`{anthropic: <base_url>, ...}`。
+    """Provider-declared native protocol endpoints: `{anthropic: <base_url>, ...}`.
 
-    ⛔ 只接受已知协议名与 http(s) URL；拼错的协议名会让一条腿**静默**消失，
-    所以载入期直接拒绝。
+    Accept only known protocol names and HTTP(S) URLs. A misspelled protocol could silently
+    remove a routing leg, so reject it during loading.
     """
     if raw is None:
         return {}
     if not isinstance(raw, dict):
-        raise ConfigError(f"provider {pid}: protocols 必须是 mapping")
+        raise ConfigError(f"provider {pid}: protocols must be a mapping")
     known = {"anthropic", "openai", "responses"}
     out: dict[str, str] = {}
     for name, url in raw.items():
         if name not in known:
             raise ConfigError(
-                f"provider {pid}: protocols 里的 {name!r} 不是已知协议；可用：{sorted(known)}"
+                f"provider {pid}: unknown protocol {name!r} in protocols; available: {sorted(known)}"
             )
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-            raise ConfigError(f"provider {pid}: protocols.{name} 必须是 http(s) URL")
+            raise ConfigError(f"provider {pid}: protocols.{name} must be an http(s) URL")
         out[str(name)] = url.rstrip("/")
     return out
 
 
 _CLIPROXY_KEYS = {"group", "accounts", "discover"}
 _CLIPROXY_DISCOVER_KEYS = {"provider", "model"}
-# prefix 是 CPA 认证文件名的单段前缀：首字符必须是字母/数字，其余允许 `_` / `-`。
-# ⛔ 它不能含路径分隔符或点段 —— 否则会拼出目录穿越或共享同一账户。
+# A CPA auth-file prefix is one segment: start with a letter/digit, followed by letters/digits, '_' or '-'.
+# No path separators or dot segments: these could allow traversal or unintended account sharing.
 _CLIPROXY_PREFIX_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 def _parse_discovery(pid: str, raw: object) -> DiscoverySpec | None:
-    """`discover` 可写成字符串（provider 名）或 `{provider, model?}`。"""
+    """Parse discover as a provider-name string or `{provider, model?}`."""
     if raw is None:
         return None
     if isinstance(raw, str):
@@ -500,16 +500,16 @@ def _parse_discovery(pid: str, raw: object) -> DiscoverySpec | None:
         unknown = sorted((k for k in raw if k not in _CLIPROXY_DISCOVER_KEYS), key=str)
         if unknown:
             raise ConfigError(
-                f"provider {pid}: cliproxy.discover 未知键 {unknown}；"
-                f"可用 {sorted(_CLIPROXY_DISCOVER_KEYS)}"
+                f"provider {pid}: cliproxy.discover has unknown keys {unknown}; "
+                f"available: {sorted(_CLIPROXY_DISCOVER_KEYS)}"
             )
         provider, model = raw.get("provider"), raw.get("model")
     else:
-        raise ConfigError(f"provider {pid}: cliproxy.discover 必须是字符串或 mapping")
+        raise ConfigError(f"provider {pid}: cliproxy.discover must be a string or mapping")
     if not isinstance(provider, str) or not provider.strip():
-        raise ConfigError(f"provider {pid}: cliproxy.discover.provider 必须是非空字符串")
+        raise ConfigError(f"provider {pid}: cliproxy.discover.provider must be a nonempty string")
     if model is not None and (not isinstance(model, str) or not model):
-        raise ConfigError(f"provider {pid}: cliproxy.discover.model 必须是非空字符串")
+        raise ConfigError(f"provider {pid}: cliproxy.discover.model must be a nonempty string")
     return DiscoverySpec(provider=provider.strip(), model=model)
 
 
@@ -517,31 +517,31 @@ def _parse_accounts(
     pid: str, accounts_raw: object, *, allow_empty: bool
 ) -> dict[str, str]:
     if not isinstance(accounts_raw, dict):
-        raise ConfigError(f"provider {pid}: cliproxy.accounts 必须是 mapping")
+        raise ConfigError(f"provider {pid}: cliproxy.accounts must be a mapping")
     if not accounts_raw and not allow_empty:
-        raise ConfigError(f"provider {pid}: cliproxy.accounts 必须是非空 mapping")
+        raise ConfigError(f"provider {pid}: cliproxy.accounts must be a nonempty mapping")
 
     accounts: dict[str, str] = {}
     filenames: set[str] = set()
     for prefix, filename in accounts_raw.items():
         if not isinstance(prefix, str) or not _CLIPROXY_PREFIX_RE.fullmatch(prefix):
             raise ConfigError(
-                f"provider {pid}: cliproxy.accounts 的 prefix {prefix!r} 不合法；"
-                "必须匹配 [A-Za-z0-9][A-Za-z0-9_-]*"
+                f"provider {pid}: invalid prefix {prefix!r} in cliproxy.accounts; "
+                "must match [A-Za-z0-9][A-Za-z0-9_-]*"
             )
         if not isinstance(filename, str) or not filename:
             raise ConfigError(
-                f"provider {pid}: cliproxy.accounts[{prefix!r}] 必须是非空字符串"
+                f"provider {pid}: cliproxy.accounts[{prefix!r}] must be a nonempty string"
             )
         if filename in (".", "..") or "/" in filename or "\\" in filename:
             raise ConfigError(
-                f"provider {pid}: cliproxy.accounts[{prefix!r}]={filename!r} 必须是"
-                "basename（拒绝目录分隔符、'.' 与 '..'）"
+                f"provider {pid}: cliproxy.accounts[{prefix!r}]={filename!r} must be a "
+                "basename (no directory separators, '.' or '..')"
             )
         if filename in filenames:
             raise ConfigError(
-                f"provider {pid}: cliproxy.accounts 中多个 prefix 指向同一文件 "
-                f"{filename!r} —— 会重复账户、伪造池容量"
+                f"provider {pid}: multiple cliproxy.accounts prefixes point to the same file "
+                f"{filename!r}, duplicating the account and fabricating pool capacity"
             )
         filenames.add(filename)
         accounts[prefix] = filename
@@ -549,34 +549,34 @@ def _parse_accounts(
 
 
 def _parse_cliproxy(pid: str, raw: object) -> CliproxySpec | None:
-    """解析可选的 `provider.cliproxy:` 段。整段可缺 ⇒ None ⇒ 旧行为。
+    """Parse the optional provider.cliproxy section; omission returns None and preserves existing behavior.
 
-    `accounts` 是手工层的来源（usage 不再复制一份）；配了 `discover` 时可以留空，
-    账号完全由 CPA 管理接口镜像。两者都没有 ⇒ 拒绝。
+    accounts supplies the manual mapping, not duplicated under usage. With discover, it may be empty:
+    the CPA management API then mirrors every account. Reject configurations lacking both.
     """
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise ConfigError(f"provider {pid}: cliproxy 必须是 mapping")
+        raise ConfigError(f"provider {pid}: cliproxy must be a mapping")
     unknown = sorted((k for k in raw if k not in _CLIPROXY_KEYS), key=str)
     if unknown:
         raise ConfigError(
-            f"provider {pid}: cliproxy 未知键 {unknown}；可用 {sorted(_CLIPROXY_KEYS)}"
+            f"provider {pid}: cliproxy has unknown keys {unknown}; available: {sorted(_CLIPROXY_KEYS)}"
         )
 
     group = raw.get("group")
     if not isinstance(group, str) or not group.strip():
-        raise ConfigError(f"provider {pid}: cliproxy.group 必须是非空字符串")
+        raise ConfigError(f"provider {pid}: cliproxy.group must be a nonempty string")
 
     discover = _parse_discovery(pid, raw.get("discover"))
     accounts = _parse_accounts(pid, raw.get("accounts", {}), allow_empty=discover is not None)
     if not accounts and discover is None:
-        raise ConfigError(f"provider {pid}: cliproxy.accounts 必须是非空 mapping")
+        raise ConfigError(f"provider {pid}: cliproxy.accounts must be a nonempty mapping")
     return CliproxySpec(group=group, accounts=accounts, discover=discover)
 
 
 def _check_cliproxy_groups(providers: dict[str, ProviderSpec]) -> None:
-    """同 group 的 provider 必须声明完全一致的 accounts 与 discover。"""
+    """Providers in one group must declare identical accounts and discover values."""
     seen: dict[str, tuple[str, dict[str, str], DiscoverySpec | None]] = {}
     for pid, spec in providers.items():
         cp = spec.cliproxy
@@ -587,25 +587,25 @@ def _check_cliproxy_groups(providers: dict[str, ProviderSpec]) -> None:
             seen[cp.group] = (pid, cp.accounts, cp.discover)
         elif prev[1] != cp.accounts:
             raise ConfigError(
-                f"provider {pid}: cliproxy.group {cp.group!r} 的 accounts 与 "
-                f"provider {prev[0]} 不一致 —— 同组必须共享同一份账户映射"
+                f"provider {pid}: cliproxy.group {cp.group!r} accounts differ from "
+                f"provider {prev[0]}; a group must share one account mapping"
             )
         elif prev[2] != cp.discover:
             raise ConfigError(
-                f"provider {pid}: cliproxy.group {cp.group!r} 的 discover 与 "
-                f"provider {prev[0]} 不一致 —— 同组必须共享同一份发现规则"
+                f"provider {pid}: cliproxy.group {cp.group!r} discover differs from "
+                f"provider {prev[0]}; a group must share one discovery rule"
             )
 
 
 def _manual_accounts_path(
     settings: dict, config_path: Path, providers: dict[str, ProviderSpec]
 ) -> str | None:
-    """手工 overlay 路径：显式 `settings.cpa_accounts_file` 优先；否则只有配了
-    `discover` 才启用默认路径（普通配置不凭空多出一个状态文件）。"""
+    """Use explicit settings.cpa_accounts_file first; otherwise enable the default overlay path only
+    when discover is configured, so ordinary configurations do not acquire an unexpected state file."""
     explicit = settings.get("cpa_accounts_file")
     if explicit is not None:
         if not isinstance(explicit, str) or not explicit.strip():
-            raise ConfigError("settings.cpa_accounts_file 必须是非空路径字符串")
+            raise ConfigError("settings.cpa_accounts_file must be a nonempty path string")
         return str(Path(explicit).expanduser())
     if any(
         spec.cliproxy is not None and spec.cliproxy.discover is not None
@@ -616,10 +616,10 @@ def _manual_accounts_path(
 
 
 def _apply_manual_accounts(cfg: GatewayConfig, path: str | None) -> None:
-    """把手工作业写入的 overlay 并入同组每个 provider。
+    """Merge the manually managed overlay into every provider in the same group.
 
-    冲突一律载入期拒绝：同一 prefix 指向两个文件、或同一文件挂在两个 prefix 上，
-    都会让「池容量」和「账号是谁」变得不可核对。
+    Reject conflicts on load: one prefix pointing to two files, or one file assigned to two prefixes,
+    would make pool capacity and account identity impossible to reconcile.
     """
     try:
         overlay = load_manual(path)
@@ -635,8 +635,8 @@ def _apply_manual_accounts(cfg: GatewayConfig, path: str | None) -> None:
     unknown = sorted(set(overlay) - known_groups)
     if unknown:
         raise ConfigError(
-            f"手工账号文件 {path} 含未知 cliproxy.group {unknown}；"
-            f"已有 {sorted(known_groups)}"
+            f"Manual account file {path} contains unknown cliproxy.group values {unknown}; "
+            f"known groups: {sorted(known_groups)}"
         )
     for pid, spec in list(cfg.providers.items()):
         cp = spec.cliproxy
@@ -647,12 +647,12 @@ def _apply_manual_accounts(cfg: GatewayConfig, path: str | None) -> None:
         for prefix, filename in overlay[cp.group].items():
             if prefix in merged and merged[prefix] != filename:
                 raise ConfigError(
-                    f"provider {pid}: 手工账号 {prefix!r} 同时指向 "
-                    f"{merged[prefix]!r} 与 {filename!r}"
+                    f"provider {pid}: manual account {prefix!r} points to both "
+                    f"{merged[prefix]!r} and {filename!r}"
                 )
             if filename in filenames and merged.get(prefix) != filename:
                 raise ConfigError(
-                    f"provider {pid}: 手工账号文件 {filename!r} 已挂在另一个 prefix 上"
+                    f"provider {pid}: manual account file {filename!r} is already assigned to another prefix"
                 )
             merged[prefix] = filename
             filenames.add(filename)
@@ -669,51 +669,51 @@ _USAGE_KEYS = {"path", "auth", "format", "auth_file", "auth_env", "live_readout"
 def _parse_usage_endpoint(
     pid: str, raw: object, cliproxy: CliproxySpec | None = None
 ) -> UsageEndpointSpec | None:
-    """解析渠道的 `usage:` 段（官方额度端点）。整段可缺 ⇒ None ⇒ 旧行为。
+    """Parse the provider usage section for official quota endpoints; omission returns None, preserving behavior.
 
-    ⛔ 未知键直接报错（与 `control:` 同一条纪律）：`window_map` 拼成 `windowmap`
-    会被静默丢掉，然后「官方读数明明配了却没生效」—— 这类最难查。
+    Reject unknown keys, as in control: a typo such as windowmap for window_map would otherwise
+    be discarded silently, leaving configured official readings inactive and hard to diagnose.
     """
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise ConfigError(f"provider {pid}: usage 必须是 mapping")
+        raise ConfigError(f"provider {pid}: usage must be a mapping")
     unknown = sorted(set(raw) - _USAGE_KEYS)
     if unknown:
-        raise ConfigError(f"provider {pid}: usage 未知键 {unknown}；可用 {sorted(_USAGE_KEYS)}")
+        raise ConfigError(f"provider {pid}: usage has unknown keys {unknown}; available: {sorted(_USAGE_KEYS)}")
 
     wmap_raw = raw.get("window_map") or {}
     if not isinstance(wmap_raw, dict) or not wmap_raw:
         raise ConfigError(
-            f"provider {pid}: usage.window_map 必填 —— 上游窗口名与本仓窗口名不同名，"
-            "没有映射就没法把官方读数落到哪个窗口上"
+            f"provider {pid}: usage.window_map is required because upstream and local window names differ; "
+            "without a mapping, official readings cannot be assigned to local windows"
         )
     auth = str(raw.get("auth") or "bearer")
     if auth not in ("bearer", "x-api-key", "webui-password"):
         raise ConfigError(
-            f"provider {pid}: usage.auth={auth!r} 未知；"
-            "只能是 bearer / x-api-key / webui-password"
+            f"provider {pid}: unknown usage.auth={auth!r}; "
+            "expected bearer / x-api-key / webui-password"
         )
     fmt = str(raw.get("format") or "usage")
     if fmt not in ("usage", "cpa_management", "antigravity_limits", "cpa_antigravity"):
-        raise ConfigError(f"provider {pid}: usage.format={fmt!r} 未知")
+        raise ConfigError(f"provider {pid}: usage.format={fmt!r} is unknown")
     auth_file = raw.get("auth_file")
     if fmt == "cpa_management" and not auth_file:
-        raise ConfigError(f"provider {pid}: cpa_management 必须声明 usage.auth_file")
+        raise ConfigError(f"provider {pid}: cpa_management requires usage.auth_file")
     if fmt == "cpa_antigravity":
         if cliproxy is None:
             raise ConfigError(
-                f"provider {pid}: usage.format='cpa_antigravity' 必须同时声明 provider.cliproxy"
+                f"provider {pid}: usage.format='cpa_antigravity' also requires provider.cliproxy"
             )
         if not (raw.get("auth_env") or auth_file):
             raise ConfigError(
-                f"provider {pid}: cpa_antigravity 必须声明 usage.auth_env 或 "
-                "usage.auth_file —— 管理凭据只声明引用，不能用推理 API key 冒充管理 key"
+                f"provider {pid}: cpa_antigravity requires usage.auth_env or "
+                "usage.auth_file; reference management credentials explicitly, never substitute an inference API key"
             )
     if auth == "webui-password" and not (raw.get("auth_env") or auth_file):
         raise ConfigError(
-            f"provider {pid}: usage.auth=webui-password 必须声明 usage.auth_env"
-            "（或 usage.auth_file）—— 额度端点的凭据与推理端点的不是同一把"
+            f"provider {pid}: usage.auth=webui-password requires usage.auth_env "
+            "(or usage.auth_file); quota and inference endpoints use different credentials"
         )
     stale = raw.get("stale_after_s")
     return UsageEndpointSpec(
@@ -729,12 +729,12 @@ def _parse_usage_endpoint(
 
 
 def _parse_time(pid: str, key: str, raw: object) -> float | None:
-    """带 provider 上下文的 `parse_moment`（解析器本体在 types.py，只有一份）。"""
+    """parse_moment with provider context; the single underlying parser lives in types.py."""
     try:
         return parse_moment(raw)
     except ValueError as exc:
         raise ConfigError(
-            f"provider {pid}: {key} 不是 ISO 8601 时刻（如 2026-11-01T00:00:00Z）：{raw!r}"
+            f"provider {pid}: {key} is not an ISO 8601 timestamp (for example, 2026-11-01T00:00:00Z): {raw!r}"
         ) from exc
 
 
@@ -751,27 +751,27 @@ _PAYG_KEYS = {"daily_soft_limit_usd", "daily_hard_limit_usd", "mode"}
 
 
 def _parse_control(raw: object) -> ControlConfig:
-    """解析 `control:` 段。整段可以没有 ⇒ 全默认值。
+    """Parse control; omitting the section uses all defaults.
 
-    ⛔ 未知键直接报错，不静默忽略：`drain_headroom` 写成 `drainheadroom`
-    会被静默丢掉，然后行为与配置**看起来**不一致 —— 这种「配置说了但没生效」
-    是最难查的一类，宁可在载入时就炸。
+    Reject unknown keys instead of ignoring them. A typo such as drainheadroom for drain_headroom
+    would otherwise be discarded, leaving behavior apparently inconsistent with configuration.
+    Failing during loading is easier to diagnose than a setting that silently does nothing.
     """
     base = ControlConfig()
     if raw is None:
         return base
     if not isinstance(raw, dict):
-        raise ConfigError("control: 必须是 mapping")
+        raise ConfigError("control: must be a mapping")
     unknown = sorted(set(raw) - _CONTROL_KEYS)
     if unknown:
-        raise ConfigError(f"control: 未知键 {unknown}；可用 {sorted(_CONTROL_KEYS)}")
+        raise ConfigError(f"control: unknown keys {unknown}; available: {sorted(_CONTROL_KEYS)}")
 
     payg_raw = raw.get("payg") or {}
     if not isinstance(payg_raw, dict):
-        raise ConfigError("control.payg: 必须是 mapping")
+        raise ConfigError("control.payg: must be a mapping")
     unknown = sorted(set(payg_raw) - _PAYG_KEYS)
     if unknown:
-        raise ConfigError(f"control.payg: 未知键 {unknown}；可用 {sorted(_PAYG_KEYS)}")
+        raise ConfigError(f"control.payg: unknown keys {unknown}; available: {sorted(_PAYG_KEYS)}")
 
     try:
         payg = PaygLimits(
@@ -780,15 +780,15 @@ def _parse_control(raw: object) -> ControlConfig:
             mode=str(payg_raw.get("mode") or base.payg.mode),
         )
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ConfigError("control.payg: 消费上限必须是有限非负数或 null") from exc
+        raise ConfigError("control.payg: spending limits must be finite and nonnegative, or null") from exc
 
     def finite_num(key: str, value: object) -> float:
         try:
             number = float(value)
         except (TypeError, ValueError, OverflowError) as exc:
-            raise ConfigError(f"control.{key}: 必须是有限数值") from exc
+            raise ConfigError(f"control.{key}: must be a finite number") from exc
         if not isfinite(number):
-            raise ConfigError(f"control.{key}: 必须是有限数值")
+            raise ConfigError(f"control.{key}: must be a finite number")
         return number
 
     def num(key: str, default: float) -> float:
@@ -805,7 +805,7 @@ def _parse_control(raw: object) -> ControlConfig:
         recovery_min_dwell_s = float(dwell_raw)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ConfigError(
-            "control: recovery_min_dwell_s 必须是非负有限秒数，不接受布尔值"
+            "control: recovery_min_dwell_s must be finite, nonnegative seconds; booleans are not accepted"
         ) from exc
 
     tiers = raw.get("expiry_warn_s")
@@ -837,17 +837,17 @@ def _parse_control(raw: object) -> ControlConfig:
         notify_proxy=raw.get("notify_proxy", base.notify_proxy),
     )
     if control.tick_s <= 0:
-        raise ConfigError("control.tick_s: 必须是有限正数秒，不能关闭巡检等待")
+        raise ConfigError("control.tick_s: must be finite, positive seconds; inspection waiting cannot be disabled")
     if control.recover_headroom < control.drain_headroom:
         raise ConfigError(
             f"control: recover_headroom={control.recover_headroom} < "
-            f"drain_headroom={control.drain_headroom} ⇒ DRAINING 会变成死状态"
-            "（进去了就再也回不来），必须 recover >= drain"
+            f"drain_headroom={control.drain_headroom} would make DRAINING unrecoverable "
+            "(once entered, it could not exit); recover must be >= drain"
         )
     if control.payg.mode not in ("availability_first", "cost_first"):
         raise ConfigError(
-            f"control.payg.mode={control.payg.mode!r} 未知；"
-            "只能是 availability_first（只告警，不拒绝）或 cost_first（超硬上限即拒绝）"
+            f"control.payg.mode={control.payg.mode!r} is unknown; "
+            "expected availability_first (alert only, never reject) or cost_first (reject at the hard limit)"
         )
     _check_quantum("control", "activation_quantum", control.activation_quantum)
     _check_floor("control", "fragment_floor", control.fragment_floor)
@@ -856,39 +856,39 @@ def _parse_control(raw: object) -> ControlConfig:
         or control.recovery_min_dwell_s < 0.0
     ):
         raise ConfigError(
-            f"control: recovery_min_dwell_s={control.recovery_min_dwell_s} 越界；"
-            "必须是非负有限秒数（0 = 降级后立即考察回切）"
+            f"control: recovery_min_dwell_s={control.recovery_min_dwell_s} is out of range; "
+            "must be finite, nonnegative seconds (0 considers recovery immediately after downgrade)"
         )
     if (
         not isfinite(control.recovery_check_interval_s)
         or control.recovery_check_interval_s < 0.0
     ):
         raise ConfigError(
-            f"control: recovery_check_interval_s={control.recovery_check_interval_s} 越界；"
-            "必须是非负有限秒数（0 = 每次可检查时都考察回切）"
+            f"control: recovery_check_interval_s={control.recovery_check_interval_s} is out of range; "
+            "must be finite, nonnegative seconds (0 considers recovery whenever eligible)"
         )
     return control
 
 
 def _check_quantum(where: str, key: str, value: float) -> None:
-    """量子是**归一到「最大窗口满额 = 1.0」**的，所以 1.0 就是上限。
+    """Quantum is normalized to a fully available largest window of 1.0, which is the upper bound.
 
-    ⚠️ 写成 > 1.0 不是「更严格」，而是**静默废掉整个池**：一个块比最大窗口还大
-    ⇒ 谁都凑不出完整块 ⇒ 每次请求都掉进应急档（或直接去 PAYG），
-    而配置看起来一切正常。载入时就炸，比事后查「为什么都在用兜底」便宜得多。
+    Values above 1.0 are not merely stricter: they silently disable normal pool operation.
+    No account can supply a block larger than the largest window, so every request enters
+    the emergency tier or PAYG despite apparently valid configuration. Reject this during loading.
     """
     if not (0.0 <= value <= 1.0):
         raise ConfigError(
-            f"{where}: {key}={value} 越界；量子归一到「最大窗口满额 = 1.0」，"
-            "必须落在 [0, 1]（0 = 关闭量化调度）"
+            f"{where}: {key}={value} is out of range; quantum is normalized to a full largest window of 1.0; "
+            "must be in [0, 1] (0 disables quantized scheduling)"
         )
 
 
 def _check_floor(where: str, key: str, value: float) -> None:
     if not (0.0 < value <= 1.0):
         raise ConfigError(
-            f"{where}: {key}={value} 越界；应急门槛是**块的比例**，"
-            "必须落在 (0, 1]（1.0 = 碎片也必须够一整管才用）"
+            f"{where}: {key}={value} is out of range; the emergency threshold is a fraction of a block; "
+            "must be in (0, 1] (1.0 requires a full block even for fragments)"
         )
 
 
@@ -897,8 +897,8 @@ def _opt_float(raw: object) -> float | None:
 
 
 def _opt_unit(pid: str, key: str, raw: object) -> float | None:
-    """渠道级的量子/门槛。两处校验与 control 段**共用同一对谓词** ——
-    在 provider 里能写坏的值，在 control 里同样能写坏，分两处判早晚会漏一处。"""
+    """Provider-level quantum and threshold use the same two predicates as control.
+    Both sections accept the same invalid values; separate checks would eventually miss one."""
     v = _opt_float(raw)
     if v is None:
         return None
@@ -912,20 +912,20 @@ def _parse_headers(pid: str, raw: object) -> dict[str, str]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
-        raise ConfigError(f"provider {pid}: headers 必须是 mapping")
+        raise ConfigError(f"provider {pid}: headers must be a mapping")
     out: dict[str, str] = {}
     for k, v in raw.items():
         if not isinstance(v, (str, int, float)) or isinstance(v, bool):
-            raise ConfigError(f"provider {pid}: header {k!r} 的值必须是标量，实得 {type(v).__name__}")
+            raise ConfigError(f"provider {pid}: header {k!r} must be scalar, got {type(v).__name__}")
         out[str(k)] = str(v)
     return out
 
 
 def _resolve_proxy(raw: object, default: str | None) -> str | None:
-    """三态：没写 ⇒ 用全局；写了字符串 ⇒ 用它；写了 false/""/"none" ⇒ 强制直连。
+    """Three states: omitted uses global; a string selects a proxy; false/empty/"none" forces direct access.
 
-    中间那档不能省：全局配了代理时，本地假上游和国内渠道必须能明确说「我不要代理」，
-    否则调本地 mock 会被推去撞代理。
+    The middle state matters when the global proxy is configured: local mock upstreams and domestic
+    providers must be able to opt out explicitly, rather than being sent through the proxy.
     """
     if raw is None:
         return default or None
@@ -938,48 +938,48 @@ def _resolve_proxy(raw: object, default: str | None) -> str | None:
 
 
 def _apply_pool(cfg: GatewayConfig, raw: object) -> None:
-    """展开 `pool:` 段：把列出的模板渠道换成「每账号一份」的变体。
+    """Expand pool templates into one provider variant per listed account.
 
-    展开是**替换**而不是**追加** —— 模板渠道本身会从 cfg.providers 里删掉。
-    留着它，同一个账号就会同时以「池变体」和「模板」两条候选出现：路由会把
-    一份额度当成两个渠道去打分，账本也分裂成两处。
+    Expansion replaces, rather than appends to, cfg.providers: remove each template.
+    Keeping it would expose the same account through both its pool variant and template,
+    counting one quota allocation as two channels and splitting its ledger.
 
-    空池必须抛错。⛔ 不静默退回模板渠道 —— 那等于拿一个池子不知道的账号去
-    答这次请求，额度与粘滞全记在错误的实体上。
+    An empty pool must raise an error, never silently use a template account unknown to the pool,
+    which would assign quota usage and stickiness to the wrong identity.
 
-    :param cfg (GatewayConfig): 已被 providers / aliases 填好的配置，**原地**修改
-    :param raw (object): 配置文件里的 `pool:` 段
+    :param cfg (GatewayConfig): Configuration with providers/aliases filled; modified in place.
+    :param raw (object): The pool section from the configuration file.
 
-    :return None: 无返回值
+    :return None: No return value.
 
-    :raises ConfigError: 段结构不合法、模板名不存在、或池子里没有可用账号
+    :raises ConfigError: Invalid structure, missing template, or no available pool accounts.
     """
 
     if raw is None:
         return
     if not isinstance(raw, dict):
-        raise ConfigError("pool: 必须是 mapping")
+        raise ConfigError("pool: must be a mapping")
     accounts_file = raw.get("accounts_file")
     if not accounts_file:
-        raise ConfigError("pool: 缺 accounts_file")
+        raise ConfigError("pool: missing accounts_file")
     templates = raw.get("providers") or []
     if not isinstance(templates, list) or not templates:
-        raise ConfigError("pool: providers 必须是非空列表（列出要按账号展开的模板渠道）")
+        raise ConfigError("pool: providers must be a nonempty list of templates to expand per account")
     for pid in templates:
         if pid not in cfg.providers:
-            raise ConfigError(f"pool: 未知模板 provider {pid!r}")
+            raise ConfigError(f"pool: unknown template provider {pid!r}")
 
     everything = load_accounts(accounts_file)
     active = [a for a in everything if a.status == ACTIVE]
     cfg.pool_file = str(accounts_file)
     cfg.pool_accounts = tuple(active)
-    # 非 active 的条数必须留痕：否则「池子空了」和「文件本来就没几条」读数同形。
+    # Record non-active counts too, distinguishing an empty pool from a file with only a few entries.
     cfg.pool_skipped = len(everything) - len(active)
     if not active:
         raise ConfigError(
-            f"pool: {accounts_file} 里共 {len(everything)} 条账号，"
-            f"但没有一条 status={ACTIVE} ⇒ 池子为空，拒绝启动"
-            "（⛔ 不静默退回模板渠道；要回退就删掉 pool: 段）"
+            f"pool: {accounts_file} has {len(everything)} accounts, "
+            f"but none has status={ACTIVE}; the pool is empty, refusing to start "
+            "(no silent use of template providers; remove the pool section to restore template routing)"
         )
 
     template_ids = set(templates)
@@ -988,9 +988,9 @@ def _apply_pool(cfg: GatewayConfig, raw: object) -> None:
             cfg.providers[vid] = spec
         del cfg.providers[pid]
 
-    # 别名里的模板 id 必须跟着换，否则 candidates() 会 KeyError（模板已不在表里）。
-    # 展开后按账号**逐个**排开：模板之间原有的先后次序不变，路由的打分与粘滞
-    # 因此看不出「池子」这一层。
+    # Replace template IDs in aliases too; otherwise candidates() raises KeyError because the template is gone.
+    # Expand in account order while preserving the original template order, so routing scores
+    # and stickiness do not need to know about the pool expansion layer.
     for alias, spec in cfg.aliases.items():
         rewritten: list[tuple[str, str]] = []
         for pid, model in spec.targets:
@@ -1000,7 +1000,7 @@ def _apply_pool(cfg: GatewayConfig, raw: object) -> None:
                 rewritten.append((pid, model))
         cfg.aliases[alias] = AliasSpec(name=alias, targets=tuple(rewritten))
 
-    # 组里的模板 id 同理：不展开 ⇒ candidates() 会 KeyError（模板已删）。
+    # Expand group template IDs for the same reason; otherwise candidates() raises KeyError after template removal.
     for name, group in list(cfg.groups.items()):
         members: list[tuple[str, str]] = []
         for pid, model in group.members:

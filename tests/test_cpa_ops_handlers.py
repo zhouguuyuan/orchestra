@@ -1,4 +1,4 @@
-"""CPA wrapper 的异常信号恢复；所有 runtime、helper 和子进程均为替身。"""
+"""CPA wrapper signal restoration on failure; runtime/helpers/children are substitutes."""
 from __future__ import annotations
 
 import signal
@@ -25,7 +25,7 @@ def test_wrapper_restores_handlers_on_every_exit(monkeypatch, tmp_path, failure)
     monkeypatch.setattr(ops, "_checkpoint_once", lambda *a: actions.append("checkpoint"))
 
     def forbidden(*a, **k):
-        pytest.fail("信号恢复测试不得执行真实 helper 或子进程")
+        pytest.fail("Signal-restoration tests must not run real helpers or children")
     monkeypatch.setattr(ops.subprocess, "Popen", forbidden)
     monkeypatch.setattr(ops.subprocess, "run", forbidden)
 
@@ -75,6 +75,6 @@ def test_wrapper_restores_handlers_on_every_exit(monkeypatch, tmp_path, failure)
         if failure == "cleanup":
             assert actions == ["materialize", "spawn", "terminate"]
     finally:
-        # 修前反例也必须恢复本 pytest 子进程的真实处理器，不污染后续测试。
+        # Even the pre-fix counterexample restores this pytest child’s real handlers to avoid contamination.
         for sig, handler in previous.items():
             signal.signal(sig, handler)

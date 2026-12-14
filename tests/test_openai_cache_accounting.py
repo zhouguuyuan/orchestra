@@ -1,4 +1,4 @@
-"""同一缓存用量在直通／IR、流式／非流式路径必须以相同口径结算。"""
+"""Identical cache usage must settle with the same units across passthrough/IR and streaming/non-streaming."""
 from __future__ import annotations
 
 import asyncio
@@ -50,7 +50,7 @@ def test_adapter_stream_and_ir_match_nonstream_usage(fields, cached):
     for _ in range(2):
         acc.add(json.dumps({"choices": [], "usage": raw}))
     acc.add("[DONE]")
-    assert acc.usage == expected, "重复上报的累计缓存量不能累加或遗漏"
+    assert acc.usage == expected, "Repeated cumulative cache usage must neither add twice nor disappear"
     codec = codec_for("openai")
     assert to_ledger(codec.read_response(_response(raw)).usage) == expected
     usage_events = [event for event in codec.decode_sse(json.dumps({"choices": [], "usage": raw}))
@@ -95,7 +95,7 @@ def test_gateway_settles_same_weighted_amount_for_all_paths(tmp_path, monkeypatc
                     wire = b"".join([chunk async for chunk in result.stream])
                     assert b"hello" in wire
                     if protocol == "openai":
-                        assert wire == frames, "直通不能为修正记账而重写上游字节"
+                        assert wire == frames, "Passthrough must not rewrite upstream bytes to correct accounting"
                 record = gateway.records[-1]
                 assert record.usage["input_tokens"] == 60
                 assert record.usage["cache_read_tokens"] == 40

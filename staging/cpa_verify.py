@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""CPA 固定 provider/model 的隔离传输验证器。
+"""Isolated transport verifier for a fixed CPA provider/model.
 
-用途：替代 `stage.sh verify` 里「只打聚合别名、回退也能 PASS」的旧探测方式。
-本工具**只**通过公开 Gateway HTTP 面（`/v1/messages`、`/v1/chat/completions`）
-验证候选配置里的每一个 provider/model：
+Purpose: replace the legacy probes in `stage.sh verify` that could PASS through aggregate aliases or fallback.
+This tool uses only the public Gateway HTTP surface (`/v1/messages`、`/v1/chat/completions`)
+to verify every provider/model in the candidate configuration:
 
-  1. ``build_probe_config`` 从候选 YAML 克隆一份临时配置，为每个
-     provider/model 追加**唯一、单腿**的内部测试 alias。原候选文件一个字节都不改。
-  2. 调用方用这份临时配置启动隔离 Gateway（本工具不启动服务、不碰生产）。
-  3. ``run_probes`` 按候选原始 provider/models 枚举**全部**必需 plan 用例
-     （每个模型非流式 + SSE 各一次），逐个调用确定性的单腿 alias，并严格校验
-     HTTP 200、``x-gateway-provider`` / ``x-gateway-model`` 身份、可见文本与
-     流式终止标记。
+  1. ``build_probe_config`` Clone the candidate YAML into a temporary configuration and append a
+     unique, single-leg internal test alias for each provider/model. The candidate remains byte-for-byte unchanged.
+  2. The caller starts an isolated Gateway with this temporary configuration; this tool never starts services or touches production.
+  3. ``run_probes`` Enumerate ALL required plan cases from the original candidate providers/models
+     (one non-streaming request and one SSE request per model), call deterministic single-leg aliases, and strictly validate
+     HTTP 200、``x-gateway-provider`` / ``x-gateway-model`` identity, visible text and
+     stream termination markers.
 
-设计边界（刻意不做的事）：
+Scope boundaries:
 
-* 不读取真实 key：只用 ``yaml.safe_load`` 解析候选，**不加载** ``settings.env_files``。
-* 不导入任何仍在演进的 runtime 模块；只依赖标准库 + ``httpx`` + ``PyYAML``。
-* 不执行推理、不启动服务、不 promote。真实运行由父进程/owner 接线。
-* 不把 ``GET /v1/models``、``/healthz``、聚合 alias 或 fallback 当作 PASS。
-* payg/付费腿默认标记 ``excluded_by_policy``，只有显式 ``--with-paid`` 才加入
-  required；不会借聚合 alias 自动付费。
+* Never read real keys: use only ``yaml.safe_load`` to parse the candidate; never load ``settings.env_files``.
+* Do not import evolving runtime modules; depend only on the standard library and ``httpx`` + ``PyYAML``.
+* Do not run inference, start services or promote. The parent process/owner supplies the runtime connection.
+* Never treat ``GET /v1/models``、``/healthz``, aggregate aliases or fallback as PASS.
+* Mark payg/paid legs as ``excluded_by_policy``by default; only explicit ``--with-paid`` includes them in
+  required. Aggregate aliases never authorize automatic spending.
 """
 from __future__ import annotations
 
@@ -42,29 +42,29 @@ import yaml
 
 from orchestra.quota.ledger import read_disabled_providers
 
-# --------------------------------------------------------------------------- 常量
+# --------------------------------------------------------------------------- Constants
 
 ALIAS_PREFIX = "cpa-probe-"
 PROMPT = "reply with exactly OK"
-# 逐腿验收只要一条可见文本，但**不能**按「非推理模型」给 64：HY4 这类
-# always-reasoning 模型会把预算全花在思考上，64 下返回 200 却没有 text，
-# 被误判成 no_visible_text（实测 2026-11-09）。1024 足够思考后给出正文，
-# 又不会把验收变成一次长生成。
+# Per-leg acceptance needs visible text, but a budget of 64 is unsafe even for supposedly non-reasoning models:
+# always-reasoning models such as HY4 can spend the entire budget on reasoning and return HTTP 200 without text.
+# This produced false no_visible_text failures in the 2026-11-09 measurement. A budget of 1024 leaves room for visible output
+# without turning acceptance into a long generation.
 MAX_TOKENS = 1024
 
-#: 单次响应体上限（含 SSE 整流）。
+#: Maximum response bytes, including the entire SSE stream.
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-#: 单行 SSE 上限（含行尾换行前）。
+#: Maximum SSE line bytes, including bytes before the trailing newline.
 MAX_SSE_LINE_BYTES = 256 * 1024
-#: 全部用例共享的总 deadline。
+#: Total deadline shared by all cases.
 DEFAULT_TOTAL_DEADLINE_S = 240.0
 
-#: 验证只允许打隔离网关；这三个端口分别是生产网关 / Antigravity / CPA 旧入口。
+#: Only isolated gateways are allowed; these ports are the production gateway, Antigravity and legacy CPA entrypoints.
 FORBIDDEN_PORTS = frozenset({8000, 8080, 8317})
-#: 只接受字面 loopback，避免 DNS/代理把请求带到别处。
+#: Accept only literal loopback addresses to prevent DNS/proxy egress.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
 
-#: adapter 名 → 入站协议。只支持同协议直通（与 providers/base.py 一致）。
+#: Adapter name to inbound protocol. Only same-protocol passthrough is supported, as in providers/base.py.
 ADAPTER_PROTOCOLS = {
     "openai": "openai",
     "openai_compatible": "openai",
@@ -76,7 +76,7 @@ PROTOCOL_PATHS = {
     "openai": "/v1/chat/completions",
 }
 
-#: manifest 只暴露这些「身份」字段（允许一层 binary/config/runtime 嵌套）。
+#: Only these identity fields are exposed in the manifest; one binary/config/runtime nesting level is allowed.
 MANIFEST_FIELDS = (
     "schema_version",
     "candidate_sha256",
@@ -96,9 +96,9 @@ OUTPUT_KEYS = frozenset(
     {"candidate_sha256", "required", "excluded_by_policy", "cases", "result",
      "cpa_manifest", "degraded"}
 )
-# 上游额度/容量耗尽导致的失败：不是网关协议缺陷，也不能由本仓修复。
-# 这类 required 用例记为 degraded（失败读数原样保留），不阻塞同版本晋升；
-# 400/身份不符/SSE 截断/超时等仍按 FAIL 处理。
+# Upstream quota/capacity exhaustion is not a gateway protocol defect and cannot be repaired in this repository.
+# Record these required cases as degraded, preserving the failure readings, without blocking same-version promotion.
+# HTTP 400, identity mismatch, truncated SSE, timeout and other failures remain FAIL.
 DEGRADABLE_ERRORS = frozenset({"http_429", "http_502", "http_503"})
 PASS_RESULTS = frozenset({"PASS", "PASS_WITH_DEGRADED"})
 CASE_KEYS = frozenset(
@@ -119,22 +119,22 @@ CASE_KEYS = frozenset(
 
 
 class VerifyError(Exception):
-    """验证器的可预期错误基类。"""
+    """Base class for expected verifier errors."""
 
 
 class VerifyUsageError(VerifyError):
-    """参数/配置形状错误 → CLI 退出码 2。"""
+    """Invalid arguments/configuration shape: CLI exit code 2."""
 
 
 class _ProbeError(Exception):
-    """单个用例的传输/解析失败，携带稳定的机器码。"""
+    """Single-case transport/parser failure with a stable machine code."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
 
 
-# --------------------------------------------------------------------------- 小工具
+# --------------------------------------------------------------------------- Helpers
 
 
 def _sha256(data: bytes) -> str:
@@ -142,13 +142,13 @@ def _sha256(data: bytes) -> str:
 
 
 def _safe_token(value: Any, limit: int = 160) -> str:
-    """把来自网络/文件的值裁成可安全落盘的短字符串。"""
+    """Trim network/file values to short strings safe for persistence."""
 
     if value is None:
         return ""
     text = str(value)
     text = text.replace("\r", " ").replace("\n", " ").replace("\x00", "")
-    # 其余控制字符也压掉，避免日志注入/JSON 里夹带终端转义。
+    # Remove other control characters too, preventing log injection or terminal escapes in JSON.
     text = "".join(ch if ch.isprintable() else " " for ch in text)
     return text[:limit]
 
@@ -158,41 +158,41 @@ def _safe_text(value: str, limit: int = 200) -> str:
 
 
 def _transport_base(base_url: str) -> str:
-    """校验 base_url 并把 host 规范成可拼路径的形式。"""
+    """Validate base_url and normalize its host for path construction."""
 
     if not isinstance(base_url, str) or not base_url.strip():
-        raise VerifyUsageError("--base-url 必须是非空字符串")
+        raise VerifyUsageError("--base-url must be a nonempty string")
     raw = base_url.strip()
     parts = urlsplit(raw)
     if parts.scheme.lower() != "http":
-        raise VerifyUsageError("--base-url 只允许 http（验证器不接受 TLS/其它 scheme）")
+        raise VerifyUsageError("--base-url allows only http; TLS and other schemes are unsupported")
     if parts.username or parts.password:
-        raise VerifyUsageError("--base-url 不允许携带 userinfo")
+        raise VerifyUsageError("--base-url must not contain userinfo")
     host = (parts.hostname or "").lower()
     if host not in LOOPBACK_HOSTS:
         raise VerifyUsageError(
-            f"--base-url 只允许字面 loopback（{sorted(LOOPBACK_HOSTS)}），收到 {host!r}"
+            f"--base-url allows only literal loopback ({sorted(LOOPBACK_HOSTS)}); received {host!r}"
         )
     try:
         port = parts.port
     except ValueError as exc:
-        raise VerifyUsageError(f"--base-url 端口非法：{exc}") from exc
+        raise VerifyUsageError(f"--base-url has an invalid port: {exc}") from exc
     if port is None:
         port = 80
     if port in FORBIDDEN_PORTS:
         raise VerifyUsageError(
-            f"--base-url 端口 {port} 属于生产/旧入口（禁止 {sorted(FORBIDDEN_PORTS)}）"
+            f"--base-url port {port} is a production/legacy entrypoint (forbidden {sorted(FORBIDDEN_PORTS)})"
         )
     if parts.path not in ("", "/"):
-        raise VerifyUsageError("--base-url 只能是 origin，不能带路径")
+        raise VerifyUsageError("--base-url must be an origin without a path")
     if parts.query or parts.fragment:
-        raise VerifyUsageError("--base-url 不能带 query/fragment")
+        raise VerifyUsageError("--base-url must not contain a query or fragment")
     shown_host = f"[{host}]" if ":" in host else host
     return f"http://{shown_host}:{port}"
 
 
 def probe_alias(provider: str, model: str) -> str:
-    """确定性的单腿内部 alias：sha256(provider/model)。"""
+    """Deterministic single-leg internal alias: sha256(provider/model)."""
 
     digest = hashlib.sha256(f"{provider}/{model}".encode("utf-8")).hexdigest()
     return f"{ALIAS_PREFIX}{digest}"
@@ -208,19 +208,19 @@ def production_config_path() -> Path:
 
 
 def _refuse_unsafe_output(output: Path, *, candidate: Path) -> None:
-    """拒绝把生成物写到候选源或生产配置上。"""
+    """Refuse to overwrite the candidate source or production configuration."""
 
     out = output.expanduser().resolve()
     if out == candidate.resolve():
-        raise VerifyUsageError("--output 不能覆盖 --candidate 源文件")
+        raise VerifyUsageError("--output must not overwrite the --candidate source")
     if out.name == "providers.live.yaml":
-        raise VerifyUsageError("--output 不能指向生产配置 providers.live.yaml")
+        raise VerifyUsageError("--output must not point to production configuration providers.live.yaml")
     if out == production_config_path().resolve():
-        raise VerifyUsageError("--output 不能覆盖生产配置")
+        raise VerifyUsageError("--output must not overwrite production configuration")
 
 
 def _atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
-    """同目录临时文件 + fsync + os.replace，避免半截文件。"""
+    """Write atomically with a same-directory temporary file, fsync and os.replace."""
 
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,7 +241,7 @@ def _atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     os.chmod(path, mode)
 
 
-# --------------------------------------------------------------------------- 候选解析
+# --------------------------------------------------------------------------- Candidate parsing
 
 
 @dataclass(frozen=True)
@@ -263,37 +263,37 @@ class ProbeTarget:
 def _load_candidate(candidate_path: str | Path) -> tuple[Path, bytes, dict[str, Any]]:
     path = Path(candidate_path).expanduser().resolve()
     if not path.is_file():
-        raise VerifyUsageError(f"候选配置不存在：{path}")
+        raise VerifyUsageError(f"Candidate configuration not found: {path}")
     try:
         raw_bytes = path.read_bytes()
     except OSError as exc:
-        raise VerifyUsageError(f"候选配置不可读：{path}") from exc
+        raise VerifyUsageError(f"Candidate configuration is unreadable: {path}") from exc
     try:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise VerifyUsageError(f"候选配置不是 UTF-8：{path}") from exc
+        raise VerifyUsageError(f"Candidate configuration is not UTF-8: {path}") from exc
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise VerifyUsageError(f"候选配置 YAML 解析失败：{exc.__class__.__name__}") from exc
+        raise VerifyUsageError(f"Candidate configuration YAML parsing failed: {exc.__class__.__name__}") from exc
     if not isinstance(raw, dict):
-        raise VerifyUsageError("候选配置顶层必须是 mapping")
+        raise VerifyUsageError("Candidate configuration must be a top-level mapping")
     providers = raw.get("providers")
     if not isinstance(providers, dict) or not providers:
-        raise VerifyUsageError("候选配置缺少非空 providers")
+        raise VerifyUsageError("Candidate configuration requires nonempty providers")
     for pid, spec in providers.items():
         if not isinstance(pid, str) or not pid:
-            raise VerifyUsageError("provider id 必须是非空字符串")
+            raise VerifyUsageError("provider id must be a nonempty string")
         if not isinstance(spec, dict):
-            raise VerifyUsageError(f"provider {pid}: 必须是 mapping")
+            raise VerifyUsageError(f"provider {pid}: must be a mapping")
     aliases = raw.get("model_aliases", {})
     if aliases is not None and not isinstance(aliases, dict):
-        raise VerifyUsageError("model_aliases 必须是 mapping")
+        raise VerifyUsageError("model_aliases must be a mapping")
     return path, raw_bytes, raw
 
 
 def _targets(raw: dict[str, Any]) -> list[ProbeTarget]:
-    """按候选原始顺序枚举全部 provider/model（不做前 N 截断）。"""
+    """Enumerate all provider/models in original candidate order, without a first-N limit."""
 
     out: list[ProbeTarget] = []
     for pid, spec in raw["providers"].items():
@@ -301,36 +301,36 @@ def _targets(raw: dict[str, Any]) -> list[ProbeTarget]:
         protocol = ADAPTER_PROTOCOLS.get(adapter) if isinstance(adapter, str) else None
         if protocol is None:
             raise VerifyUsageError(
-                f"provider {pid}: 不支持的 adapter {adapter!r}；"
-                f"仅支持 {sorted(ADAPTER_PROTOCOLS)}"
+                f"provider {pid}: unsupported adapter {adapter!r};"
+                f"supports only {sorted(ADAPTER_PROTOCOLS)}"
             )
         billing = spec.get("billing", "plan")
         if not isinstance(billing, str) or not billing.strip():
-            raise VerifyUsageError(f"provider {pid}: billing 必须是非空字符串")
+            raise VerifyUsageError(f"provider {pid}: billing must be a nonempty string")
         models = spec.get("models")
         if not isinstance(models, dict) or not models:
-            raise VerifyUsageError(f"provider {pid}: models 必须是非空 mapping")
+            raise VerifyUsageError(f"provider {pid}: models must be a nonempty mapping")
         for model in models:
             if not isinstance(model, str) or not model:
-                raise VerifyUsageError(f"provider {pid}: model 名必须是非空字符串")
+                raise VerifyUsageError(f"provider {pid}: model name must be a nonempty string")
             out.append(ProbeTarget(pid, model, protocol, billing))
     return out
 
 
-# --------------------------------------------------------------------------- 1. probe 配置
+# --------------------------------------------------------------------------- 1. Probe configuration
 
 
 def build_probe_config(candidate_path: str | Path, output_path: str | Path) -> Path:
-    """克隆候选并追加每个 provider/model 的唯一单腿 alias。
+    """Clone the candidate and append a unique single-leg alias for each provider/model.
 
-    原候选只读；输出文件 0600；拒绝覆盖候选源/生产配置。返回实际写出的路径。
+    Read the candidate only; write mode 0600 output and refuse candidate/production overwrites. Return the written path.
     """
 
     candidate, _raw_bytes, raw = _load_candidate(candidate_path)
     output = Path(output_path).expanduser().resolve()
     _refuse_unsafe_output(output, candidate=candidate)
 
-    # 只做语义克隆：保留所有 providers/models/原始 alias 与 settings。
+    # Semantic clone only: retain every provider/model, original alias and setting.
     import copy
 
     cloned = copy.deepcopy(raw)
@@ -338,8 +338,8 @@ def build_probe_config(candidate_path: str | Path, output_path: str | Path) -> P
     if aliases is None:
         aliases = {}
         cloned["model_aliases"] = aliases
-    if not isinstance(aliases, dict):  # _load_candidate 已校验，这里防御性再查
-        raise VerifyUsageError("model_aliases 必须是 mapping")
+    if not isinstance(aliases, dict):  # Already validated by _load_candidate; check again defensively.
+        raise VerifyUsageError("model_aliases must be a mapping")
 
     for target in _targets(raw):
         alias = target.alias
@@ -347,7 +347,7 @@ def build_probe_config(candidate_path: str | Path, output_path: str | Path) -> P
         existing = aliases.get(alias)
         if existing is not None and not _alias_is_single_leg(existing, target):
             raise VerifyUsageError(
-                f"内部 alias {alias} 已存在且不是单腿 {target.provider}/{target.model}"
+                f"Internal alias {alias} already exists and is not single-leg {target.provider}/{target.model}"
             )
         aliases[alias] = expected
 
@@ -360,12 +360,12 @@ def build_probe_config(candidate_path: str | Path, output_path: str | Path) -> P
     try:
         _atomic_write(output, text.encode("utf-8"), mode=0o600)
     except OSError as exc:
-        raise VerifyUsageError(f"probe 配置写入失败：{output}") from exc
+        raise VerifyUsageError(f"Failed to write probe configuration: {output}") from exc
     return output
 
 
 def _alias_is_single_leg(value: Any, target: ProbeTarget) -> bool:
-    """判断已有 alias 是否恰好就是这一条 provider/model。"""
+    """Check whether an existing alias is exactly this provider/model leg."""
 
     if not isinstance(value, list) or len(value) != 1:
         return False
@@ -377,11 +377,11 @@ def _alias_is_single_leg(value: Any, target: ProbeTarget) -> bool:
     return False
 
 
-# --------------------------------------------------------------------------- 响应解析
+# --------------------------------------------------------------------------- Response parsing
 
 
 def _text_of(value: Any) -> str:
-    """从 content 字段抽取可见文本；忽略 thinking/reasoning。"""
+    """Extract visible text from content, ignoring thinking/reasoning."""
 
     if isinstance(value, str):
         return value
@@ -405,7 +405,7 @@ def _nonstream_visible_text(payload: Any, protocol: str) -> str:
         raise _ProbeError("invalid_json")
     if protocol == "anthropic":
         content = payload.get("content")
-        # content 是字符串也接受（部分兼容实现会这样返回）。
+        # Accept string content too, as returned by some compatible implementations.
         return _text_of(content).strip()
     choices = payload.get("choices")
     if isinstance(choices, list) and choices:
@@ -416,7 +416,7 @@ def _nonstream_visible_text(payload: Any, protocol: str) -> str:
                 text = _text_of(message.get("content"))
                 if text.strip():
                     return text.strip()
-            # 兼容旧 completions 形状。
+            # Support the legacy completions response shape.
             text = _text_of(first.get("text"))
             if text.strip():
                 return text.strip()
@@ -426,10 +426,10 @@ def _nonstream_visible_text(payload: Any, protocol: str) -> str:
 def _iter_sse_lines(
     response: httpx.Response, deadline: float
 ) -> Iterator[bytes]:
-    """流式读取 SSE 行，并强制执行总量/单行/deadline 上限。
+    """Read SSE lines incrementally, enforcing total-byte, line-byte and deadline limits.
 
-    ⚠️ 这里刻意不把「EOF 时残留的半行」当成完整事件 —— 由调用方判断是否
-    真的收到了 message_stop / [DONE]。
+    # Never treat an incomplete line left at EOF as a complete event; the caller checks whether
+    # message_stop / [DONE] was actually received.
     """
 
     buf = bytearray()
@@ -454,7 +454,7 @@ def _iter_sse_lines(
             if line.endswith(b"\r"):
                 line = line[:-1]
             yield line
-    # EOF：残留行仍受单行上限约束；是否算成功由终止标记决定。
+    # EOF leftovers still obey the line limit; termination markers determine success.
     if len(buf) > MAX_SSE_LINE_BYTES:
         raise _ProbeError("sse_line_too_large")
     if buf:
@@ -462,7 +462,7 @@ def _iter_sse_lines(
 
 
 def _iter_sse_events(lines: Iterable[bytes]) -> Iterator[tuple[str | None, str]]:
-    """把 SSE 行切成 (event_name, data)。忽略注释行与无 data 的空块。"""
+    """Split SSE lines into (event_name, data), ignoring comments and empty blocks without data."""
 
     event: str | None = None
     data_lines: list[str] = []
@@ -480,13 +480,13 @@ def _iter_sse_events(lines: Iterable[bytes]) -> Iterator[tuple[str | None, str]]
             continue
         if raw_line.startswith(b"data:"):
             data_lines.append(raw_line[5:].lstrip().decode("utf-8", "replace"))
-    # ⛔ 末尾没有空行分隔的事件块**不派发**：SSE 只有在空行后才算完整帧。
-    # 否则「上游写完 message_stop 数据就断」会被 EOF 悄悄补成成功。
-    # （_iter_sse_lines 会产出 EOF 残留行，这里刻意丢弃。）
+    # Never dispatch an event block without a final blank-line delimiter: SSE frames complete only after a blank line.
+    # Otherwise EOF could silently turn disconnected message_stop data into success.
+    # _iter_sse_lines yields EOF leftovers; deliberately discard them here.
 
 
 def _sse_result(lines: Iterable[bytes], protocol: str) -> tuple[str, bool]:
-    """返回 (可见文本, 是否看到协议终止标记)。"""
+    """Return (visible text, whether a protocol termination marker was observed)."""
 
     parts: list[str] = []
     terminated = False
@@ -499,14 +499,14 @@ def _sse_result(lines: Iterable[bytes], protocol: str) -> tuple[str, bool]:
         try:
             payload = json.loads(data)
         except (TypeError, ValueError):
-            # 空 data 块忽略；非空但坏 JSON = 传输不可信。
+            # Ignore empty data blocks; nonempty invalid JSON means an untrustworthy transport.
             if data.strip():
                 raise _ProbeError("invalid_sse_json") from None
             continue
         if not isinstance(payload, dict):
             continue
         if payload.get("type") == "error" or payload.get("error") is not None:
-            # 已有文本和终止帧也不能抵消显式错误；不把上游错误正文落盘。
+            # Text and termination frames cannot cancel an explicit error; never persist the upstream error body.
             raise _ProbeError("upstream_sse_error")
         kind = payload.get("type") or event
         if kind == "message_stop":
@@ -555,7 +555,7 @@ def _read_bounded(response: httpx.Response, deadline: float) -> bytes:
     return bytes(total)
 
 
-# --------------------------------------------------------------------------- 2. 单用例
+# --------------------------------------------------------------------------- 2. Single case
 
 
 @dataclass
@@ -602,7 +602,7 @@ def _probe_case(
     *,
     deadline: float,
 ) -> None:
-    """执行单个用例并把结果写回 ``plan``（不抛可预期异常）。"""
+    """Execute one case and write its result to ``plan``without raising expected exceptions."""
 
     target = plan.target
     path = PROTOCOL_PATHS[target.protocol]
@@ -622,7 +622,7 @@ def _probe_case(
     headers = {
         "content-type": "application/json",
         "accept": "text/event-stream" if plan.stream else "application/json",
-        # 每个 case 一个全新会话：避免粘滞/账号绑定把不同用例串成同一条链。
+        # Give every case a fresh session so sticky/account bindings cannot join unrelated cases into one chain.
         "x-session-id": f"cpa-verify-{uuid.uuid4().hex}",
     }
     timeout = httpx.Timeout(remaining)
@@ -669,7 +669,7 @@ def _probe_case(
                     return
                 text = _nonstream_visible_text(payload, target.protocol)
                 plan.visible_text = _safe_text(text)
-                # 非流式：只有整段 body 读完且身份/JSON 都正确才算 terminated。
+                # Non-streaming responses terminate only after the entire body is read and identity/JSON validated.
                 plan.terminated = True
                 if not text:
                     plan.error = "no_visible_text"
@@ -691,31 +691,31 @@ def _probe_case(
     except OSError as exc:
         plan.status = "fail"
         plan.error = f"os_{exc.__class__.__name__.lower()}"
-    except Exception as exc:  # noqa: BLE001 - 不泄漏异常文本，只留稳定错误码
+    except Exception as exc:  # noqa: BLE001 - Never leak exception text; retain only a stable error code.
         plan.status = "fail"
         plan.error = f"unexpected_{exc.__class__.__name__.lower()}"
 
 
-# --------------------------------------------------------------------------- 3. 运行
+# --------------------------------------------------------------------------- 3. Run
 
 
 def _manifest_info(manifest_path: str | Path) -> dict[str, Any]:
     path = Path(manifest_path).expanduser().resolve()
     if not path.is_file():
-        raise VerifyUsageError(f"CPA manifest 不存在：{path}")
+        raise VerifyUsageError(f"CPA manifest not found: {path}")
     try:
         data = path.read_bytes()
     except OSError as exc:
-        raise VerifyUsageError(f"CPA manifest 不可读：{path}") from exc
+        raise VerifyUsageError(f"CPA manifest is unreadable: {path}") from exc
     try:
         raw = json.loads(data)
     except (TypeError, ValueError):
         try:
             raw = yaml.safe_load(data.decode("utf-8"))
         except (UnicodeDecodeError, yaml.YAMLError) as exc:
-            raise VerifyUsageError("CPA manifest 既不是 JSON 也不是 YAML") from exc
+            raise VerifyUsageError("CPA manifest is neither JSON nor YAML") from exc
     if not isinstance(raw, dict):
-        raise VerifyUsageError("CPA manifest 顶层必须是 mapping")
+        raise VerifyUsageError("CPA manifest must be a top-level mapping")
 
     info: dict[str, Any] = {"sha256": _sha256(data)}
     for name in MANIFEST_FIELDS:
@@ -742,7 +742,7 @@ def _safe_scalar(value: str | int | float | bool) -> Any:
 def sync_provider_controls(
     candidate_path: str | Path, base_url: str, control_ledger: str | Path,
 ) -> frozenset[str]:
-    """从生产原生账本派生隔离实例的启停状态，并核对 HTTP 消费结果。"""
+    """Derive isolated-instance channel controls from the production native ledger and verify HTTP consumption."""
     _, _, raw = _load_candidate(candidate_path)
     base = _transport_base(base_url)
     try:
@@ -755,9 +755,9 @@ def sync_provider_controls(
                 )
                 response.raise_for_status()
                 if response.json().get("disabled") is not (pid in disabled):
-                    raise VerifyUsageError(f"隔离实例未消费渠道启停状态：{pid}")
+                    raise VerifyUsageError(f"Isolated instance did not consume channel controls: {pid}")
     except (ValueError, httpx.HTTPError) as exc:
-        raise VerifyUsageError("渠道启停同步失败；检查生产账本和隔离实例管理接口") from exc
+        raise VerifyUsageError("Channel control synchronization failed; check the production ledger and isolated management API") from exc
     return disabled
 
 
@@ -788,10 +788,10 @@ def run_probes(
     total_deadline_s: float | None = None,
     control_ledger: str | Path | None = None,
 ) -> dict[str, Any]:
-    """对已用 probe 配置启动的隔离 Gateway 跑完整必需用例矩阵。
+    """Run the full required matrix against an isolated Gateway already started with the probe configuration.
 
-    ``base_url`` 必须是字面 loopback http，且不能是生产/旧入口端口。
-    任何 required 用例失败 → ``result="FAIL"``（CLI 退出码 1）。
+    ``base_url`` Require literal loopback http and reject production/legacy ports.
+    Any required case failure produces ``result="FAIL"``(CLI exit code 1).
     """
 
     candidate, raw_bytes, raw = _load_candidate(candidate_path)
@@ -799,10 +799,10 @@ def run_probes(
     _refuse_unsafe_output(output, candidate=candidate)
     base = _transport_base(base_url)
     if total_deadline_s is None:
-        # 运行时读取常量，便于调用方/测试按需收紧；默认仍为 240s。
+        # Read constants at runtime so callers/tests can tighten limits; the default remains 240s.
         total_deadline_s = DEFAULT_TOTAL_DEADLINE_S
     if not isinstance(total_deadline_s, (int, float)) or total_deadline_s <= 0:
-        raise VerifyUsageError("total_deadline_s 必须是正数")
+        raise VerifyUsageError("total_deadline_s must be positive")
 
     disabled = (
         sync_provider_controls(candidate, base, control_ledger)
@@ -814,17 +814,17 @@ def run_probes(
     excluded = [p for p in plans if not p.required]
     if not required:
         raise VerifyUsageError(
-            "候选没有 plan billing 用例；如确需验证付费腿请显式 --with-paid"
+            "Candidate has no plan billing cases; explicitly use --with-paid if paid-leg verification is intended"
         )
 
     manifest_info = _manifest_info(cpa_manifest) if cpa_manifest else None
     deadline = time.monotonic() + float(total_deadline_s)
 
-    # trust_env=False：不读 HTTP(S)_PROXY / netrc，避免请求被环境代理带出 loopback。
+    # trust_env=False ignores HTTP(S)_PROXY/netrc, preventing environment proxies from forwarding loopback requests.
     with httpx.Client(trust_env=False, follow_redirects=False) as client:
         for plan in required:
             if time.monotonic() >= deadline:
-                # 超时未跑项保留在输出里，绝不静默省略。
+                # Preserve timed-out, unrun cases in the output; never silently omit them.
                 plan.status = "not_run"
                 plan.ok = False
                 plan.error = "deadline_exceeded"
@@ -860,7 +860,7 @@ def run_probes(
     if manifest_info is not None:
         result["cpa_manifest"] = manifest_info
 
-    # 输出只含白名单字段；先断言一次，防止后续维护误加敏感键。
+    # Output only allowlisted fields; assert this to prevent later additions of sensitive keys.
     assert set(result) <= OUTPUT_KEYS, set(result) - OUTPUT_KEYS
     for case in result["cases"]:
         assert set(case) == CASE_KEYS, set(case) ^ CASE_KEYS
@@ -872,7 +872,7 @@ def run_probes(
             mode=0o600,
         )
     except OSError as exc:
-        raise VerifyUsageError(f"验证结果写入失败：{output}") from exc
+        raise VerifyUsageError(f"Failed to write verification results: {output}") from exc
     return result
 
 
@@ -882,32 +882,32 @@ def run_probes(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cpa_verify.py",
-        description="固定 provider/model 的隔离 HTTP 传输验证器（不启动服务、不 promote）",
+        description="Isolated HTTP transport verifier for a fixed provider/model; never starts services or promotes",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    cfg = sub.add_parser("config", help="从候选克隆 probe 配置（单腿 alias，0600）")
+    cfg = sub.add_parser("config", help="Clone a probe configuration from the candidate: single-leg aliases, mode 0600")
     cfg.add_argument("--candidate", required=True)
     cfg.add_argument("--output", required=True)
 
-    run = sub.add_parser("run", help="对隔离 Gateway 跑全部必需用例")
+    run = sub.add_parser("run", help="Run all required cases against the isolated Gateway")
     run.add_argument("--candidate", required=True)
     run.add_argument("--base-url", required=True)
     run.add_argument("--output", required=True)
-    run.add_argument("--control-ledger", default=None, help="只读生产原生启停状态，并同步到隔离实例")
-    controls = sub.add_parser("sync-controls", help="同步并核对隔离实例的生产渠道启停状态")
+    run.add_argument("--control-ledger", default=None, help="Read production native channel controls and synchronize the isolated instance")
+    controls = sub.add_parser("sync-controls", help="Synchronize and verify production channel controls on the isolated instance")
     controls.add_argument("--candidate", required=True)
     controls.add_argument("--base-url", required=True)
     controls.add_argument("--control-ledger", required=True)
     run.add_argument(
         "--with-paid",
         action="store_true",
-        help="把 payg/付费腿加入 required（默认 excluded_by_policy）",
+        help="Include payg/paid legs in required; default: excluded_by_policy",
     )
     run.add_argument(
         "--cpa-manifest",
         default=None,
-        help="可选：绑定 manifest 文件 SHA 与其声明的 binary/config 身份字段",
+        help="Optional: bind the manifest file SHA and its declared binary/config identity fields",
     )
     return parser
 
@@ -916,7 +916,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     try:
         args = parser.parse_args(argv)
-    except SystemExit as exc:  # argparse 的用法错误统一映射为 2
+    except SystemExit as exc:  # Normalize argparse usage errors to exit code 2.
         return 2 if exc.code not in (0, None) else 0
 
     try:

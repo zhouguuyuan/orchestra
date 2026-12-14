@@ -8,7 +8,7 @@ These are proposals rather than created or assigned issues. Check existing discu
 
 | Outcome | Relevant files | Acceptance |
 | --- | --- | --- |
-| Clarify first-run service-only setup | `docs/local-entry.md`, `README.md`, `README.zh-CN.md` | A fresh reader distinguishes an empty console, a configured target, a dispatch plan, and real execution |
+| Clarify first-run service-only setup | `docs/local-entry.md`, `README.md`, `docs/usage.md` | A fresh reader distinguishes an empty console, a configured target, a dispatch plan, and real execution |
 | Document one native-channel capability | `docs/native-channels.md`, `docs/execution-catalog.md` | Describe prerequisites and an unsupported case, using the actual CLI parser rather than a live personal account |
 | Improve a quota-state fixture | `tests/test_channel_console.mjs`, `tests/test_model_management.py` | Unknown, stale, failed, and local-estimate states remain distinct; no upstream request or credential is needed |
 
@@ -26,7 +26,7 @@ Avoid production configuration, real ledgers, account identifiers, and private t
 
 **English:** Orchestra brings native agent sessions, bounded delegation, and resource routing into one local execution workspace. Define Super/Sub pools, inspect dispatch plans, and keep configuration publication separate from task execution. Native clients retain their authentication and approval systems.
 
-**中文：** Orchestra 让主会话、任务委派和资源策略协同有序。通过 Super/Sub 池组织执行目标，先检查派工计划，再开展明确授权的工作；原生客户端继续负责认证、审批与权限。
+**Short form:** Orchestra keeps agent sessions, delegation, and resource policies in concert. Organize execution targets in Super/Sub pools, inspect the dispatch plan first, and then run explicitly authorized work; native clients keep handling authentication, approvals, and permissions.
 
 These are future announcement drafts, not evidence of a launch or listing. Identify your relationship to the project, respect community rules, and avoid coordinated voting.
 

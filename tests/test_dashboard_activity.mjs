@@ -127,7 +127,7 @@ async function flush() {
 }
 
 test('active models and recent successful calls are rendered correctly', async () => {
-  assert.ok(dashboardHtml.includes('最近成功调用（非运行中）'));
+  assert.ok(dashboardHtml.includes('Recent successful calls (not currently running)'));
 
   const health = {
     stats: {
@@ -166,7 +166,7 @@ test('empty active shows idle, missing active shows unknown status', async () =>
     },
   });
   await flush();
-  assert.ok(idleApp.currentModels.innerText.includes('当前空闲，没有正在执行的调用'));
+  assert.ok(idleApp.currentModels.innerText.includes('Currently idle, no calls in progress'));
 
   const unknownApp = boot({
     health: {
@@ -176,8 +176,8 @@ test('empty active shows idle, missing active shows unknown status', async () =>
     },
   });
   await flush();
-  assert.ok(unknownApp.currentModels.innerText.includes('运行状态未知'));
-  assert.ok(!unknownApp.currentModels.innerText.includes('当前空闲'));
+  assert.ok(unknownApp.currentModels.innerText.includes('Runtime state unknown'));
+  assert.ok(!unknownApp.currentModels.innerText.includes('Currently idle'));
 });
 
 test('provider/model strings with HTML are set via innerText and not written to innerHTML', async () => {
@@ -240,7 +240,7 @@ test("health HTTP failure clears old activity and recovers", async () => {
   assert.ok(app.currentModels.innerText.includes("live → p / m"));
   failed = true;
   await app.load();
-  assert.ok(app.currentModels.innerText.includes("读取失败"));
+  assert.ok(app.currentModels.innerText.includes("Failed to read"));
   assert.ok(!app.currentModels.innerText.includes("live →"));
   failed = false;
   await app.load();
@@ -255,8 +255,8 @@ test("quota rejection does not erase successful health", async () => {
     },
   });
   await flush();
-  assert.ok(app.currentModels.innerText.includes("空闲"));
-  assert.ok(app.elements.get("sys-status-text").innerText.includes("网关在线"));
+  assert.ok(app.currentModels.innerText.includes("idle"));
+  assert.ok(app.elements.get("sys-status-text").innerText.includes("Gateway online"));
 });
 
 for (const oldStatus of [200, 500]) {
@@ -276,18 +276,18 @@ for (const oldStatus of [200, 500]) {
     finishOld(response(oldStatus, { stats: { active: [{ alias: "old", provider: "old-p", model: "old-m" }], recent: [] } }));
     await flush();
     assert.ok(app.currentModels.innerText.includes("new → new-p / new-m"));
-    assert.ok(app.elements.get("sys-status-text").innerText.includes("网关在线"));
+    assert.ok(app.elements.get("sys-status-text").innerText.includes("Gateway online"));
   });
 }
 
 for (const [state, label] of [
-  ['preferred', 'Sticky 保持中'],
-  ['degraded', '降级粘滞'],
-  ['reselect', '等待重新选路'],
-  [undefined, '绑定状态未知'],
-  ['<img src=x onerror=alert(1)>', '绑定状态未知'],
+  ['preferred', 'Sticky holding'],
+  ['degraded', 'Degraded stickiness, awaiting recovery check'],
+  ['reselect', 'Binding invalid, awaiting re-routing'],
+  [undefined, 'Binding state unknown'],
+  ['<img src=x onerror=alert(1)>', 'Binding state unknown'],
 ]) {
-  test(`会话绑定显示后端真实状态 ${state}`, async () => {
+  test(`Session bindings show the backend's actual state ${state}`, async () => {
     const app = boot({ health: {
       sessions: [{ session_id: 'synthetic', provider: 'p', model: 'm',
         cache_domain: 'domain', age_s: 1, routing_state: state }],
@@ -296,12 +296,12 @@ for (const [state, label] of [
     await flush();
     const html = app.elements.get('session-table-body').innerHTML;
     assert.ok(html.includes(label));
-    if (state !== 'preferred') assert.ok(!html.includes('Sticky 保持中'));
+    if (state !== 'preferred') assert.ok(!html.includes('Sticky holding'));
     assert.ok(!html.includes('<img'));
   });
 }
 
-test('健康读取失败后旧绑定和熔断不能继续显示为当前健康', async () => {
+test('After a health-read failure, old bindings and circuit breakers must not look currently healthy', async () => {
   let failed = false;
   const app = boot({ healthHandler: () => response(failed ? 503 : 200, {
     sessions: [{ session_id: 'old-session', provider: 'p', model: 'm', routing_state: 'preferred' }],
@@ -310,20 +310,20 @@ test('健康读取失败后旧绑定和熔断不能继续显示为当前健康',
   }) });
   await flush();
   assert.ok(app.elements.get('session-table-body').innerHTML.includes('old-session'));
-  assert.ok(app.elements.get('breaker-table-body').innerHTML.includes('健康可用'));
+  assert.ok(app.elements.get('breaker-table-body').innerHTML.includes('Healthy and available'));
   failed = true;
   await app.load();
-  assert.ok(app.elements.get('session-table-body').innerHTML.includes('未知'));
+  assert.ok(app.elements.get('session-table-body').innerHTML.includes('unknown'));
   assert.ok(!app.elements.get('session-table-body').innerHTML.includes('old-session'));
-  assert.ok(app.elements.get('breaker-table-body').innerHTML.includes('未知'));
-  assert.ok(!app.elements.get('breaker-table-body').innerHTML.includes('健康可用'));
+  assert.ok(app.elements.get('breaker-table-body').innerHTML.includes('unknown'));
+  assert.ok(!app.elements.get('breaker-table-body').innerHTML.includes('Healthy and available'));
   failed = false;
   await app.load();
   assert.ok(app.elements.get('session-table-body').innerHTML.includes('old-session'));
 });
 
 for (const failure of ['http', 'network', 'pending']) {
-  test(`健康接口 ${failure} 不阻断独立配额读取`, async () => {
+  test(`Health endpoint ${failure} does not block independent quota reads`, async () => {
     let finishHealth;
     const app = boot({
       healthHandler: () => {
@@ -346,7 +346,7 @@ for (const failure of ['http', 'network', 'pending']) {
 }
 
 for (const oldStatus of [200, 503]) {
-  test(`旧配额响应 ${oldStatus} 不能覆盖新配额`, async () => {
+  test(`Old quota response ${oldStatus} cannot overwrite newer quota`, async () => {
     let finishOld;
     let calls = 0;
     const app = boot({
@@ -376,16 +376,16 @@ test("health expiry shows last read time and fresh poll restores idle", async ()
   const tick = app.intervals.find(item => item.ms === 1000);
   assert.ok(tick);
   tick.fn();
-  assert.ok(app.elements.get("sys-status-text").innerText.includes("上次读取"));
+  assert.ok(app.elements.get("sys-status-text").innerText.includes("last read"));
   vm.runInContext("lastHealthSuccessTime = Date.now() - 16000", app.context);
   tick.fn();
-  assert.ok(app.currentModels.innerText.includes("已过期"));
-  assert.ok(app.elements.get("sys-status-text").innerText.includes("上次读取"));
-  assert.ok(app.elements.get('session-table-body').innerHTML.includes('未知'));
+  assert.ok(app.currentModels.innerText.includes("Health status is stale"));
+  assert.ok(app.elements.get("sys-status-text").innerText.includes("last read"));
+  assert.ok(app.elements.get('session-table-body').innerHTML.includes('unknown'));
   assert.ok(!app.elements.get('session-table-body').innerHTML.includes('fresh-session'));
-  assert.ok(app.elements.get('breaker-table-body').innerHTML.includes('未知'));
+  assert.ok(app.elements.get('breaker-table-body').innerHTML.includes('unknown'));
   await app.load();
   tick.fn();
-  assert.ok(app.currentModels.innerText.includes("空闲"));
-  assert.ok(app.elements.get("sys-status-text").innerText.includes("网关在线"));
+  assert.ok(app.currentModels.innerText.includes("idle"));
+  assert.ok(app.elements.get("sys-status-text").innerText.includes("Gateway online"));
 });

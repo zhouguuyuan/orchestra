@@ -1,4 +1,4 @@
-"""Anthropic Messages API 适配器（原生 /v1/messages 直通）。"""
+"""Anthropic Messages adapter for native /v1/messages passthrough."""
 from __future__ import annotations
 
 from typing import Any
@@ -25,7 +25,7 @@ class AnthropicAdapter(ProviderAdapter):
 
     def auth_headers(self) -> dict[str, str]:
         if not self.api_key:
-            raise RuntimeError(f"{self.spec.id}: 环境变量 {self.spec.api_key_env} 未设置")
+            raise RuntimeError(f"{self.spec.id}: environment variable {self.spec.api_key_env} is not set")
         return {
             "x-api-key": self.api_key,
             "anthropic-version": API_VERSION,
@@ -45,7 +45,7 @@ class AnthropicAdapter(ProviderAdapter):
         )
 
     def merge_stream_usage(self, obj: Any, acc: dict[str, int]) -> None:
-        """anthropic 流：message_start 给 input，message_delta 给累计 output。"""
+        """Anthropic streams: message_start provides input; message_delta provides cumulative output."""
         if not isinstance(obj, dict):
             return
         u = obj.get("usage")
@@ -55,7 +55,7 @@ class AnthropicAdapter(ProviderAdapter):
             _merge_max(acc, "cache_write_tokens", u.get("cache_creation_input_tokens"))
         if obj.get("type") == "message_delta" and isinstance(u, dict):
             _merge_max(acc, "output_tokens", u.get("output_tokens"))
-        # 有的网关把 usage 放在 message_start.message.usage
+        # Some gateways place usage in message_start.message.usage.
         msg = obj.get("message")
         if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
             mu = msg["usage"]
@@ -69,22 +69,22 @@ _THINKING_PLACEHOLDER = {"type": "thinking", "thinking": "", "signature": ""}
 
 
 def repair_thinking_history(body: dict) -> dict:
-    """给「要求回传 thinking」的上游补齐历史里缺的 thinking 块。
+    """Add missing historical thinking placeholders only for upstreams requiring replayed thinking blocks.
 
-    实测（2026-10-29，DeepSeek `POST /anthropic/v1/messages`，deepseek-flash）：
+    Observed on 2026-10-29 with DeepSeek `POST /anthropic/v1/messages`,deepseek-flash):
 
-      ① thinking=enabled 且**最后一轮 assistant** 含 tool_use、content 里却没有
-         thinking 块 ⇒
+      1. With thinking enabled, the last assistant turn contained tool_use but no
+         thinking block, producing
          400 invalid_request: The `content[].thinking` in the thinking mode
                               must be passed back to the API.
-      ② 同一请求补一个空 thinking 块（`thinking:""`、`signature:""`）⇒ 200。
-      ③ 把 `thinking` 改成 disabled ⇒ 也 200，但那条会话此后每一轮都拿不到推理。
+      2. Adding an empty thinking block to the same request,`thinking:""`、`signature:""`)⇒ 200.
+      3. Changing `thinking` to disabled also returned 200, but removed reasoning from all subsequent session turns.
 
-    ⇒ 选②。缺块的那一轮本来**不是这条腿答的**（会话中途换过渠道），或客户端把
-    签不过的 thinking 块丢了；原始推理拿不回来，也不该编 —— 占位块的 thinking
-    是空串，不是伪造的推理。下一轮上游给出真 thinking 后，历史自然就补回来了。
+    Choose option2. The missing turn came from another route after a session switch, or the client
+    removed an unverifiable thinking block. Original reasoning cannot be recovered and must not be invented;
+    the placeholder has empty thinking text, not fabricated reasoning. A later real upstream thinking block restores history naturally.
 
-    另外该端点认不出 `redacted_thinking`（实测 422 unknown variant），一并摘掉。
+    The endpoint also rejects `redacted_thinking` with 422 unknown variant; remove it as well.
     """
     if not isinstance(body, dict):
         return body
@@ -92,13 +92,13 @@ def repair_thinking_history(body: dict) -> dict:
     if not isinstance(raw_messages, list) or not raw_messages:
         return body
 
-    # 1. 查找需要补充 thinking 占位块的非末尾 assistant 消息索引
-    # （末尾 assistant 是预填充续写，不补）
+    #1. Find nonfinal assistant messages requiring thinking placeholders.
+    # The final assistant message is prefill continuation; do not add a placeholder.
     indexes_needing_placeholder = set()
     thinking = body.get("thinking")
-    # 实测（2026-11-09）：**请求里没有 thinking 字段**时，含 tool_use 的历史同样
-    # 被要求回传 thinking 块（400 同一句报错）；只有显式 disabled 才不要求。
-    # 旧判据只认 enabled ⇒ 从别的渠道切过来、客户端没带 thinking 的会话每次 400。
+    # Observed on 2026-11-09: even without a thinking request field, history containing tool_use
+    # requires replayed thinking blocks and returns the same400 otherwise. Only explicit disabled exempts it.
+    # The old enabled-only criterion caused repeated400 after switching routes when clients omitted thinking.
     thinking_type = thinking.get("type") if isinstance(thinking, dict) else None
     if thinking_type in (None, "enabled"):
         last_idx = len(raw_messages) - 1
@@ -112,7 +112,7 @@ def repair_thinking_history(body: dict) -> dict:
                     if "tool_use" in types and "thinking" not in types:
                         indexes_needing_placeholder.add(i)
 
-    # 2. 检查是否有 redacted_thinking 需要剔除
+    #2. Check whether redacted_thinking needs removal.
     has_redacted = any(
         isinstance(m, dict)
         and isinstance(m.get("content"), list)
@@ -123,7 +123,7 @@ def repair_thinking_history(body: dict) -> dict:
     if not indexes_needing_placeholder and not has_redacted:
         return body
 
-    # 3. 产生修改副本，不修改传入的原始结构
+    #3. Create a modified copy without mutating the original input structure.
     messages: list = []
     for i, message in enumerate(raw_messages):
         if not isinstance(message, dict):
@@ -148,12 +148,12 @@ def repair_thinking_history(body: dict) -> dict:
 
 
 def lower_inline_tool_additions(body: dict) -> dict:
-    """把 inline tool_definition 降级为顶层自定义工具 + tool_reference。
+    """Degrade inline tool_definition into top-level custom tools and tool_reference.
 
-    DeepSeek 的 `/anthropic` 端点返回 422 `unknown variant tool_definition,
-    expected tool_reference`。Anthropic beta 的语义允许把已知工具放到顶层 `tools`
-    再从消息里引用；该降级只对显式声明不支持 inline additions 的 provider 执行。
-    这会让 top-level tools 前缀改变（缓存失效），但不丢工具定义，也不删掉历史调用。
+    DeepSeek’s `/anthropic` endpoint returns 422 `unknown variant tool_definition,
+    expected tool_reference`. Anthropic beta semantics allow known tools at top level `tools`
+    and references from messages. Apply this adaptation only to providers explicitly declaring no inline additions support.
+    This changes the top-level tools prefix and invalidates cache, but preserves definitions and historical calls.
     """
     out = dict(body)
     tools = list(body.get("tools") or [])
@@ -182,12 +182,12 @@ def lower_inline_tool_additions(body: dict) -> dict:
                     name = definition.get("name")
                     schema = definition.get("input_schema")
                     if not isinstance(name, str) or not isinstance(schema, dict):
-                        # DeepSeek 不支持 inline server/MCP tool 定义；别把它们原样
-                        # 送回去触发 422，但保留其它支持的消息块与工具定义。
+                        # DeepSeek does not support inline server/MCP tool definitions. Do not replay them
+                        # into422 errors; retain other supported message blocks and definitions.
                         changed = True
                         continue
-                    # Anthropic-compatible downstream 只收标准 user-defined tool 字段；
-                    # 丢掉 Claude-only 的 inline/cache 控制字段，保留 strict（若有）。
+                    # Anthropic-compatible downstreams accept standard user-defined tool fields only.
+                    # Remove Claude-only inline/cache controls while retaining strict when present.
                     normalized = {
                         key: definition[key]
                         for key in ("name", "description", "input_schema", "strict")

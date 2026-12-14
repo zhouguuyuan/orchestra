@@ -1,4 +1,4 @@
-"""可选执行后端目录；SeatMux 独立部署，认证与账号池仍归外部系统。"""
+"""Optional backend catalog; SeatMux is independently deployed and external systems own authentication/accounts."""
 from __future__ import annotations
 
 import os
@@ -10,11 +10,11 @@ def parse_backend_plugins(raw) -> dict[str, bool]:
     if raw is None:
         return {}
     if not isinstance(raw, dict) or set(raw) - {"seatmux"}:
-        raise ValueError("backend_plugins 当前只支持 seatmux；不动态导入任意第三方代码")
+        raise ValueError("backend_plugins currently supports seatmux only, without arbitrary dynamic third-party imports")
     result = {}
     for name, spec in raw.items():
         if not isinstance(spec, dict) or set(spec) != {"enabled"} or type(spec['enabled']) is not bool:
-            raise ValueError("backend_plugins.seatmux 须恰好包含布尔 enabled")
+            raise ValueError("backend_plugins.seatmux must contain exactly a boolean enabled")
         result[name] = spec['enabled']
     return result
 
@@ -33,12 +33,12 @@ def backend_catalog(cfg) -> list[dict]:
              "capabilities": ["native_task"], "transport": "acp", "execution_method": "seatmux_acp",
              "authentication_owner": "seatmux", "accounts_owner": "seatmux", "quota_owner": "seatmux",
              "generation_verified": False, "manages_external_service": False,
-             "note": "启停仅控制 Orchestra 新派工；不启停 SeatMux 服务，不改账号或在途任务。"
-                     "登记需显式配置 external_sub 的独立安装路径，不导入凭据或 vendor 源码。"}
+             "note": "Enable/disable controls only new Orchestra dispatch, not SeatMux services, accounts or in-flight tasks."
+                     "Registration requires an explicit independent external_sub installation path, never credential/vendor imports."}
     if spec is not None and getattr(spec, "transport", "subprocess") == "plugin":
         from .seatmux_plugin import describe
 
-        # 只读入口点元数据，不导入第三方代码；契约在首个模型会话加载时校验。
+        # Read entry-point metadata only; validate the contract when the first model session loads.
         plugin = describe()
         row.update(discovered=plugin["discovered"], available=plugin["discovered"] and seatmux_enabled(cfg),
                    transport="plugin", execution_method="seatmux_plugin", plugin=plugin,

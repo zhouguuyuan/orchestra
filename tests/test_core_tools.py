@@ -1,4 +1,4 @@
-"""工具交换不变式：配对修复与 id 可逆编码。"""
+"""Tool-exchange invariants: pairing repair and reversible ID encoding."""
 from __future__ import annotations
 
 from orchestra.core.ir import Message, Part
@@ -42,7 +42,7 @@ def test_repair_keeps_valid_pairing_and_empty_messages_removed():
     msgs = [
         Message("assistant", [_call("c1")]),
         Message("user", [_result("c1")]),
-        Message("user", []),  # 空的保留与否都不该影响后续
+        Message("user", []),  # Keeping/removing empty messages must not affect later pairing.
     ]
     out, dropped = repair(msgs)
     assert dropped == []
@@ -50,7 +50,7 @@ def test_repair_keeps_valid_pairing_and_empty_messages_removed():
 
 
 def test_tool_id_encoding_is_reversible_and_safe():
-    for raw in ["call_abc123", "Bash:0#x", "a|b", "工具"]:
+    for raw in ["call_abc123", "Bash:0#x", "a|b", "Tool"]:
         enc = to_anthropic_id(raw)
         assert is_safe_id(enc), (raw, enc)
         assert from_anthropic_id(enc) == raw

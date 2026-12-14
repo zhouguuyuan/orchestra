@@ -1,4 +1,4 @@
-"""原生矩阵 SSE 判据的离线回归；不启动 CPA binary、CLI 或网络。"""
+"""Offline regression for native matrix SSE criteria; never start CPA binary, CLI or network."""
 from __future__ import annotations
 
 import contextlib
@@ -43,7 +43,7 @@ def stream(*, error=None, split_usage=False, stop_reason="end_turn"):
 @pytest.fixture(autouse=True)
 def forbid_binary(monkeypatch):
     def denied(*args, **kwargs):
-        pytest.fail("离线测试不得启动或读取 CPA binary")
+        pytest.fail("Offline tests must not start or read the CPA binary")
     monkeypatch.setattr(matrix, "native_stack", denied)
     monkeypatch.setattr(matrix.cpa, "verify_binary", denied)
 
@@ -121,7 +121,7 @@ def test_usage_updates_are_cumulative_not_additive():
     ("named", False), ("typed", False), ("field", False), (None, False), (None, True),
 ])
 def test_matrix_persists_real_sse_case_verdict(monkeypatch, tmp_path, error, cleanup_failure):
-    # 其他九项显式替身，仅验证 SSE 判据进入原聚合器与落盘出口，不算整矩阵验收。
+    # Explicit substitutes for the other nine cases verify aggregation/persistence only, not full-matrix acceptance.
     stack, response, requests = transport(monkeypatch, stream(error=error))
 
     @contextlib.contextmanager

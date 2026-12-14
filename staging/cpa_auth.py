@@ -137,8 +137,8 @@ def codex_access_snapshot(
 
     The access token must still be valid for at least ``minimum_validity_s``
     seconds.  A missing expiry is never treated as unlimited validity.
-    不刷新 token，不复制 refresh token 或其他白名单外字段；
-    返回的 access token 仍是敏感数据。
+    Does not refresh the token and does not copy the refresh token or any other field outside the allowlist;
+    the returned access token is still sensitive data.
     """
 
     if not isinstance(raw, Mapping):
@@ -263,7 +263,7 @@ def _finite_number(value, name: str) -> float:
     try:
         number = float(value)
     except (ValueError, OverflowError):
-        # 与非有限数值一样走调用方已有的无效快照出口，不回显原值。
+        # Like non-finite values, take the caller's existing invalid-snapshot exit and do not echo the original value.
         raise ValueError(f"{name} must be finite") from None
     if not math.isfinite(number):
         raise ValueError(f"{name} must be finite")

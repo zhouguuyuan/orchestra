@@ -1,32 +1,32 @@
-"""Plan 生命周期（控制面）。
+"""Plan lifecycle control plane.
 
-请求热路径上只问两个问题，别的都不问：
+The request hot path asks only two questions:
 
-    can_accept_new_session(spec)         —— 能不能接**新**会话
-    can_continue_existing_session(spec)  —— 已经在它上面的会话能不能继续
+    can_accept_new_session(spec)         — may it accept a new session?
+    can_continue_existing_session(spec)  — may an existing session continue?
 
-这两个谓词**不是**同一个判据，这是本模块存在的理由。一个 Plan 快用完时，
-正确的做法是「不再往上面放新会话，但已经跑起来的会话别搬」—— 搬一次，
-那份几十 k 的 prefix 就得在另一个账号上全额 cache miss，而缓存正是
-「尽量长期用同一个 API」这条需求要保的东西。
+These predicates deliberately differ. When a Plan nears exhaustion,
+stop adding new sessions but retain those already running. Moving one
+forces a large prefix cache miss on another account, defeating the goal
+of preserving long-lived API affinity.
 
-滞回（hysteresis）
+Hysteresis
 ------------------
-进入与退出用**不同**的阈值：低于 `drain_headroom` 进 DRAINING，回到
-`recover_headroom` 以上才回 ACTIVE。用同一个阈值会抖：额度在阈值附近来回时，
-provider 一会儿接新会话一会儿不接，而每次「接」都可能是一次马上要搬家的分配。
+Enter and exit at different thresholds: below `drain_headroom` enters DRAINING; only recovery above
+`recover_headroom` returns to ACTIVE. A single threshold would oscillate near the boundary,
+repeatedly admitting sessions that soon require moving again.
 
-到期
+Expiration
 ----
-EXPIRED 只挡住**还没开始**的请求（新会话与老会话的新请求都挡），
-⛔ 不去掐已经在跑的请求 —— 上游已经收下的那一个自然跑完即可。
-这一点是**结构性**的：本模块不持有任何在途请求的句柄，也没有取消接口，
-所以「到点切断连接」在代码上没有作恶的地方（`engine._invoke*` 也不会重读状态）。
+EXPIRED blocks requests not yet started, including new requests in existing sessions,
+without terminating an in-flight request already accepted upstream.
+This is structural: the module holds no in-flight request handles or cancellation API,
+so it cannot cut off a connection at expiration (`engine._invoke*` does not re-read state either).
 
-判据顺序
+Predicate order
 --------
-`EXPIRED > COOLDOWN > EXHAUSTED > DRAINING > EXPIRING_SOON > ACTIVE`。
-前三个都让**两个**谓词同时为 False，后两个只挡新会话。
+`EXPIRED > COOLDOWN > EXHAUSTED > DRAINING > EXPIRING_SOON > ACTIVE`.
+The first three conditions reject both predicates; the last two block only new sessions.
 """
 from __future__ import annotations
 
@@ -36,40 +36,40 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from .types import ControlConfig, ProviderSpec, QuotaSnapshot
 
-if TYPE_CHECKING:  # 只为类型标注；运行时不 import，避免 config↔router 的环
+if TYPE_CHECKING:  # Type annotations only; avoid the config/router runtime import cycle.
     from .quota.manager import QuotaManager
     from .router.breaker import Breaker
 
 ACTIVE = "active"
 DRAINING = "draining"
 EXPIRING_SOON = "expiring_soon"
-# ⛔ 运行时不 import manager（见上面的 TYPE_CHECKING 注释：config↔router 有环），
-# 所以这个源词在这里**逐字重复**一次。两处必须一致 —— 有测试盯着
-# （test_official.py 的 forecast 那条）。
+# Do not import manager at runtime; see the config/router cycle noted above.
+# Repeat this source label verbatim here; both copies must stay identical,
+# as checked by the forecast case in test_official.py.
 _UNKNOWN_SOURCE = "official_unavailable"
 EXPIRED = "expired"
 EXHAUSTED = "exhausted"
 COOLDOWN = "cooldown"
 UNAVAILABLE = "unavailable"
 
-# 允许接新会话的状态 —— 只有一个。
+# The sole state that accepts new sessions.
 ACCEPTING = frozenset({ACTIVE})
-# 允许已在它上面的会话继续的状态。DRAINING / EXPIRING_SOON 在这里：
-# 「不再加人」与「把在跑的人赶走」是两件事。
+# States allowing existing sessions to continue include DRAINING and EXPIRING_SOON:
+# stopping new admissions differs from expelling running sessions.
 CONTINUABLE = frozenset({ACTIVE, DRAINING, EXPIRING_SOON})
 
-# 坏状态（用于「恢复了」这类转移判定）
+# Unhealthy states used to detect recovery transitions.
 BAD = frozenset({DRAINING, EXPIRING_SOON, EXPIRED, EXHAUSTED, COOLDOWN, UNAVAILABLE})
 
-# breaker 的状态字面量。**不**从 router.breaker import：`router/__init__`
-# 会拉进 router.router → config → 这里，形成环。改这里的字面量前先看
-# `router/breaker.py` 的 CLOSED/HALF_OPEN/OPEN。
+# Breaker state literals are not imported from router.breaker: `router/__init__`
+# that imports router.router -> config -> this module. Before editing these literals, check
+# `router/breaker.py` for CLOSED/HALF_OPEN/OPEN.
 _BREAKER_OPEN = "open"
 
 
 @dataclass(frozen=True)
 class PlanState:
-    """某个 provider 在某一刻的生命周期读数。"""
+    """One provider’s lifecycle reading at a given instant."""
 
     provider: str
     billing: str
@@ -90,7 +90,7 @@ class PlanState:
 
 @dataclass(frozen=True)
 class PoolCapacity:
-    """Plan 池的容量读数。`usable_plans` 用的是**唯一能接新会话**的口径。"""
+    """Capacity reading for a Plan pool. `usable_plans` Count only providers able to accept new sessions."""
 
     total_plans: int
     by_status: dict[str, int]
@@ -105,11 +105,11 @@ class PoolCapacity:
 
 @dataclass(frozen=True)
 class Forecast:
-    """某个 provider 按**实测消耗速度**还能撑多久。
+    """Estimated provider lifetime based on measured consumption rate.
 
-    ⛔ 不跨 provider 相加：额度单位由各自的 meter 决定（Go 是美元等价值、
-    Claude 侧可能是 credit），把两份不同单位的 remaining 加起来是一个
-    看起来像读数、实际没有定义的数字。池级数字只在单位一致时给（见 pool_eta）。
+    Never sum across providers with different meter units: Go may use dollar-equivalents
+    while Claude may use credits. Adding those remaining values produces
+    an undefined number. Pool totals require matching units; see pool_eta.
     """
 
     provider: str
@@ -121,7 +121,7 @@ class Forecast:
 
 
 def day_start(now: float) -> float:
-    """本地日界（当日 00:00）。PAYG 的「当日消费」按本地日算。"""
+    """Local midnight; PAYG daily spending follows the local calendar day."""
     lt = time.localtime(now)
     return time.mktime(
         (lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, lt.tm_wday, lt.tm_yday, lt.tm_isdst)
@@ -129,10 +129,10 @@ def day_start(now: float) -> float:
 
 
 class Lifecycle:
-    """把 quota / breaker 的读数折成一个状态词 + 两个谓词。
+    """Convert quota and breaker readings into a state and two predicates.
 
-    有状态，但只有一样：上一步的状态词（滞回要用）。它**不**缓存额度读数——
-    额度是会动的，缓存一个读数等于把过期的数当成现在的数。
+    The only retained state is the previous state word for hysteresis. Never cache quota
+    readings here: changing quota would make a cached value stale.
     """
 
     def __init__(
@@ -146,7 +146,7 @@ class Lifecycle:
         self.control = control or ControlConfig()
         self._last: dict[str, str] = {}
 
-    # ------------------------------------------------------------------ 读
+    # ------------------------------------------------------------------ Read path
 
     def state(self, spec: ProviderSpec, now: float | None = None) -> PlanState:
         now = time.time() if now is None else now
@@ -156,24 +156,24 @@ class Lifecycle:
         prev = self._last.get(spec.id)
 
         if expires_at is not None and now >= expires_at:
-            status, reason = EXPIRED, "订阅已到期"
+            status, reason = EXPIRED, "Subscription expired"
         elif self.quota.official_unavailable_reason(spec.ledger_key) is not None:
             status = UNAVAILABLE
-            reason = self.quota.official_unavailable_reason(spec.ledger_key) or "官方读数不可用"
+            reason = self.quota.official_unavailable_reason(spec.ledger_key) or "Official reading unavailable"
             # No usable pool capacity. Raw quota snapshots remain explicitly unknown.
             headroom = 0.0
         elif self._breaker_open(spec, now):
-            status, reason = COOLDOWN, "熔断中（临时故障冷却）"
+            status, reason = COOLDOWN, "Circuit open (temporary failure cooldown)"
         elif spec.windows and headroom <= 0.0:
-            status, reason = EXHAUSTED, "额度已耗尽" + self._reset_hint(spec, now)
+            status, reason = EXHAUSTED, "Quota exhausted" + self._reset_hint(spec, now)
         elif self._is_draining(headroom, prev):
             status, reason = DRAINING, (
-                f"额度吃紧 headroom={headroom:.4f} "
+                f"Low quota headroom={headroom:.4f} "
                 f"< drain={self.control.drain_headroom:.4f}"
-                + ("（滞回：未回到 recover 之上）" if headroom >= self.control.drain_headroom else "")
+                + (" (hysteresis: not yet above recover)" if headroom >= self.control.drain_headroom else "")
             )
         elif expires_in is not None and expires_in <= self.control.expiring_soon_s:
-            status, reason = EXPIRING_SOON, f"{expires_in / 3600.0:.2f}h 后到期"
+            status, reason = EXPIRING_SOON, f"{expires_in / 3600.0:.2f}h until expiration"
         else:
             status, reason = ACTIVE, "ok"
 
@@ -189,32 +189,33 @@ class Lifecycle:
         )
 
     def _reset_hint(self, spec: ProviderSpec, now: float) -> str:
-        """耗尽原因后面那句「归零时刻」。
+        """Append the observed reset anchor to the exhaustion reason.
 
-        ⛔ 不能只说「额度已耗尽」：用户切到这条腿时唯一想知道的就是**还要等多久**，
-        而窗口里已经有 `reset_at`（官方读数给的锚点）。没有锚点时一个字都不加。
-        ⚠️ 写成「读到的归零时刻」而不是「届时恢复」：这个锚点是**上游的说法**，
-        实测会被推翻（2026-10-28 19:18 上游称 2 小时后恢复，19:27 就已经 `isRateLimited=false`）。
-        真正决定它何时回来的是 `official_refresh_s` 那一轮重读，不是这句话。
+        Exhaustion alone is insufficient; callers need the observed wait time,
+        and windows already carry `reset_at` from official readings. Without an anchor, append nothing.
+        Say observed reset time rather than guaranteed recovery: the anchor is an upstream claim
+        that measurement can invalidate. On 2026-10-28 upstream predicted two hours at 19:18,
+        but reported `isRateLimited=false` by 19:27.
+        Actual recovery is determined by the next `official_refresh_s` refresh, not this message.
         """
         resets = [s.reset_at for s in self.quota.snapshots(spec, now) if s.reset_at]
         if not resets:
             return ""
-        return f"（读到的归零时刻 {time.strftime('%m-%d %H:%M', time.localtime(min(resets)))}）"
+        return f" (observed reset time {time.strftime('%m-%d %H:%M', time.localtime(min(resets)))})"
 
     def _is_draining(self, headroom: float, prev: str | None) -> bool:
         if headroom < self.control.drain_headroom:
             return True
-        # 滞回：已经在 DRAINING 的，要回到 recover 之上才放行
+        # Hysteresis: DRAINING must recover above the recovery threshold before admission.
         return prev == DRAINING and headroom < self.control.recover_headroom
 
     def _breaker_open(self, spec: ProviderSpec, now: float) -> bool:
-        # ⛔ 这里只能读 state()，**不能**调 allow()：allow() 在半开时会
-        # 占掉那一个探针名额（half_open_inflight=True），而本函数是看板/控制面
-        # 的读路径，会把真正该放行的那一次请求饿死。
+        # Read state() only, never allow(): a half-open allow() consumes
+        # the sole probe (half_open_inflight=True). A dashboard/control-plane read
+        # must not starve the actual request that should receive it.
         return self.breaker.state(spec.id, now) == _BREAKER_OPEN
 
-    # ------------------------------------------------------------------ 两个谓词
+    # ------------------------------------------------------------------ Two predicates
 
     def can_accept_new_session(
         self, spec: ProviderSpec, now: float | None = None
@@ -224,11 +225,11 @@ class Lifecycle:
         if not spec.is_plan:
             if spec.is_free:
                 return True, "ok"
-            # PAYG 没有额度窗口，它只有钱闸；默认那档永不拒绝（见 PaygLimits）
+            # PAYG has no quota windows, only spending gates; the default tier never rejects (see PaygLimits).
             blocked, why = self.control.payg.blocks(self.payg_spend_today(spec, now))
             return (False, why) if blocked else (True, "ok")
         if not st.accepts_new_session:
-            return False, f"status={st.status}（{st.reason}）"
+            return False, f"status={st.status}({st.reason})"
         return True, "ok"
 
     def can_continue_existing_session(
@@ -238,14 +239,14 @@ class Lifecycle:
         st = self.state(spec, now)
         if st.status in CONTINUABLE:
             if not spec.is_plan and not spec.is_free:
-                # 续接也是一个新请求，不能凭粘滞绕过显式钱闸；不取消在途请求。
+                # Continuing is still a new request and cannot bypass explicit spending gates through affinity; leave in-flight work alone.
                 blocked, why = self.control.payg.blocks(self.payg_spend_today(spec, now))
                 if blocked:
                     return False, why
             return True, "ok"
-        return False, f"status={st.status}（{st.reason}）；已有会话也要搬走"
+        return False, f"status={st.status}({st.reason}); existing sessions must also move"
 
-    # ------------------------------------------------------------------ 批量
+    # ------------------------------------------------------------------ Batch reads
 
     def plan_specs(self, specs: Iterable[ProviderSpec]) -> list[ProviderSpec]:
         return [s for s in specs if s.is_plan]
@@ -288,8 +289,8 @@ class Lifecycle:
                     "status": st.status,
                     "headroom": st.headroom,
                     "reason": st.reason,
-                    # ⚠️ 无额度窗口的渠道（CPA/Plus 那一类）headroom 恒为 1.0，
-                    # 与「额度充足」的读数字面相同 ⇒ 必须另给一个字段把它标出来。
+                    # Channels without quota windows (such as CPA/Plus) always have headroom=1.0,
+                    # indistinguishable from a full reading unless separately identified.
                     "metered": bool(spec.windows),
                     "expires_in_s": st.expires_in_s,
                     "accepts_new_session": st.accepts_new_session,
@@ -298,11 +299,11 @@ class Lifecycle:
             )
         return out
 
-    # ------------------------------------------------------------------ 预测
+    # ------------------------------------------------------------------ Forecasts
 
     def payg_spend_today(self, spec: ProviderSpec, now: float | None = None) -> float:
         now = time.time() if now is None else now
-        # 账本键（不是 provider id）：同一个账号的多条协议腿花的是**同一笔钱**
+        # Ledger key, not provider ID: protocol legs for the same account consume the same funds.
         return self.quota.ledger.usage(spec.ledger_key, day_start(now), now, now)
 
     def forecast(
@@ -311,25 +312,25 @@ class Lifecycle:
         now: float | None = None,
         lookback_s: float = 86400.0,
     ) -> Forecast:
-        """ETA = 最紧窗口的剩余 ÷ 实测消耗速度。
+        """ETA = tightest window’s remaining quota divided by measured burn rate.
 
-        速度取自**账本**（本地记账，零网络延迟），不是问上游 ——
-        分享里那张表说得对：多数渠道不提供稳定的 usage endpoint，
-        逆向网页会把一个字典查询变成脆弱系统。
+        Use the local ledger rate with no network delay, not an upstream query.
+        Most channels lack stable usage endpoints; scraping a website
+        turns a dictionary lookup into a fragile system.
         """
         now = time.time() if now is None else now
         snaps: list[QuotaSnapshot] = self.quota.snapshots(spec, now)
         if not snaps:
-            return Forecast(spec.id, 0.0, 0.0, None, lookback_s, "无额度窗口")
-        # 声明了官方额度端点的渠道，在**没有官方读数**时 remaining 是「不约束」
-        # （= limit），拿它除 burn 会印出一个看着挺具体、其实没有依据的 ETA。
-        # 运行期这条几乎碰不到（后台任务每 5 分钟拉一次），但离线 `status`
-        # 与端点持续失败时会命中。
+            return Forecast(spec.id, 0.0, 0.0, None, lookback_s, "No quota windows")
+        # For a declared official endpoint without a reading, remaining means unconstrained
+        # (= limit); dividing it by burn would produce a specific but unsupported ETA.
+        # Rare during normal operation with five-minute background refreshes, `status`
+        # but reachable offline or during persistent endpoint failures.
         unknown = [s.window for s in snaps if s.source == _UNKNOWN_SOURCE]
         if unknown:
             return Forecast(
                 spec.id, 0.0, 0.0, None, lookback_s,
-                f"官方读数缺失（{'/'.join(unknown)}）⇒ 外推无定义",
+                f"Official reading missing ({'/'.join(unknown)}); extrapolation undefined",
             )
         remaining = min(s.remaining for s in snaps)
         burned = self.quota.ledger.usage(spec.ledger_key, now - lookback_s, now, now)
@@ -337,6 +338,6 @@ class Lifecycle:
         if burn_per_s <= 0.0:
             return Forecast(
                 spec.id, remaining, 0.0, None, lookback_s,
-                f"最近 {lookback_s / 3600.0:.0f}h 无消耗 ⇒ 外推无定义",
+                f"Last {lookback_s / 3600.0:.0f}h without consumption; extrapolation undefined",
             )
         return Forecast(spec.id, remaining, burn_per_s, remaining / burn_per_s, lookback_s)

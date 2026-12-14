@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
-"""CPA vault -> 私有 runtime 的最小准备/物化/回收点切片。
+"""CPA vault -> Private runtime preparation, materialization and checkpoint operations.
 
-本模块刻意只做三段（不 serve、不 systemd、不 promote/candidate、不刷新 OAuth）：
+This module neither serves, controls systemd, promotes candidates nor refreshes OAuth:
 
-  prepare      读旧 Google/Codex 源，用纯转换 helper 生成 auth，随机生成
-               client_key/management_key，整体 GPG 加密写入独立 vault。
-  materialize  从 vault 派生 0700 私有 runtime（auth/、config.yaml、kv 路径、
-               client.env、management.key），并写不含秘密的 public manifest。
-  checkpoint   保存 runtime 中已有账号的最新 token 与 bcrypt management secret；
-               --adopt-new-codex 在 full 模式下同时校验收编官方新登录的 Codex。
-  adopt        停机收编新 auth，与 checkpoint 共用完整快照事务，拒绝运行中竞争。
+  prepare      Read legacy Google/Codex sources, convert auth with pure helpers and generate
+               client_key/management_key randomly, encrypting the complete independent vault with GPG.
+  materialize  Derive a private 0700 runtime from the vault (auth/, config.yaml, KV paths,
+               client.env, management.key), plus a secret-free public manifest.
+  checkpoint   Save existing runtime accounts’ latest tokens and bcrypt management secret;
+               --adopt-new-codex also validates and adopts official new Codex logins in full mode.
+  adopt        Adopt new auth offline in checkpoint’s snapshot transaction, rejecting live competition.
   handover-codex
-               在旧 CPA 单元已停止后，把源目录中的**完整** Codex auth
-               （含 refresh_token）一次性写进 runtime 与 vault，并把
-               codex_mode 切到 "full"；这是新 runtime 成为 refresh writer
-               的唯一入口，本命令不做 OAuth 刷新、不启动任何服务。
+               After stopping the old CPA unit, transfer the source directory’s complete Codex auth
+               (including refresh_token) into runtime and vault once, setting
+               codex_mode to "full". This is the sole entry point making the new runtime the refresh writer;
+               it neither refreshes OAuth nor starts services.
 
-安全边界：
+Security boundaries:
 
-  · 复用 toolbox/secret/secretctl.py 的 run_gpg/encrypt_roots/atomic_write，
-    但每次调用都显式覆盖该模块的独立 ROOT/VAULT/RECIPIENT，绝不碰总 vault。
-  · 没有 SECRETCTL_GPG_RECIPIENT 时，自动创建/复用本工具专用本机 GPG key
-    （固定通用 UID、rsa2048/encr、永不过期、不上传）。该 key 只提供“密文被
-    单独拷走时不可读”，不抵抗同一 Unix 用户或 root。
-  · 令牌只经 stdin 进入 gpg，绝不进入 argv；异常文本不打印令牌或原始路径。
-  · 只写指定私有 runtime/指定 output；不删除 runtime，不递归清理未知目录。
-  · 明文只允许出现在 0600 的私有 runtime 文件与 0700 目录内。
+  · Reuse toolbox/secret/secretctl.py run_gpg/encrypt_roots/atomic_write,
+    but explicitly override independent ROOT/VAULT/RECIPIENT on every call, never touching the main vault.
+  · Without SECRETCTL_GPG_RECIPIENT, create/reuse this tool’s dedicated local GPG key
+    (fixed generic UID, rsa2048/encr, no expiry/upload). It protects copied ciphertext,
+    not against the same Unix user or root.
+  · Tokens enter gpg through stdin only, never argv. Errors omit tokens/raw paths.
+  · Write only selected private runtime/output, without runtime deletion or recursive unknown-directory cleanup.
+  · Plaintext is limited to private 0600 runtime files within 0700 directories.
 """
 from __future__ import annotations
 
@@ -63,16 +63,16 @@ DEFAULT_GOOGLE_SOURCE = Path.home() / ".config" / "antigravity-proxy" / "account
 DEFAULT_PORT = 18317
 LOOPBACK_HOST = "127.0.0.1"
 PROXY_URL = "http://127.0.0.1:7890"
-# 网关 8000、旧 Node 8080、官方旧 CPA 8317、既有 18010：一律拒绝。
+# Reject protected historical ports: gateway 8000, old Node 8080, old official CPA 8317 and existing 18010.
 PROTECTED_PORTS = frozenset({8000, 8080, 8317, 18010})
 CODEX_MIN_VALIDITY_S = 300
 DEFAULT_SOURCE_PORT = 8317
 SOURCE_PROBE_TIMEOUT_S = 1.0
 CODEX_MODES = ("access_only", "full")
-# 官方 v8 兼容的管理面板资产。materialize 每次启动把它投放到
-# `<runtime>/static/management.html` —— 这正是官方 CPA 的默认读取路径
-# （managementasset.FilePath），因此不需要环境变量。
-# 缺失时不阻断 CPA 启动：面板降级为运行时按需拉取（需网络）。
+# Official v8-compatible management assets. Each materialization installs them at
+# `<runtime>/static/management.html` , the official CPA default lookup path
+# (managementasset.FilePath), without extra environment variables.
+# Missing assets do not block CPA startup: panel falls back to on-demand network loading.
 PANEL_ASSET = STAGING_DIR / "panel" / "management.html"
 PANEL_FILENAME = "management.html"
 
@@ -90,10 +90,10 @@ _MISSING = object()
 
 
 class CpaRuntimeError(RuntimeError):
-    """带安全类别与下一步提示的失败；CLI 不打印原始异常文本。"""
+    """Failure with a safe category and actionable next step; CLI omits raw exception text."""
 
     category = "cpa_runtime_error"
-    next_step = "检查参数与权限后重试"
+    next_step = "Check arguments and permissions before retrying"
 
     def __init__(self, message="", *, next_step=None):
         super().__init__(message)
@@ -103,36 +103,36 @@ class CpaRuntimeError(RuntimeError):
 
 class PrepareError(CpaRuntimeError):
     category = "prepare_failed"
-    next_step = "确认源文件存在且为旧导出格式；已有 vault 时改用 checkpoint"
+    next_step = "Confirm a legacy export source exists; use checkpoint when a vault already exists"
 
 
 class MaterializeError(CpaRuntimeError):
     category = "materialize_failed"
-    next_step = "确认 vault 可解密、binary 校验通过、runtime 路径为私有绝对路径"
+    next_step = "Confirm vault decryption, verified binary and private absolute runtime path"
 
 
 class CheckpointError(CpaRuntimeError):
     category = "checkpoint_failed"
-    next_step = "确认 runtime auth 仅含 vault 拥有的文件，然后重试 checkpoint"
+    next_step = "Confirm runtime auth contains only vault-owned files, then retry checkpoint"
 
 
 class HandoverError(CpaRuntimeError):
     category = "handover_failed"
-    next_step = "先停止旧 CPA 单元并确认源 auth 完整，再重试 handover-codex"
+    next_step = "Stop the old CPA unit and confirm complete source auth before handover-codex"
 
 
 class AdoptError(CpaRuntimeError):
     category = "adopt_failed"
-    next_step = "先停 CPA，确认 runtime auth 中是本 vault 该接管的账号，再重试 adopt"
+    next_step = "Stop CPA and confirm runtime auth belongs to this vault before offline adopt"
 
 
 class VaultError(CpaRuntimeError):
     category = "vault_failed"
-    next_step = "检查本机 GPG keyring 与专用 recipient 后重试"
+    next_step = "Check the local GPG keyring and dedicated recipient"
 
 
 # ---------------------------------------------------------------------------
-# 显式从本仓库加载 helper（不依赖 venv editable 映射）
+# Load the repository helper explicitly, without venv editable mappings.
 # ---------------------------------------------------------------------------
 def _load_module_from_path(module_name: str, path: Path):
     path = Path(path).resolve()
@@ -160,10 +160,10 @@ def _load_secretctl():
 
 
 # ---------------------------------------------------------------------------
-# 专用 GPG key（仅本机、仅加密）
+# Dedicated local encryption-only GPG key
 # ---------------------------------------------------------------------------
 def _ensure_gpg_key(uid: str) -> bool:
-    """查询专用 key；不存在才生成。返回是否新建。"""
+    """Find the dedicated key, creating only if absent; return whether newly created."""
     listing = subprocess.run(
         ["gpg", "--batch", "--list-keys", "--with-colons", uid],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -182,7 +182,7 @@ def _ensure_gpg_key(uid: str) -> bool:
 
 
 class Vault:
-    """独立加密 vault 封装；复用 secretctl 但每次覆盖其路径全局量。"""
+    """Independent encrypted vault wrapper; override secretctl path globals on every call."""
 
     def __init__(self, root, *, secretctl=None, ensure_key=None,
                  recipient_uid: str = GPG_UID):
@@ -221,7 +221,7 @@ class Vault:
             self._ensure_key(self.recipient_uid)
         except (OSError, subprocess.SubprocessError):
             raise VaultError("local gpg key unavailable",
-                             next_step="确认 gpg 可用且可创建仅加密本机 key") from None
+                             next_step="Confirm gpg is available and can create a local encryption-only key") from None
         self._recipient_ready = True
 
     def encrypt(self, data: dict) -> None:
@@ -235,7 +235,7 @@ class Vault:
             raise
         except Exception:
             raise VaultError("vault encrypt failed",
-                             next_step="检查本机 GPG keyring 与磁盘权限；vault 未改动") from None
+                             next_step="Check local GPG keyring and disk permissions; vault unchanged") from None
         finally:
             self._restore(saved)
         os.chmod(self.vault_path, 0o600)
@@ -248,7 +248,7 @@ class Vault:
             raise
         except Exception:
             raise VaultError("vault decrypt failed",
-                             next_step="确认本机 GPG keyring 含专用私钥；vault 未改动") from None
+                             next_step="Confirm the local keyring contains the dedicated private key; vault unchanged") from None
         finally:
             self._restore(saved)
         if not isinstance(payload, dict):
@@ -257,7 +257,7 @@ class Vault:
 
 
 # ---------------------------------------------------------------------------
-# 通用小工具
+# Shared helpers
 # ---------------------------------------------------------------------------
 def _require_vault(*, vault, vault_root, error_type):
     if vault is not None:
@@ -295,11 +295,11 @@ def _read_json(path: Path, error_type=PrepareError):
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         raise error_type("json source unreadable",
-                         next_step="确认源是完整 JSON 文件后重试") from None
+                         next_step="Confirm a complete source JSON file before retrying") from None
 
 
 def _read_auth_json(path, error_type):
-    """文件描述符级拒绝 symlink/FIFO，避免目录检查和读取之间被替换。"""
+    """Reject symlinks/FIFOs at descriptor level against replacement between checks and reads."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
@@ -308,7 +308,7 @@ def _read_auth_json(path, error_type):
             return json.load(handle)
     except (OSError, ValueError, UnicodeDecodeError):
         raise error_type("runtime auth unreadable",
-                         next_step="确认官方写出的 auth 是完整普通 JSON 文件后重试") from None
+                         next_step="Confirm official auth output is a complete regular JSON file") from None
 
 
 def _atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
@@ -350,7 +350,7 @@ def _validate_port(port: int) -> int:
     if port in PROTECTED_PORTS:
         raise MaterializeError(
             "port is protected",
-            next_step=f"避开受保护端口 {sorted(PROTECTED_PORTS)}，使用默认 18317",
+            next_step=f"Avoid protected ports {sorted(PROTECTED_PORTS)}; use default 18317",
         )
     return port
 
@@ -394,11 +394,11 @@ def _validate_vault(payload: dict, error_type) -> None:
 
 
 def _reject_unknown_entries(directory: Path, allowed: set[str], error_type) -> None:
-    """只把未知的 ``*.json`` 当作多出来的凭据拒绝。
+    """Reject only unknown ``*.json`` files as additional credentials.
 
-    官方 v8 会在 auth/ 下创建 ``logs/`` 等非 JSON 目录/文件；这些不携带凭据，
-    materialize 与 checkpoint 共用本判据时一律忽略。vault 拥有的文件仍必须是
-    普通文件（符号链接/目录照旧拒绝）。
+    Official v8 creates noncredential entries under auth/, such as ``logs/`` ; these directories/files carry no credentials.
+    Materialize/checkpoint ignore them consistently; vault-owned files must still be
+    regular files, rejecting symlinks/directories.
     """
     for entry in sorted(directory.iterdir(), key=lambda item: item.name):
         if entry.name in allowed:
@@ -407,12 +407,12 @@ def _reject_unknown_entries(directory: Path, allowed: set[str], error_type) -> N
             continue
         if entry.name.endswith(".json"):
             raise error_type("unknown runtime entry",
-                             next_step="先人工移走 runtime auth 中不属于本 vault 的 JSON 凭据")
+                             next_step="Manually move non-vault JSON credentials out of runtime auth first")
 
 
 @contextlib.contextmanager
 def runtime_lock(runtime, error_type=AdoptError):
-    """serve 持有整个生命周期；离线 adopt 以同一把非阻塞锁拒绝竞争。"""
+    """Serve owns the lifecycle; offline adopt rejects competition with the same nonblocking lock."""
     root = Path(runtime)
     if root.is_symlink():
         raise error_type("runtime root is a symlink")
@@ -423,14 +423,14 @@ def runtime_lock(runtime, error_type=AdoptError):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise error_type("runtime is serving；正常登录会自动持久化，离线操作请先停服务") from None
+            raise error_type("runtime is serving; normal logins persist automatically, so stop service before offline operations") from None
         yield
     finally:
         os.close(fd)
 
 
 def _vault_transaction(function):
-    """序列化 vault 的 read/validate/encrypt，避免两个快照相互覆盖。"""
+    """Serialize vault read/validate/encrypt to prevent snapshot overwrite."""
     @functools.wraps(function)
     def locked(*args, **kwargs):
         vault = kwargs.get("vault")
@@ -448,19 +448,19 @@ def _vault_transaction(function):
 
 
 def _codex_filename_for_identity(identity: str) -> str:
-    """prepare 与 handover 共用的 Codex 文件名派生，保证两边身份口径一致。"""
+    """Shared prepare/handover Codex filename derivation keeps identity rules consistent."""
     digest = hashlib.sha256(identity.casefold().encode("utf-8")).hexdigest()
     return "c-" + digest[:16] + ".json"
 
 
 def _codex_prefix_for_filename(filename: str) -> str:
-    """从 Codex auth 文件名派生稳定、唯一且不暴露邮箱的 opaque prefix。"""
+    """Derive a stable unique opaque prefix from Codex auth filename without exposing email."""
     digest = hashlib.sha256(filename.encode("utf-8")).hexdigest()
     return "c-" + digest[:16]
 
 
 def _codex_identity(raw: dict):
-    """按 prepare 的同一优先级取 Codex 身份：account_id 优先于 email。"""
+    """Use prepare’s identity priority: account_id before email."""
     for key in ("account_id", "email"):
         if key not in raw:
             continue
@@ -476,7 +476,7 @@ def _codex_identity(raw: dict):
 def _validate_codex_full_auth(raw, *, now_ts: float = 0.0,
                               require_fresh: bool = False,
                               require_identity: bool = True) -> dict:
-    """校验完整 Codex auth；返回整份 auth 副本，绝不主动改写 refresh_token。"""
+    """Validate complete Codex auth and return a copy, never actively rewriting refresh_token."""
     if not isinstance(raw, dict) or raw.get("type") != _CODEX_TYPE:
         raise ValueError("codex auth type invalid")
     for key in ("access_token", "refresh_token"):
@@ -502,7 +502,7 @@ def _collect_codex(source_dir, auth_module, now_ts: float) -> dict[str, dict]:
     directory = Path(source_dir)
     if not directory.is_dir():
         raise PrepareError("codex source directory missing",
-                           next_step="传入包含平面 OAuth JSON 的 Codex 源目录")
+                           next_step="Provide a Codex source directory containing flat OAuth JSON")
     best: dict[str, tuple[float, dict]] = {}
     for path in sorted(directory.iterdir()):
         if not path.is_file() or path.suffix != ".json":
@@ -540,7 +540,7 @@ def prepare(*, vault_root=None, google_source=_UNSET, codex_source_dir=None,
     if vault.exists():
         raise PrepareError(
             "vault already exists",
-            next_step="已有 vault 绝不用旧源覆盖；请用 checkpoint 更新 token",
+            next_step="Never overwrite an existing vault from old sources; use checkpoint for token updates",
         )
 
     now_ts = _now_ts(now)
@@ -561,8 +561,8 @@ def prepare(*, vault_root=None, google_source=_UNSET, codex_source_dir=None,
             google_accounts = dict(bundle.accounts)
         elif explicit_google:
             raise PrepareError("google source missing",
-                               next_step="确认 --google-source 指向旧 accounts.json")
-        # 默认路径不存在且显式给了 Codex 源时，允许只做 Codex 切片。
+                               next_step="Confirm --google-source points to legacy accounts.json")
+        # An absent default Google source permits Codex-only preparation when explicitly supplied.
 
     codex_files: dict[str, dict] = {}
     if codex_source_dir is not None:
@@ -570,7 +570,7 @@ def prepare(*, vault_root=None, google_source=_UNSET, codex_source_dir=None,
 
     if not google_files and not codex_files:
         raise PrepareError("no usable accounts",
-                           next_step="提供有效的 Google 源或含有效 access-only 的 Codex 源")
+                           next_step="Provide valid Google source or Codex source with valid access-only auth")
     if set(google_files) & set(codex_files):
         raise PrepareError("auth filename collision")
 
@@ -599,7 +599,7 @@ def prepare(*, vault_root=None, google_source=_UNSET, codex_source_dir=None,
 # ---------------------------------------------------------------------------
 def build_runtime_config(*, port: int, auth_dir: Path, kv_path: Path,
                          client_key: str, management_secret: str) -> str:
-    """生成真实 v8 runtime 配置；不复用 mock-only builder，不触碰真 token。"""
+    """Generate actual v8 runtime configuration, without mock builders or actual-token changes."""
     _validate_port(port)
     if not Path(auth_dir).is_absolute() or not Path(kv_path).is_absolute():
         raise MaterializeError("private paths must be absolute")
@@ -607,8 +607,8 @@ def build_runtime_config(*, port: int, auth_dir: Path, kv_path: Path,
         raise MaterializeError("client key missing")
     if not management_secret:
         raise MaterializeError("management secret missing")
-    return f"""# 由 staging/cpa_runtime.py 生成；仅用于本机私有 runtime。
-# 不包含 mock 上游，也不接受手工替换后回写为公共 manifest。
+    return f"""# Generated by staging/cpa_runtime.py for private local runtimes only.
+# No mock upstream or manually replaced config written back as public manifest.
 config-version: 8
 models:
   catalog: ""
@@ -627,7 +627,7 @@ server:
 management:
   allow-remote: false
   secret-key: {json.dumps(management_secret)}
-  # 本机管理面板：允许（仅 loopback，allow-remote 仍为 false）；自动更新保持关闭。
+  # Local panel allowed on loopback, allow-remote remains false; automatic updates disabled.
   disable-control-panel: false
   disable-auto-update-panel: true
 access:
@@ -664,15 +664,15 @@ def _google_eligibility(
     auth_files: dict[str, dict],
     google_accounts: dict[str, str],
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """按 vault auth 的 ``disabled`` / ``excluded_models`` 派生 manifest 资格。
+    """Derive manifest eligibility from vault auth ``disabled`` / ``excluded_models`` .
 
-    * ``accounts`` 只含 **enabled** 账号（prefix → filename）；被禁用账号的
-      auth 文件仍保留在 vault/runtime 中（checkpoint 需要继续刷新它），只是
-      不再被 public manifest 引用。
-    * ``model_exclusions`` 与 ``accounts`` 同键，值为该账号明确排除的模型
-      列表；没有排除时是空列表。manifest 是唯一事实来源，网关不猜资格。
+    * ``accounts`` Include **enabled** accounts only (prefix → filename). Disabled accounts’
+      auth stays in vault/runtime for checkpoint refresh,
+      but public manifest no longer references it.
+    * ``model_exclusions`` Use matching keys with ``accounts`` ; values explicitly list models excluded for each account
+      or empty lists. Manifest alone owns eligibility; gateway never guesses.
 
-    两边都是确定性的：同一 vault 重复 materialize 得到同一映射。
+    Both derivations are deterministic: repeated materialization yields identical mappings.
     """
     if not isinstance(google_accounts, dict):
         raise MaterializeError("vault google accounts invalid")
@@ -687,7 +687,7 @@ def _google_eligibility(
         if not isinstance(item, dict) or item.get("type") != _GOOGLE_TYPE:
             raise MaterializeError(
                 "vault google account auth missing",
-                next_step="用 checkpoint 重建 vault 后重试；manifest 未写入",
+                next_step="Rebuild the vault through checkpoint before retrying; manifest not written",
             )
         if item.get("prefix") != prefix:
             raise MaterializeError("vault google account prefix mismatch")
@@ -712,12 +712,12 @@ def _codex_eligibility(
     forbidden_prefixes: set[str] | frozenset[str] = frozenset(),
     error_type=MaterializeError,
 ) -> dict[str, str]:
-    """从 vault auth 派生 enabled Codex 的 ``prefix -> filename`` 映射。
+    """Derive enabled Codex mapping from vault auth: ``prefix -> filename`` .
 
-    * 只包含 enabled Codex 账号（``disabled`` 不为 True）；被禁用账号仍保留
-      在 vault 与 runtime/auth 中供 checkpoint 刷新，只是不再进入 public manifest。
-    * prefix 由文件名确定性派生（``c-<sha256(filename)[:16]>``），不暴露邮箱或
-      account_id，且保证在同一 runtime 内全局唯一。
+    * Include only enabled Codex accounts (``disabled`` is not True). Disabled accounts remain
+      in vault/runtime/auth for checkpoint, outside public manifest.
+    * Derive prefixes deterministically from filenames (``c-<sha256(filename)[:16]>``), exposing neither email nor
+      account_id, with global uniqueness within the runtime.
     """
     accounts: dict[str, str] = {}
     for name in sorted(auth_files):
@@ -733,7 +733,7 @@ def _codex_eligibility(
         if prefix in accounts or prefix in forbidden_prefixes:
             raise error_type(
                 "codex account prefix collision",
-                next_step="检查 vault auth 文件名与既有 prefix；manifest 未写入",
+                next_step="Check vault auth filenames and existing prefixes; manifest not written",
             )
         accounts[prefix] = name
     return accounts
@@ -742,11 +742,11 @@ def _codex_eligibility(
 def _auth_identity_sha256(auth_files: dict[str, dict],
                           google_accounts: dict[str, str],
                           codex_accounts: dict[str, str] | None = None) -> str:
-    """身份摘要只覆盖 **enabled** Google 文件名与 **enabled** Codex 文件名。
+    """Identity digest covers **enabled** Google and **enabled** Codex filenames only.
 
-    输入必须已经过 ``_google_eligibility`` 与 ``_codex_eligibility`` 过滤；
-    这样摘要与 manifest 实际声明的身份集合一一对应，同一 vault 可复现，且不把
-    disabled 账号算进去。
+    Input must already pass ``_google_eligibility`` Use matching keys with ``_codex_eligibility`` filtering;
+    then digest exactly matches manifest identities and is reproducible for the vault,
+    excluding disabled accounts.
     """
     identifiers = set(google_accounts.values())
     if codex_accounts is not None:
@@ -763,19 +763,19 @@ def _auth_identity_sha256(auth_files: dict[str, dict],
 
 
 def _client_key_env_name() -> str:
-    """从同目录 cpa_ops 派生 client.env 变量名；导入失败绝不回退旧字面量。"""
+    """Derive client.env variable from sibling cpa_ops; never fall back to legacy literals on import failure."""
     try:
         ops = _load_repo_helper("cpa_ops")
         name = getattr(ops, "CPA_CLIENT_KEY_ENV", None)
     except Exception:
         raise MaterializeError(
             "cpa_ops client key env unavailable",
-            next_step="确认 staging/cpa_ops.py 可导入且提供 CPA_CLIENT_KEY_ENV；不要回退旧变量名",
+            next_step="Confirm staging/cpa_ops.py imports and provides CPA_CLIENT_KEY_ENV; never fall back to the old variable",
         ) from None
     if not isinstance(name, str) or not name.isidentifier():
         raise MaterializeError(
             "cpa_ops client key env invalid",
-            next_step="修正 staging/cpa_ops.py 的 CPA_CLIENT_KEY_ENV 后重试",
+            next_step="Correct staging/cpa_ops.py CPA_CLIENT_KEY_ENV before retrying",
         )
     return name
 
@@ -787,12 +787,12 @@ def materialize(*, vault_root=None, runtime_root=None, output,
                 now=None) -> dict:
     if output is None:
         raise MaterializeError("output required",
-                               next_step="用 --output 指定 public manifest 路径")
+                               next_step="Select public manifest path with --output")
     vault = _require_vault(vault=vault, vault_root=vault_root,
                            error_type=MaterializeError)
     if not vault.exists():
         raise MaterializeError("vault missing",
-                               next_step="先运行 prepare 生成 vault")
+                               next_step="Run prepare to create the vault first")
     payload = vault.decrypt()
     _validate_vault(payload, MaterializeError)
     codex_mode = payload.get("codex_mode", "access_only")
@@ -804,8 +804,8 @@ def materialize(*, vault_root=None, runtime_root=None, output,
         raise MaterializeError("CPA_CODEX_ACCOUNT_ROUTING must be 0 or 1")
     account_routing = routing_mode == "1"
 
-    # 账号资格必须在任何 runtime/manifest 写入之前定稿；disabled 与模型排除
-    # 只从这里进入 public manifest，下游（candidate/gate）不自行猜测。
+    # Finalize account eligibility before any runtime/manifest writes. Disabled/model exclusions
+    # enter public manifest only here; candidate/gate consumers never infer them.
     raw_google_accounts = payload.get("google_accounts") or {}
     google_accounts, google_exclusions = _google_eligibility(
         payload["auth_files"], raw_google_accounts,
@@ -824,7 +824,7 @@ def materialize(*, vault_root=None, runtime_root=None, output,
     except Exception:
         raise MaterializeError(
             "binary verification failed",
-            next_step="确认固定 v8.0.57 binary 存在且 SHA256 匹配",
+            next_step="Confirm pinned v8.0.57 binary exists and matches SHA256",
         ) from None
     if not isinstance(binary_sha, str) or len(binary_sha) != 64:
         raise MaterializeError("binary verifier returned invalid digest")
@@ -845,7 +845,7 @@ def materialize(*, vault_root=None, runtime_root=None, output,
             except ValueError:
                 raise MaterializeError(
                     "codex full auth invalid",
-                    next_step="确认 handover-codex 已写入完整 Codex auth 后重试",
+                    next_step="Confirm handover-codex wrote complete Codex auth before retrying",
                 ) from None
         elif any(key in item for key in ("refresh_token", "refreshToken")):
             raise MaterializeError("codex auth carried a renewal source")
@@ -853,8 +853,8 @@ def materialize(*, vault_root=None, runtime_root=None, output,
     for name in sorted(auth_files):
         runtime_item = auth_files[name]
         if account_routing and isinstance(runtime_item, dict) and runtime_item.get("type") == _CODEX_TYPE:
-            # prefix 是派生的 runtime 路由 metadata，只在投放 runtime auth 时注入，
-            # 不作为 OAuth credential 写回 vault。
+            # Prefix is derived runtime routing metadata, injected only when materializing auth,
+            # never persisted into the vault as an OAuth credential.
             runtime_item = {
                 **runtime_item,
                 "prefix": _codex_prefix_for_filename(name),
@@ -882,9 +882,9 @@ def materialize(*, vault_root=None, runtime_root=None, output,
     config_path = runtime / "config.yaml"
     _atomic_write(config_path, config_bytes, 0o600)
 
-    # 面板资源单独投放：config_sha256 只覆盖 config.yaml，因此这里不改变
-    # manifest；runtime 在 tmpfs 上，每次 serve 都会重新 materialize，不能
-    # 依赖上一次的拷贝。
+    # Panel assets are installed separately; config_sha256 covers config.yaml only, so
+    # manifest stays unchanged. Runtime is tmpfs and rematerializes on every serve;
+    # never rely on a previous copy.
     if PANEL_ASSET.is_file():
         static_dir = _ensure_private_dir(runtime / "static")
         _atomic_write(static_dir / PANEL_FILENAME, PANEL_ASSET.read_bytes(), 0o600)
@@ -914,7 +914,7 @@ def materialize(*, vault_root=None, runtime_root=None, output,
         "created_at": _iso(_now_ts(now)),
     }
     if not account_routing:
-        # 回退旧网关时必须同时恢复 unprefixed Codex；仍由原 CPA 独占刷新。
+        # Historical gateway rollback must restore unprefixed Codex too; original CPA remains sole refresh writer.
         manifest.pop("codex", None)
     _atomic_write(Path(output), _json_bytes(manifest), 0o600)
     return manifest
@@ -928,20 +928,20 @@ def _matches_bcrypt_secret(value) -> bool:
 
 
 def _parse_yaml_mapping(text: str, error_type, *, what: str = "runtime config") -> dict:
-    """严格解析 YAML mapping；解析失败一律按 checkpoint 错误失败关闭。"""
+    """Parse YAML mappings strictly; parsing errors fail checkpoint closed."""
     try:
         import yaml
     except ImportError:
         raise error_type(f"{what} yaml parser unavailable",
-                         next_step="在网关 venv 中运行 checkpoint；未改动") from None
+                         next_step="Run checkpoint in the gateway venv; unchanged") from None
     try:
         document = yaml.safe_load(text)
     except yaml.YAMLError:
         raise error_type(f"{what} unparsable",
-                         next_step="恢复 runtime config 或重新 materialize；未改动") from None
+                         next_step="Restore runtime config or rematerialize; unchanged") from None
     if not isinstance(document, dict):
         raise error_type(f"{what} invalid",
-                         next_step="恢复 runtime config 或重新 materialize；未改动")
+                         next_step="Restore runtime config or rematerialize; unchanged")
     return document
 
 
@@ -962,14 +962,14 @@ def _config_except_secret(document: dict):
 
 
 def _matches_checkpoint_config(actual: dict, expected: dict) -> bool:
-    """CPA 管理接口可更改两个布尔日志开关；其余非密钥配置必须一致。"""
+    """CPA management may change two boolean logging flags only; other nonsecret configuration must match."""
     actual_rest = _config_except_secret(actual)
     expected_rest = _config_except_secret(expected)
     if actual_rest is None or expected_rest is None:
         return False
-    # Gemini 退役后，旧进程仍持有上一版生成器的精确身份规则。
-    # 仅允许这一已知规则留到下一次 materialize；不写运行配置，也不恢复 Gemini 路由。
-    # 其他 payload、更改规则或同时更改端口/认证等仍须拒绝，避免放宽完整性边界。
+    # After Gemini retirement, old processes may retain the previous generator’s exact identity rule.
+    # Allow only that known rule until rematerialization, without writing live config/restoring Gemini routes.
+    # Reject other payloads, rule changes or simultaneous port/auth changes; retain integrity boundaries.
     actual_requests = actual_rest.get("requests")
     expected_requests = expected_rest.get("requests")
     if isinstance(actual_requests, dict) and isinstance(expected_requests, dict):
@@ -1004,7 +1004,7 @@ def _manifest_port(manifest: dict, error_type) -> int:
     if isinstance(value, bool) or not isinstance(value, int) \
             or not 1 <= value <= 65535:
         raise error_type("manifest port invalid",
-                         next_step="用 materialize 重新生成 manifest；未改动")
+                         next_step="Regenerate manifest through materialize; unchanged")
     return value
 
 
@@ -1013,11 +1013,11 @@ def _bind_manifest(manifest: dict, *, runtime: Path, config_path: Path,
     runtime_dir = manifest.get("runtime_dir")
     if not isinstance(runtime_dir, str) or Path(runtime_dir) != runtime:
         raise error_type("manifest runtime mismatch",
-                         next_step="--manifest 必须指向该 runtime 的 public manifest；未改动")
+                         next_step="--manifest must select this runtime’s public manifest; unchanged")
     manifest_config = manifest.get("config_path")
     if not isinstance(manifest_config, str) or Path(manifest_config) != config_path:
         raise error_type("manifest config path mismatch",
-                         next_step="--manifest 的 config_path 必须指向该 runtime/config.yaml；未改动")
+                         next_step="Manifest config_path must select this runtime/config.yaml; unchanged")
 
 
 def _build_expected_config(*, port: int, auth_dir: Path, kv_path: Path,
@@ -1030,16 +1030,16 @@ def _build_expected_config(*, port: int, auth_dir: Path, kv_path: Path,
         )
     except MaterializeError:
         raise error_type("runtime config parameters invalid",
-                         next_step="确认 manifest 端口与 runtime 路径合法；未改动") from None
+                         next_step="Confirm legal manifest port/runtime path; unchanged") from None
 
 
 def _strip_and_validate_codex_prefix(raw: dict, filename: str, *, error_type) -> dict:
-    """校验并剥离 runtime Codex auth 上的派生 ``prefix``，避免把路由标签存进 vault。
+    """Validate and strip derived runtime Codex auth ``prefix``, keeping routing labels out of the vault.
 
-    * 若 runtime JSON 带有 ``prefix``，必须是非空字符串且严格等于该文件名的派生值
-      （``c-<sha256(filename)[:16]>``），否则按 ``error_type`` 失败关闭。
-    * 若已有 refresh-writer 或旧 runtime 未写出 ``prefix``，保留兼容并继续处理。
-    * ``prefix`` 是派生 runtime metadata，不属于 OAuth credential；剥离后不进入 vault。
+    * If runtime JSON contains ``prefix``, require a nonempty string exactly matching the filename-derived value
+      (``c-<sha256(filename)[:16]>``); otherwise fail with ``error_type`` .
+    * Existing refresh-writer/legacy runtime files lacking ``prefix``remain compatible.
+    * ``prefix`` is derived runtime metadata, not OAuth credentials, and is stripped before vault storage.
     """
     cleaned = dict(raw)
     if "prefix" in cleaned:
@@ -1048,7 +1048,7 @@ def _strip_and_validate_codex_prefix(raw: dict, filename: str, *, error_type) ->
         if not isinstance(observed, str) or observed != expected:
             raise error_type(
                 "codex auth prefix mismatch",
-                next_step="确认 runtime auth 来自本 vault 的同一账号；未改动",
+                next_step="Confirm runtime auth represents the same vault account; unchanged",
             )
     return cleaned
 
@@ -1072,7 +1072,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
                            error_type=CheckpointError)
     if not vault.exists():
         raise CheckpointError("vault missing",
-                              next_step="先运行 prepare 生成 vault")
+                              next_step="Run prepare to create the vault first")
     payload = vault.decrypt()
     _validate_vault(payload, CheckpointError)
     codex_mode = payload.get("codex_mode", "access_only")
@@ -1085,7 +1085,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
     auth_dir = runtime / "auth"
     if auth_dir.is_symlink() or not auth_dir.is_dir():
         raise CheckpointError("runtime auth directory missing",
-                              next_step="先运行 materialize 并让官方 CPA 启动刷新 token")
+                              next_step="Run materialize, then let official CPA refresh tokens")
 
     owned = set(payload["auth_files"])
     now_ts = _now_ts(now)
@@ -1099,7 +1099,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
             raise CheckpointError(str(exc), next_step=exc.next_step) from None
     else:
         _reject_unknown_entries(auth_dir, owned, CheckpointError)
-    # 收编扫描只取一次目录快照；扫描后新落盘的登录留给下一轮，不能误判为未知。
+    # Snapshot the adoption directory once; newly arriving logins wait for the next pass, not unknown-file errors.
     if _require_new and not adopted:
         raise CheckpointError("no new runtime auth to adopt")
 
@@ -1109,7 +1109,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
         path = auth_dir / name
         if not path.is_file():
             raise CheckpointError("owned auth file missing",
-                                  next_step="不要删除 runtime 中 vault 拥有的 auth 文件")
+                                  next_step="Do not delete vault-owned runtime auth files")
         raw = _read_auth_json(path, CheckpointError)
         if not isinstance(raw, dict):
             raise CheckpointError("runtime auth payload invalid")
@@ -1128,7 +1128,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
             if expected_prefix and sanitized.get("prefix") != expected_prefix:
                 raise CheckpointError(
                     "google auth prefix changed",
-                    next_step="确认 runtime auth 来自本 vault 的同一账号",
+                    next_step="Confirm runtime auth matches the vault account",
                 )
             updated[name] = sanitized
         elif raw.get("type") == _CODEX_TYPE:
@@ -1146,7 +1146,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
                 except ValueError:
                     raise CheckpointError(
                         "codex full auth invalid",
-                        next_step="确认官方 runtime 写出的 Codex auth 含 access/refresh/expired 后重试",
+                        next_step="Confirm official Codex runtime auth includes access/refresh/expired",
                     ) from None
             else:
                 try:
@@ -1156,7 +1156,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
                 except ValueError:
                     raise CheckpointError(
                         "codex access snapshot invalid",
-                        next_step="等待官方刷新出仍有效的 access-only 快照后重试",
+                        next_step="Wait for official refresh to produce a still-valid access-only snapshot",
                     ) from None
                 if "disabled" in cleaned:
                     snapshot["disabled"] = disabled
@@ -1175,14 +1175,14 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
         if not isinstance(manifest_doc, dict):
             raise CheckpointError(
                 "manifest invalid",
-                next_step="--manifest 必须是 materialize 生成的 JSON object；未改动",
+                next_step="--manifest must be a materialize-generated JSON object; unchanged",
             )
         _bind_manifest(manifest_doc, runtime=runtime, config_path=config_path,
                        error_type=CheckpointError)
     if config_path.is_symlink():
         raise CheckpointError(
             "runtime config is a symlink",
-            next_step="把 config.yaml 恢复为私有普通文件；未改动",
+            next_step="Restore config.yaml as a private regular file; unchanged",
         )
     if config_path.is_file():
         try:
@@ -1191,7 +1191,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
         except (OSError, UnicodeDecodeError):
             raise CheckpointError(
                 "runtime config unreadable",
-                next_step="恢复 runtime/config.yaml 的私有 0600 普通文件；未改动",
+                next_step="Restore runtime/config.yaml as a private 0600 regular file; unchanged",
             ) from None
         actual_doc = _parse_yaml_mapping(config_text, CheckpointError)
         port = (_manifest_port(manifest_doc, CheckpointError)
@@ -1213,19 +1213,19 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
             if not _matches_checkpoint_config(actual_doc, expected_doc):
                 raise CheckpointError(
                     "runtime config changed outside supported management settings",
-                    next_step="恢复绑定地址、端口、代理及身份配置；仅 debug/logging-to-file 可由 CPA 管理接口切换；未改动",
+                    next_step="Restore binding, port, proxy and identity configuration; only debug/logging-to-file may change through CPA management; unchanged",
                 )
             actual_secret = _config_secret(actual_doc)
             if actual_secret != effective_secret:
                 if not _matches_bcrypt_secret(actual_secret):
                     raise CheckpointError(
                         "runtime config secret is not bcrypt",
-                        next_step="确认官方 CPA 已把 management.secret-key 改写为 bcrypt；未改动",
+                        next_step="Confirm official CPA rewrote management.secret-key as bcrypt; unchanged",
                     )
                 management_hash = actual_secret
                 config_secret_rotated = True
 
-        # 合法日志切换和 YAML 重排都只刷新实际哈希，不伪称 secret 轮换。
+        # Legal logging toggles/YAML reorder refresh the actual hash, without claiming secret rotation.
         if manifest_doc is not None:
             actual_sha = hashlib.sha256(config_bytes).hexdigest()
             if str(manifest_doc.get("config_sha256") or "").lower() != actual_sha:
@@ -1257,8 +1257,8 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
             updated, eligible, codex_eligible,
         )
         if "codex" in manifest_updated:
-            # 官方新登录尚无派生 prefix。checkpoint 只备份凭据，不冒充
-            # OAuth writer 改写运行文件，也不能宣称该账户已能精确路由。
+            # Official new logins lack derived prefixes. Checkpoint backs up credentials without acting as
+            # OAuth writer or claiming the account already supports exact routing.
             active_codex = {
                 prefix: filename for prefix, filename in codex_eligible.items()
                 if _read_auth_json(auth_dir / filename, CheckpointError).get("prefix") == prefix
@@ -1272,7 +1272,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
         except OSError:
             raise CheckpointError(
                 "manifest refresh failed",
-                next_step="vault 已保存 bcrypt hash；用 materialize 重新生成 manifest",
+                next_step="Vault saved the bcrypt hash; regenerate manifest with materialize",
             ) from None
 
     summary = {
@@ -1298,7 +1298,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
 # handover-codex
 # ---------------------------------------------------------------------------
 def _source_port_accepts_connections(port: int) -> bool:
-    """只有**成功建立 TCP 连接**才证明旧单元仍在监听；超时/拒绝都视为不可连。"""
+    """Only a successful TCP connection proves the old unit listens; timeout/refusal means unreachable."""
     try:
         with socket.create_connection((LOOPBACK_HOST, port),
                                       timeout=SOURCE_PROBE_TIMEOUT_S):
@@ -1308,11 +1308,11 @@ def _source_port_accepts_connections(port: int) -> bool:
 
 
 def _scan_codex_source(directory: Path, now_ts: float) -> dict[str, dict]:
-    """读取源目录中全部 type=codex 的完整 auth；任一无效即整体拒绝。"""
+    """Read all complete type=codex source auth; any invalid file rejects the batch."""
     if not directory.is_dir():
         raise HandoverError(
             "source auth directory missing",
-            next_step="用 --source-auth-dir 指向已停止的旧 CPA 的 auth 目录；本次未写入",
+            next_step="Select the stopped legacy CPA auth directory with --source-auth-dir; nothing written",
         )
     found: dict[str, dict] = {}
     for path in sorted(directory.iterdir()):
@@ -1321,7 +1321,7 @@ def _scan_codex_source(directory: Path, now_ts: float) -> dict[str, dict]:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            # 无法判定类型，按 prepare 的同一口径跳过；不猜测其身份。
+            # Unknown types follow prepare’s skip rule, without guessed identities.
             continue
         if not isinstance(raw, dict) or raw.get("type") != _CODEX_TYPE:
             continue
@@ -1332,47 +1332,47 @@ def _scan_codex_source(directory: Path, now_ts: float) -> dict[str, dict]:
         except ValueError:
             raise HandoverError(
                 "codex source auth incomplete",
-                next_step="确认每个 type=codex 源文件都有 access/refresh 与未过期 expired；本次未写入",
+                next_step="Confirm every type=codex source has access/refresh and future expired; nothing written",
             ) from None
-        # 旧源若带历史 prefix，不在 handover 时带入 vault；由 materialize 统一派生。
+        # Strip legacy source prefixes during handover; materialize derives them consistently.
         validated.pop("prefix", None)
         identity = _codex_identity(validated)
         key = identity.casefold()
         if key in found:
             raise HandoverError(
                 "codex source identity ambiguous",
-                next_step="每个 Codex 身份只保留一个完整 auth 文件后重试；本次未写入",
+                next_step="Retain one complete auth file per Codex identity before retrying; nothing written",
             )
         found[key] = validated
     if not found:
         raise HandoverError(
             "no complete codex auth found",
-            next_step="确认源目录含 type=codex 且带 refresh_token 的完整 auth；本次未写入",
+            next_step="Confirm source includes complete type=codex auth with refresh_token; nothing written",
         )
     return found
 
 
 def _index_runtime_codex(auth_dir: Path, owned_codex: set[str]) -> dict[str, list[str]]:
-    """按 runtime auth 内容里的身份建立索引；只读，用于唯一匹配。"""
+    """Read-only identity index of runtime auth for unique matching."""
     index: dict[str, list[str]] = {}
     for name in sorted(owned_codex):
         path = auth_dir / name
         if path.is_symlink() or not path.is_file():
             raise HandoverError(
                 "runtime codex auth missing",
-                next_step="先运行 materialize 生成 access-only runtime；本次未写入",
+                next_step="Run materialize to create access-only runtime first; nothing written",
             )
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             raise HandoverError(
                 "runtime codex auth unreadable",
-                next_step="修复 runtime auth 后重试；本次未写入",
+                next_step="Repair runtime auth before retrying; nothing written",
             ) from None
         if not isinstance(raw, dict) or raw.get("type") != _CODEX_TYPE:
             raise HandoverError(
                 "runtime codex auth type invalid",
-                next_step="确认 runtime auth 与本 vault 一致后重试；本次未写入",
+                next_step="Confirm runtime auth matches this vault; nothing written",
             )
         identity = _codex_identity(raw)
         if identity is not None:
@@ -1384,11 +1384,11 @@ def _index_runtime_codex(auth_dir: Path, owned_codex: set[str]) -> dict[str, lis
 def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
                    source_port: int = DEFAULT_SOURCE_PORT, output=None,
                    vault=None, now=None) -> dict:
-    """把完整 Codex auth 从已停止的旧 CPA 一次性交给新 runtime/vault。
+    """Transfer complete Codex auth once from stopped legacy CPA to new runtime/vault.
 
-    顺序要求：先停旧 CPA 单元 → handover-codex → 再起新 CPA。
-    检查边界：TCP 可连即拒绝（唯一可证伪单写者的信号）；本工具不检测其它
-    路径上的写者，也不做 OAuth 刷新、不启动/重启任何单元。
+    Required sequence: stop old CPA → handover-codex → start new CPA.
+    A reachable TCP port rejects handoff, the only observed signal disproving sole-writer status;
+    other-path writers are not detected. No OAuth refresh or service start/restart occurs.
     """
     if isinstance(source_port, bool) or not isinstance(source_port, int) \
             or not 1 <= source_port <= 65535:
@@ -1396,21 +1396,21 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
     if source_auth_dir is None:
         raise HandoverError(
             "source auth directory required",
-            next_step="用 --source-auth-dir 指定旧 CPA 的 auth 目录；本次未写入",
+            next_step="Select legacy CPA auth with --source-auth-dir; nothing written",
         )
 
-    # 前置可失败检查：必须在任何写入（含目录 chmod）之前完成。
+    # Complete all fallible prechecks before any writes, including directory chmod.
     if _source_port_accepts_connections(source_port):
         raise HandoverError(
             "source port still accepts connections",
-            next_step="先停止旧 CPA 单元并确认端口不可连，再重试 handover-codex；本次未写入",
+            next_step="Stop the old CPA and confirm its port is unreachable before handover-codex; nothing written",
         )
 
     vault = _require_vault(vault=vault, vault_root=vault_root,
                            error_type=HandoverError)
     if not vault.exists():
         raise HandoverError("vault missing",
-                            next_step="先运行 prepare/materialize；本次未写入")
+                            next_step="Run prepare/materialize first; nothing written")
     payload = vault.decrypt()
     _validate_vault(payload, HandoverError)
 
@@ -1421,7 +1421,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
     if auth_dir.is_symlink() or not auth_dir.is_dir():
         raise HandoverError(
             "runtime auth directory missing",
-            next_step="先运行 materialize 生成 access-only runtime；本次未写入",
+            next_step="Run materialize to create access-only runtime first; nothing written",
         )
 
     now_ts = _now_ts(now)
@@ -1434,7 +1434,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
     if not owned_codex:
         raise HandoverError(
             "runtime has no codex auth to hand over",
-            next_step="确认 vault 含 Codex access-only 快照；本次未写入",
+            next_step="Confirm vault contains Codex access-only snapshots; nothing written",
         )
     runtime_index = _index_runtime_codex(auth_dir, owned_codex)
 
@@ -1448,7 +1448,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
         if len(candidates) != 1:
             raise HandoverError(
                 "codex identity match not unique",
-                next_step="源 Codex 身份必须与 runtime 中唯一一个 codex 文件名/身份对应；本次未写入",
+                next_step="Source Codex identity must uniquely match one runtime Codex filename/identity; nothing written",
             )
         replacements[candidates.pop()] = raw
 
@@ -1461,7 +1461,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
     new_payload["updated_at"] = _iso(now_ts)
     _validate_vault(new_payload, HandoverError)
 
-    # 先从磁盘备份将被覆盖的 runtime auth，失败可回滚；到此仍零写入。
+    # Back up runtime auth bytes before overwrite for compensation; still no writes here.
     previous: dict[str, bytes] = {}
     for name in replacements:
         try:
@@ -1469,7 +1469,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
         except OSError:
             raise HandoverError(
                 "runtime codex auth unreadable",
-                next_step="修复 runtime auth 权限后重试；本次未写入",
+                next_step="Repair runtime auth permissions before retrying; nothing written",
             ) from None
 
     try:
@@ -1481,7 +1481,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
     attempted: list[str] = []
 
     def restore_runtime() -> bool:
-        # 两个失败出口共用交接前字节；恢复失败仍继续尝试其他本次文件。
+        # Both failure exits use pre-handoff bytes; keep trying other owned restores after one failure.
         complete = True
         for name in reversed(attempted):
             try:
@@ -1498,9 +1498,9 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
         restored = restore_runtime()
         raise HandoverError(
             "runtime auth write failed",
-            next_step=("runtime 已恢复交接前快照，vault 未改动；检查权限与磁盘后再操作"
+            next_step=("Runtime restored to pre-handoff snapshot, vault unchanged; check permissions/disk before continuing"
                        if restored else
-                       "runtime 恢复未完成，vault 未改动；保持停机，检查磁盘并从旧源恢复后再操作"),
+                       "Runtime restore incomplete, vault unchanged; remain stopped, check disk and restore from old source before continuing"),
         ) from None
 
     try:
@@ -1509,7 +1509,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
         if not restore_runtime():
             raise HandoverError(
                 "runtime auth restore failed",
-                next_step="vault 写入失败且 runtime 恢复未完成；保持停机，核对 vault 与旧源并恢复后再操作",
+                next_step="Vault write failed; runtime restore incomplete; remain stopped, compare vault/old source and restore before continuing",
             ) from None
         raise
 
@@ -1535,7 +1535,7 @@ def handover_codex(*, vault_root=None, runtime_root=None, source_auth_dir=None,
         except OSError:
             raise HandoverError(
                 "handover summary write failed",
-                next_step="交接已完成但摘要未写出；不要重复交接，检查 --output 后重试读取",
+                next_step="Handoff completed but summary write failed; do not repeat handoff, check --output and retry reading",
             ) from None
     return summary
 
@@ -1548,37 +1548,37 @@ def _runtime_is_listening(port):
 
 
 def _adopt_google_payload(raw: dict) -> dict:
-    """把 CPA 自己写出的 antigravity auth 收敛成 vault 拥有的字段集。
+    """Normalize CPA-written antigravity auth to vault-owned fields.
 
-    官方登录写出的文件没有 ``prefix``（那是本工具派生的文件名键），其余字段
-    与 vault 形状一致；缺 ``prefix`` 时按 auth 文件名反推，绝不新造身份。
+    Official login files lack ``prefix``(the tool-derived filename key); other fields
+    match vault shape. Missing ``prefix`` is derived from the auth filename, never a new identity.
     """
     try:
         return _sanitize_google_auth(raw)
     except CpaRuntimeError:
         raise AdoptError(
             "google auth fields invalid",
-            next_step="确认新登录的 antigravity auth 含 type/prefix/refresh_token；本次未写入",
+            next_step="Confirm new antigravity login auth has type/prefix/refresh_token; nothing written",
         ) from None
 
 
 def adopt(*, vault_root=None, runtime_root=None, output=None,
           vault=None, now=None, manifest=None) -> dict:
-    """把 CPA 自己在 runtime/auth 中新登录的凭据收编进 vault。
+    """Adopt CPA’s newly logged-in runtime/auth credentials into the vault.
 
-    旧实现不接纳官方登录新增 JSON，导致 checkpoint 停服务；现在受管 full-mode
-    Codex 登录自动收编，本命令保留给停机恢复及需要重新派生资格的 Google 新账号。
-    与 serve 共用生命周期锁，并拒绝仍监听的旧非受管 CPA；同一 vault 事务保存
-    新账号及已有账号的最新 refresh，不再把旧 vault 快照直接合并回去。
+    Legacy checkpoint rejected new official-login JSON and stopped service. Managed full-mode
+    Codex logins now auto-adopt; this command remains for offline recovery/new Google eligibility.
+    Share serve’s lifecycle lock and reject still-listening unmanaged CPA. One vault transaction saves
+    new accounts plus existing accounts’ latest refresh, never merges stale vault snapshots back.
 
-    边界：只读 runtime auth、只写 vault；⛔ 不启动/重启任何单元，⛔ 不删除
-    runtime 文件（下一次 materialize 会按 vault 重写它们）。
+    Boundary: read runtime auth/write vault only; never start/restart units or delete
+    runtime files, which the next materialize rewrites from the vault.
     """
     runtime = Path(runtime_root) if runtime_root else _default_runtime_root()
     if not runtime.is_absolute():
         raise AdoptError("runtime root must be absolute")
     with runtime_lock(runtime):
-        # 兼顾未走 wrapper 的旧启动方式；受管启动由上面的生命周期锁消除竞态。
+        # Cover legacy launches outside the wrapper; managed launches use the lifecycle lock above.
         config_path = runtime / "config.yaml"
         if config_path.is_file():
             config = _parse_yaml_mapping(config_path.read_text(encoding="utf-8"), AdoptError)
@@ -1587,11 +1587,11 @@ def adopt(*, vault_root=None, runtime_root=None, output=None,
             if type(port) is not int or not 1 <= port <= 65535:
                 raise AdoptError(
                     "runtime port invalid",
-                    next_step="确认 config.yaml 的 server.port 为有效整数；未知监听状态不收编",
+                    next_step="Confirm config.yaml server.port is a valid integer; unknown listener state forbids adoption",
                 )
             if _runtime_is_listening(port):
                 raise AdoptError("runtime port is serving",
-                                 next_step="先停止 CPA；正常受管 Codex 登录无需离线 adopt")
+                                 next_step="Stop CPA first; normal managed Codex login needs no offline adopt")
         try:
             summary = checkpoint(
                 vault=vault, vault_root=vault_root, runtime_root=runtime,
@@ -1607,7 +1607,7 @@ def adopt(*, vault_root=None, runtime_root=None, output=None,
 
 
 def _collect_new_auth(payload, auth_dir, now_ts, *, allow_google=False):
-    """复用离线收编验证；受管周期仅接纳 full 模式的完整 Codex 新身份。"""
+    """Reuse offline validation; managed periodic adoption accepts complete new Codex identities in full mode only."""
     codex_mode = payload.get("codex_mode", "access_only")
     if codex_mode not in CODEX_MODES:
         raise AdoptError("vault codex mode unsupported")
@@ -1629,15 +1629,15 @@ def _collect_new_auth(payload, auth_dir, now_ts, *, allow_google=False):
             if entry.is_symlink() or not entry.is_file():
                 raise AdoptError(
                     "non-regular runtime entry",
-                    next_step="把 runtime auth 恢复成普通文件后重试；本次未写入",
+                    next_step="Restore runtime auth to regular files before retrying; nothing written",
                 )
             continue
         if not name.endswith(".json"):
-            continue  # 官方 logs/ 等非凭据条目一律忽略，与 checkpoint 同口径
+            continue  # Ignore official noncredential logs/ entries consistently with checkpoint.
         if entry.is_symlink() or not entry.is_file():
             raise AdoptError(
                 "non-regular runtime entry",
-                next_step="把 runtime auth 恢复成普通文件后重试；本次未写入",
+                next_step="Restore runtime auth to regular files before retrying; nothing written",
             )
         raw = _read_auth_json(entry, AdoptError)
         if not isinstance(raw, dict):
@@ -1646,14 +1646,14 @@ def _collect_new_auth(payload, auth_dir, now_ts, *, allow_google=False):
         if auth_type == _GOOGLE_TYPE:
             if not allow_google:
                 raise AdoptError("new google auth needs offline adopt",
-                                 next_step="Google 资格会改变路由；停服务后运行 adopt 并重新 materialize/candidate")
+                                 next_step="Google eligibility changes routing; stop service, adopt and rematerialize/candidate")
             if not isinstance(raw.get("prefix"), str) or not raw.get("prefix"):
-                # 官方登录不写 prefix：由文件名派生，不新造身份。
+                # Official login omits prefix; derive from filenames without inventing identities.
                 stem = name[: -len(".json")]
                 if not stem.startswith("g-"):
                     raise AdoptError(
                         "google auth filename not adoptable",
-                        next_step="确认该文件是本工具或官方 antigravity 登录写出的凭据；本次未写入",
+                        next_step="Confirm tool-generated or official antigravity login credentials; nothing written",
                     )
                 raw = {**raw, "prefix": stem}
             item = _adopt_google_payload(raw)
@@ -1661,18 +1661,18 @@ def _collect_new_auth(payload, auth_dir, now_ts, *, allow_google=False):
             if prefix in owned_prefixes:
                 raise AdoptError(
                     "google account already owned",
-                    next_step="同一 prefix 已在 vault 中；先人工移走重复的 runtime auth；本次未写入",
+                    next_step="Prefix already exists in vault; manually move duplicate runtime auth first; nothing written",
                 )
             owned_prefixes.add(prefix)
             adopted_google[prefix] = name
         elif auth_type == _CODEX_TYPE:
             if codex_mode != "full":
-                # 完整 Codex auth 带 refresh_token，只能由 handover-codex 引入；
-                # 在这里顺手切成 full 会让 vault 里原有的 access-only 快照在
-                # checkpoint 时被判无效。
+                # Complete Codex auth with refresh_token enters only through handover-codex.
+                # Silently switching full here would invalidate existing access-only vault snapshots
+                # during checkpoint.
                 raise AdoptError(
                     "codex full auth needs handover",
-                    next_step="vault 仍是 access_only：用 handover-codex 引入完整 Codex 凭据；本次未写入",
+                    next_step="Vault remains access_only: use handover-codex for complete Codex credentials; nothing written",
                 )
             cleaned = _strip_and_validate_codex_prefix(
                 raw, name, error_type=AdoptError,
@@ -1682,20 +1682,20 @@ def _collect_new_auth(payload, auth_dir, now_ts, *, allow_google=False):
             except ValueError:
                 raise AdoptError(
                     "codex auth incomplete",
-                    next_step="确认新登录的 Codex auth 含 access/refresh/expired；本次未写入",
+                    next_step="Confirm new Codex login auth includes access/refresh/expired; nothing written",
                 ) from None
             identity = _codex_identity(item)
             if identity and identity.casefold() in owned_codex_identities:
                 raise AdoptError(
                     "codex identity already owned",
-                    next_step="同一 Codex 身份已在 vault 中；先人工移走重复的 runtime auth；本次未写入",
+                    next_step="Codex identity already exists in vault; manually move duplicate runtime auth first; nothing written",
                 )
             if identity:
                 owned_codex_identities.add(identity.casefold())
         else:
             raise AdoptError(
                 "runtime auth type unknown",
-                next_step="先人工移走不属于 CPA 的 JSON 凭据后重试；本次未写入",
+                next_step="Manually move non-CPA JSON credentials before retrying; nothing written",
             )
         adopted[name] = item
 
@@ -1703,15 +1703,15 @@ def _collect_new_auth(payload, auth_dir, now_ts, *, allow_google=False):
 
 
 # ---------------------------------------------------------------------------
-# CLI 摘要计数
+# CLI summary counts
 # ---------------------------------------------------------------------------
 def _runtime_auth_type_counts(auth_dir) -> dict[str, int]:
-    """按每个 auth 文档自身的 ``type`` 字段统计 runtime auth 目录。
+    """Count runtime auth using each document’s own ``type`` field.
 
-    只统计可解析的 ``*.json`` 普通文件；``logs/`` 等非 JSON 条目、符号链接与
-    无法解析的文件不参与计数。计数完全来自文档内容，因此 auth 目录中为
-    checkpoint 保留的 disabled Google 文件不会影响 ``codex`` 数量，也不需要
-    从「JSON 总数」里做减法。
+    Count parseable ``*.json`` regular files only;``logs/`` non-JSON entries, symlinks and
+    unparseable files are excluded. Counts derive from document contents, so disabled Google files
+    retained for checkpoint cannot inflate ``codex`` counts, and require no
+    subtraction from total JSON count.
     """
     counts: dict[str, int] = {}
     for path in sorted(Path(auth_dir).iterdir(), key=lambda item: item.name):
@@ -1764,7 +1764,7 @@ def _parser():
     chk.add_argument("--output", default=None)
     chk.add_argument("--manifest", default=None)
     chk.add_argument("--adopt-new-codex", action="store_true",
-                     help="full 模式下校验并持久化官方登录新增 Codex 身份")
+                     help="Validate/persist official new Codex logins in full mode")
 
     hnd = sub.add_parser("handover-codex")
     _add_common(hnd)
@@ -1772,11 +1772,11 @@ def _parser():
     hnd.add_argument("--source-port", type=int, default=DEFAULT_SOURCE_PORT)
     hnd.add_argument("--output", default=None)
 
-    adp = sub.add_parser("adopt", help="把 CPA 新登录的 runtime auth 收编进 vault")
+    adp = sub.add_parser("adopt", help="Adopt CPA’s new runtime auth into the vault")
     _add_common(adp)
     adp.add_argument("--output", default=None)
     adp.add_argument("--manifest", default=None,
-                     help="复用 checkpoint 的公开 manifest 绑定；自定义端口须提供")
+                     help="Reuse checkpoint public-manifest binding; required for custom ports")
     return parser
 
 
@@ -1808,9 +1808,9 @@ def main(argv=None) -> int:
                 port=args.port,
                 binary_path=args.binary,
             )
-            # google 数取 manifest 的 enabled 账号口径；codex 数按 runtime auth
-            # 文档自身的 type 字段统计。绝不用「JSON 总数 − google 数」做减法：
-            # disabled Google 文件仍留在 auth/ 供 checkpoint 刷新，减法会虚增。
+            # Google counts use manifest enabled accounts; Codex counts use runtime auth
+            # documents’ own type, never total JSON minus Google:
+            # disabled Google files remain for checkpoint and would inflate subtraction.
             google_count = len(manifest["google"]["accounts"])
             codex_count = _runtime_auth_type_counts(
                 Path(manifest["runtime_dir"]) / "auth"
@@ -1835,7 +1835,7 @@ def main(argv=None) -> int:
                 output=Path(args.output) if args.output else None,
                 manifest=Path(args.manifest) if args.manifest else None,
             )
-            # 只给数量与文件名，不打印任何凭据值。
+            # Print counts/filenames only, never credential values.
             print(f"vault={summary['vault_path']} "
                   f"adopted={len(summary['adopted'])} "
                   f"google={summary['adopted_google']} "
@@ -1859,16 +1859,16 @@ def main(argv=None) -> int:
                   f"config_sha256={config_sha}")
 
     except VaultError as exc:
-        print(f"错误类别: {exc.category}；下一步: {exc.next_step}", file=sys.stderr)
+        print(f"Error category: {exc.category}; next step: {exc.next_step}", file=sys.stderr)
         return 75
     except CpaRuntimeError as exc:
-        print(f"错误类别: {exc.category}；下一步: {exc.next_step}", file=sys.stderr)
+        print(f"Error category: {exc.category}; next step: {exc.next_step}", file=sys.stderr)
         return 1
     except OSError:
-        print("错误类别: runtime_io_failure；下一步: 检查磁盘与权限后重试", file=sys.stderr)
+        print("Error category: runtime_io_failure; next step: check disk/permissions before retrying", file=sys.stderr)
         return 75
     except Exception:
-        print("错误类别: unexpected_failure；下一步: 检查参数与权限后重试",
+        print("Error category: unexpected_failure; next step: check arguments/permissions before retrying",
               file=sys.stderr)
         return 1
     return 0

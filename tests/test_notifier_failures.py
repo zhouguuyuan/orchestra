@@ -1,4 +1,4 @@
-"""通知失败须真实留痕，Telegram 错误不得泄漏含凭据的 URL。"""
+"""Notification failures remain observable; Telegram errors must not leak credential-bearing URLs."""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,7 @@ from orchestra.events import DesktopNotifier, Event, EventBus, TelegramNotifier,
 
 _TOKEN = "123456:synthetic-secret"
 _URL = f"https://api.telegram.org/bot{_TOKEN}/sendMessage"
-_EVENT = Event("synthetic", WARNING, "合成通知", "synthetic", ts=1000.0)
+_EVENT = Event("synthetic", WARNING, "Synthetic notification", "synthetic", ts=1000.0)
 
 
 class Recorder:
@@ -139,6 +139,6 @@ def test_notify_test_returns_failure_for_desktop_nonzero(monkeypatch, desktop, c
     _desktop_exit(monkeypatch, 7)
     monkeypatch.setattr(cli, "_load", lambda _: SimpleNamespace(control=None, settings={}))
     monkeypatch.setattr(cli, "build_notifiers", lambda *args: ([desktop], []))
-    args = SimpleNamespace(level=WARNING, message="合成通知", provider="synthetic")
+    args = SimpleNamespace(level=WARNING, message="Synthetic notification", provider="synthetic")
     assert cli.cmd_notify_test(args) == 1
-    assert "投递失败" in capsys.readouterr().out
+    assert "Delivery failed" in capsys.readouterr().out

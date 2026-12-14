@@ -1,20 +1,20 @@
-"""协议中立表示（IR）——所有协议 codec 之间唯一的交换格式。
+"""Protocol-neutral intermediate representation (IR): the sole exchange format between codecs.
 
-为什么要有这一层（照 magpie 的基础分层，见 `docs/magpie-refactor.md`）：
+Rationale, following magpie’s foundational layering; see `docs/magpie-refactor.md`:
 
-- 旧基础把「provider」和「这条腿说哪种协议」焊死在一起 ⇒ 一个账号的
-  Anthropic 入口和 OpenAI 入口被迫写成两个 provider，各记一本额度账，
-  而路由层再用 `协议不匹配` 把它们互相挡掉。
-- IR 把「请求/回复**是什么**」与「它**用哪种线上格式**说」拆开：
-  Anthropic Messages、OpenAI Chat Completions 各写一个 codec，
-  路由只认 IR，于是同一个 alias/group 可以混排两种上游。
+- The old design coupled provider identity to wire protocol, forcing one account’s
+  Anthropic and OpenAI endpoints into separate providers and separate quota ledgers,
+  while routing rejected each through `protocol mismatch` checks.
+- IR separates what a request/response means from its wire format:
+  Anthropic Messages and OpenAI Chat Completions each have a codec,
+  while routing consumes IR, allowing one alias/group to mix upstream protocols.
 
-⛔ 纪律：IR 只描述**语义**，不携带任何一家厂商的字段名。厂商私有块
-（例如 Anthropic 的 `redacted_thinking`）以 `signature` / `raw` 原样保留，
-只有原厂商的 codec 可以解释它；跨协议时降级为它语义上最近的东西。
+IR describes semantics without vendor field names. Vendor-specific blocks
+such as Anthropic’s `redacted_thinking` are retained as `signature` / `raw` without modification;
+only the original vendor’s codec interprets them. Cross-protocol conversion degrades to the closest supported semantics.
 
-同协议直通**不经过本模块**：引擎仍然原样转发字节，因此既有链路上的
-一切厂商怪癖（thinking 回传、inline tools ……）逐位不变。
+Same-protocol passthrough bypasses this module: the engine forwards original bytes,
+preserving vendor-specific behavior, including thinking replay and inline tools, bit for bit.
 """
 from __future__ import annotations
 
@@ -25,52 +25,52 @@ PartKind = Literal[
     "text", "image", "file", "tool_call", "tool_result", "thinking", "provider_block"
 ]
 
-# 客户端/上游共同能表达的结束原因。厂商专有的字符串放进 `Result.stop_raw`。
+# Shared client/upstream finish reasons; retain vendor-specific strings in `Result.stop_raw`.
 StopReason = Literal[
     "end_turn", "max_tokens", "tool_use", "stop_sequence", "refusal", "error"
 ]
 
 EventKind = Literal[
-    "start",        # 回复开始：id / model
-    "text",         # 可见文本增量
-    "thinking",     # 推理文本增量
-    "thinking_start",# 新的推理块开始（Anthropic thinking / Responses reasoning）
-    "signature",    # 推理签名（厂商私有，跨协议丢弃）
-    "tool_start",   # 工具调用开始：id / name
-    "tool_args",    # 工具参数 JSON 的增量文本
-    "stop",         # 结束原因：stop
-    "usage",        # 用量读数
-    "error",        # 流内错误：status / code / text / wait
-    "alive",        # keepalive：没有任何内容，只表示上游还活着
-    "provider_block", # 完整厂商内容块；仅原协议解释，跨协议不伪造等价语义
+    "start",        # Response start: id / model
+    "text",         # Visible text delta
+    "thinking",     # Reasoning text delta
+    "thinking_start",# Start of a reasoning block: Anthropic thinking / Responses reasoning
+    "signature",    # Vendor-specific reasoning signature; discarded across protocols
+    "tool_start",   # Tool call start: id / name
+    "tool_args",    # Incremental tool-argument JSON text
+    "stop",         # Finish reason: stop
+    "usage",        # Usage reading
+    "error",        # In-stream error: status / code / text / wait
+    "alive",        # Keepalive: no content, only confirmation that upstream is alive
+    "provider_block", # Complete vendor content block; interpret only in its source protocol, never invent cross-protocol equivalence
 ]
 
 
 @dataclass
 class Part:
-    """消息里的一个内容块。字段是**并集**，由 `kind` 决定哪些有意义。"""
+    """One message content block. Fields form a union; `kind` determines which fields apply."""
 
     kind: PartKind
-    # text / thinking / tool_result 的文本
+    # Text for text / thinking / tool_result
     text: str = ""
     # image / file
     media_type: str = ""
-    data: str = ""          # base64（不含 data: 前缀）
+    data: str = ""          # Base64 without the data: prefix
     url: str = ""
     # tool_call
     id: str = ""
     name: str = ""
-    args: Any = None        # 已解析的 JSON（对象）；无法解析时为 None
+    args: Any = None        # Parsed JSON object, or None if parsing fails
     # tool_result
     call_id: str = ""
     is_error: bool = False
-    # thinking 的签名。跨协议时**不翻译**：换一家上游后它没有意义，
-    # 发过去只可能被当成非法字段（magpie 的做法同样是按 API 封存）。
+    # Thinking signatures are not translated across protocols: they have no meaning to another upstream,
+    # which may reject them as invalid fields. Magpie likewise encapsulates them by API.
     signature: str = ""
     raw: dict = field(default_factory=dict)
 
     def as_text(self) -> str:
-        """粗粒度文本视图：给 token 预估、日志、降级用。"""
+        """Coarse text view for token estimates, logs and degradation."""
         if self.kind in ("text", "thinking"):
             return self.text
         if self.kind == "tool_result":
@@ -99,14 +99,14 @@ class Tool:
 
 @dataclass
 class ThinkingSpec:
-    """请求方要的推理预算。`budget_tokens` 是 Anthropic 的口径。"""
+    """The caller’s requested reasoning budget. `budget_tokens` uses Anthropic’s definition."""
 
     budget_tokens: int = 0
 
 
 @dataclass
 class Request:
-    """一次模型调用的语义。`raw` 保留入站原始 body，供同协议/诊断使用。"""
+    """Semantics of one model invocation. `raw` retains the original incoming body for same-protocol use and diagnostics."""
 
     system: list[Part] = field(default_factory=list)
     messages: list[Message] = field(default_factory=list)
@@ -119,7 +119,7 @@ class Request:
     stream: bool = False
     thinking: ThinkingSpec | None = None
     metadata: dict = field(default_factory=dict)
-    # tool_choice 的语义：auto / none / required / {"name": ...}
+    # tool_choice semantics: auto / none / required / {"name": ...}
     tool_choice: dict = field(default_factory=dict)
     raw: dict = field(default_factory=dict)
 
@@ -138,17 +138,17 @@ class Usage:
 
 @dataclass
 class Event:
-    """流式回复里的一件事。所有 codec 的 decoder 都只能发这几种事件。"""
+    """One event in a streaming response. Every codec decoder emits only these event types."""
 
     kind: EventKind
     text: str = ""
     id: str = ""
     name: str = ""
-    # 并行工具调用时上游用 index 区分（OpenAI 的 tool_calls[].index）。
-    # -1 = 不带 index（Anthropic 的单块流、或非工具事件）。
+    # Upstream distinguishes parallel calls by index, as in OpenAI tool_calls[].index.
+    # -1 means no index: Anthropic single-block streams or nontool events.
     index: int = -1
     stop: str = ""
-    # usage 事件的 None 明确表示读数无效；start 的 None 只表示未提供读数。
+    # None in a usage event means invalid readings; None at start means readings were not supplied.
     usage: Usage | None = None
     status: int = 0
     code: str = ""
@@ -161,11 +161,11 @@ class Event:
 class Result:
     parts: list[Part] = field(default_factory=list)
     stop: str = "end_turn"
-    # 上游自己的结束词（stop_reason / finish_reason），排障用
+    # Original upstream finish marker, stop_reason / finish_reason, for diagnostics
     stop_raw: str = ""
     usage: Usage = field(default_factory=Usage)
-    # 上游**是否真的报过** usage。False 时 `usage` 是全零，调用方必须按
-    # 「未知」处理（账本写 null），⛔ 不能当成「实测 0 token」。
+    # Whether upstream actually reported usage. When False, `usage` contains all zeros; callers must treat this as
+    # unknown and write null to the ledger, never as a measured zero-token result.
     saw_usage: bool = False
     id: str = ""
     model: str = ""
@@ -178,11 +178,11 @@ class Result:
 
 
 class Collector:
-    """把事件流折成 `Result`。
+    """Fold an event stream into `Result`.
 
-    流式与一次性回复共用同一条折叠路径：一次性回复的 codec 先把 JSON
-    展开成一串事件，再交给本类 ⇒ 两种模式的结算口径不会分叉（旧基础里
-    「流式用量靠扫 SSE、非流式靠 parse_usage」正是两套口径）。
+    Streaming and nonstreaming responses share one collector: the nonstreaming codec expands JSON
+    into events before passing them here, so settlement semantics cannot diverge.
+    The old design separately scanned SSE for streaming usage and parsed nonstreaming usage.
     """
 
     def __init__(self, *, capture_parts: bool = True) -> None:
@@ -198,13 +198,13 @@ class Collector:
         self._invalid_usage = False
         self._open: Part | None = None
         self._args_buf: str = ""
-        # 带 index 的并行工具调用：index → Part / 参数缓冲。
-        # ⛔ 不能复用 `_open`：并行调用的参数会交错到达，全部落到最后打开的块上
-        #    会把两个调用的 JSON 串成一段非法 JSON（实测过的 P1）。
+        # Indexed parallel calls: index -> Part / argument buffer.
+        # Never reuse `_open`: interleaved parallel arguments would all reach the last opened block,
+        # combining two calls into invalid JSON, a previously observed P1 failure.
         self._tool_parts: dict[int, Part] = {}
         self._tool_bufs: dict[int, str] = {}
 
-    # ------------------------------------------------------------------ 折叠
+    # ------------------------------------------------------------------ Collection
 
     def add(self, ev: Event) -> None:
         if not self.capture_parts and ev.kind not in ("start", "stop", "usage", "error"):
@@ -237,7 +237,7 @@ class Collector:
                 self.parts[-1].signature += ev.text
         elif ev.kind == "tool_start":
             if ev.index >= 0:
-                # 并行调用：立刻落块并记下 index，参数走各自的缓冲
+                # Parallel calls: create the block immediately, record index, and buffer arguments separately.
                 self._close_open()
                 part = Part("tool_call", id=ev.id, name=ev.name, args=None)
                 self.parts.append(part)
@@ -256,7 +256,7 @@ class Collector:
                 )
                 return
             if self._open is None or self._open.kind != "tool_call":
-                # 上游没发 tool_start 就发参数：自建一个块，别把参数丢掉
+                # Arguments without tool_start: create a block rather than dropping them.
                 self._close_open()
                 self._open = Part("tool_call")
                 self.parts.append(self._open)
@@ -268,7 +268,7 @@ class Collector:
                 self.stop_raw = ev.text
         elif ev.kind == "usage":
             if ev.usage is None:
-                # 一帧坏读数就无法证明完整用量；之后的合法片段也不能补成实测。
+                # One invalid reading prevents proof of complete usage; later valid fragments cannot restore measured status.
                 self._invalid_usage = True
                 self.saw_usage = False
                 self.usage = Usage()
@@ -281,8 +281,8 @@ class Collector:
     def _append_text(self, kind: PartKind, text: str) -> None:
         if not text:
             return
-        # 文本块与工具/推理块不能混：飞过来的文本若跟当前块同类就续写，
-        # 否则开新块（Anthropic 的 content_block 语义）。
+        # Text cannot share a block with tools/reasoning. Append to a matching text block,
+        # or open a new one, following Anthropic content_block semantics.
         if self._open is None or self._open.kind != kind:
             self._close_open()
             self._open = Part(kind)
@@ -296,10 +296,10 @@ class Collector:
         self._args_buf = ""
 
     def _merge_usage(self, u: Usage) -> None:
-        """流式里同一字段会反复上报：累计量取 max，不累加。
+        """Repeated streaming readings are cumulative: merge with max, never sum.
 
-        Anthropic 的 `message_delta.usage.output_tokens` 是**累计值**，
-        OpenAI 的 final usage 也是整段回复的累计值 ⇒ max 是唯一安全的合并。
+        Anthropic’s `message_delta.usage.output_tokens` is cumulative,
+        and OpenAI final usage covers the entire response, making max the safe merge.
         """
         from .usage import merge_max
 
@@ -323,11 +323,11 @@ class Collector:
 
 
 def parse_args(text: Any) -> Any:
-    """工具参数增量 → 解析后的对象；解析不了返回 None（不要吞掉原文）。"""
+    """Tool-argument fragments to parsed object; return None on failure without discarding raw text."""
     if text is None:
         return {}
     if isinstance(text, (dict, list)):
-        # 有些客户端/代理直接把 arguments 序列化成对象
+        # Some clients/proxies supply arguments as an already serialized object.
         return text
     if not isinstance(text, str) or not text.strip():
         return {}
@@ -344,10 +344,10 @@ def parts_text(parts: Iterable[Part]) -> str:
 
 
 def text_of(content: Any) -> str:
-    """把**原始协议**里的 content 字段压成纯文本。
+    """Flatten the original protocol’s content field to text.
 
-    只用于会话指纹与 token 预估，不参与任何语义转换 ⇒ 这里可以粗。
-    能接受 str、block 列表、以及两家的 block 形状。
+    Used only for session fingerprints and token estimates, not semantic conversion, so a coarse view suffices.
+    Accept strings, block lists and either vendor’s block shapes.
     """
     if content is None:
         return ""

@@ -1,11 +1,11 @@
-"""流式 SSE 的切帧与跨协议翻译。
+"""Streaming SSE framing and cross-protocol translation.
 
-上游的字节流不保证按 SSE 帧边界到达（一个 chunk 里可能半帧，也可能十帧）。
-`SSESplitter` 负责把字节流还原成一条条 `data:` 载荷；`StreamTranslator`
-把「出口协议的事件流」经 IR 实时改写成「入口协议的帧」。
+Upstream chunks do not necessarily align to SSE frames; a chunk may contain half a frame or ten.
+`SSESplitter` reconstructs individual `data:` payloads; `StreamTranslator`
+rewrites outbound protocol events into inbound protocol frames in realtime through IR.
 
-⛔ 不许整段缓冲：Agent 的流式回复一旦被攒到结束才发，等于把流式退化成
-   一次性请求，长回复会先被客户端判超时。`feed()` 必须**立刻**返回可发送的帧。
+Never buffer the whole response: delaying Agent output until stream completion turns streaming
+   into a nonstreaming request and can cause client timeouts on long responses. `feed()` must return sendable frames immediately.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class SSESplitter:
         self._buf = bytearray()
 
     def feed(self, chunk: bytes) -> list[str]:
-        """喂入字节，返回**完整帧**的 data 载荷（多行 data 用换行拼接）。"""
+        """Feed bytes and return complete-frame data payloads; join multiline data with newlines."""
         self._buf.extend(chunk)
         out: list[str] = []
         while True:
@@ -27,8 +27,8 @@ class SSESplitter:
             i_crlf = self._buf.find(b"\r\n\r\n")
             if i_lf < 0 and i_crlf < 0:
                 break
-            # 取**最早出现**的边界：只找 `\n\n` 会把前一帧的 `\r\n\r\n` 吞进
-            # frame，让两帧的 data 行被拼成一条（两个事件静默消失）。
+            # Take the earliest boundary. Searching only for `\n\n` would consume the preceding frame’s `\r\n\r\n` into the
+            # frame, merging two frames’ data and silently losing two events.
             if i_crlf >= 0 and (i_lf < 0 or i_crlf < i_lf):
                 idx, sep = i_crlf, 4
             else:
@@ -63,10 +63,10 @@ def _data_of(frame: bytes) -> str | None:
 
 @dataclass
 class StreamTranslator:
-    """出口 codec 的事件 → 入口 codec 的帧，同时累计用量。"""
+    """Outbound codec events to inbound codec frames, accumulating usage."""
 
-    outbound: object            # 上游协议 codec（有 decode_sse）
-    inbound: object             # 客户端协议 codec（有 stream_renderer）
+    outbound: object            # Upstream codec with decode_sse
+    inbound: object             # Client codec with stream_renderer
     model: str
     renderer: object
     splitter: SSESplitter = field(default_factory=SSESplitter)
@@ -79,8 +79,8 @@ class StreamTranslator:
     @classmethod
     def build(cls, outbound, inbound, model: str, chain=None, ctx=None) -> "StreamTranslator":
         renderer = inbound.stream_renderer(model)
-        # 跨协议来源的推理块没有签名：Anthropic 官方会拒收回放的未签名 thinking，
-        # 所以发给 Anthropic 客户端时整块丢弃（fail closed，不伪造签名）。
+        # Cross-protocol reasoning has no valid signature; Anthropic rejects replay of unsigned thinking.
+        # Omit the entire block for Anthropic clients: fail closed without inventing signatures.
         if getattr(inbound, "protocol", "") == "anthropic" and getattr(
             outbound, "protocol", ""
         ) != "anthropic":

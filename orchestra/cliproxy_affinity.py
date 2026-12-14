@@ -3,7 +3,7 @@
 Preserves the account-level session semantics of ``orchestra/account_affinity.mjs``:
 - 5% remaining quota bucketing (QUOTA_BUCKET = 0.05).
 - 6-hour active binding window (ACTIVE_BINDING_TTL_S = 21600.0).
-- Existing bindings never move ("新 session 才分流，老 session 不搬家").
+- Existing bindings never move ("Distribute new sessions only; retain existing session bindings").
 - New sessions pick within the highest remaining quota bucket by least active bindings.
 - Failover when invalid, disabled, model not allowed, or known remaining_fraction <= 0
   (applies to existing bindings as well).
@@ -170,9 +170,9 @@ class CpaAccountAffinity:
     def _check_schema(self, cur: sqlite3.Cursor) -> None:
         """Reject unknown/legacy schemas instead of migrating or dropping data.
 
-        旧 ``bindings(session, account, updated_at)`` 表里的 session 已是 64 位 hex
-        hash、account 是 email，无法在本类内部无歧义地转换。这里明确报错，把数据
-        留给调用方通过 ``import_legacy_bindings()`` 显式导入。
+        Legacy ``bindings(session, account, updated_at)`` stores 64-character hexadecimal session
+        hashes and email-valued accounts; conversion here would be ambiguous. Raise explicitly and leave data
+        for the caller to import through ``import_legacy_bindings()`` .
         """
         cur.execute("PRAGMA table_info(bindings);")
         cols = {row[1] for row in cur.fetchall()}
@@ -467,10 +467,10 @@ class CpaAccountAffinity:
                 last_used = float(state.last_used or 0.0)
 
                 # Sorting criteria:
-                # 1. 额度档：super（默认）取最高档；sub 取最低可用档。
-                # 2. 较少的活跃绑定数
-                # 3. 最久未使用
-                # 4. accounts 映射中的顺序
+                #1. Quota tier: super, the default, selects the highest tier; sub selects the lowest available.
+                #2. Fewer active bindings.
+                #3. Least recently used.
+                #4. Order in the accounts mapping.
                 bucket_rank = -bucket if prefer_low_quota else bucket
                 cand_tuple = (bucket_rank, -count, -last_used, -idx)
                 if best_tuple is None or cand_tuple > best_tuple:
@@ -516,8 +516,8 @@ class CpaAccountAffinity:
         Does NOT create a persistent SQLite failure table (in-memory tracking only).
         Quota/capacity/model failures are scoped to (group, prefix, model); only a real
         AUTH failure is tracked account-wide. Returns the cooldown_until epoch timestamp
-        (0.0 if no cooldown was applied). 合法的 max_cooldown_s 在解析默认值或
-        Retry-After 后封顶；未传或非正/非有限数值保持原有冷却语义。
+        (0.0 if no cooldown was applied). Cap a valid max_cooldown_s after parsing defaults or
+        Retry-After; omitted, nonpositive or nonfinite values retain existing cooldown semantics.
         """
         now_val = time.time() if now is None else float(now)
 
@@ -549,8 +549,8 @@ class CpaAccountAffinity:
             duration = min(duration, float(max_cooldown_s))
 
         cooldown_until = now_val + duration
-        # AUTH 是账号级失效（401/403 凭据坏了），可账号级处理；
-        # 其余错误（尤其 model 额度/容量）绝不能变成全账号禁令。
+        # AUTH is account-level credential failure,401/403, and may be handled at account scope.
+        # Other errors, especially model quota/capacity, must never disable the entire account.
         key = (group, prefix, None) if error_class == AUTH else (group, prefix, model)
         self._cooldowns[key] = cooldown_until
         return cooldown_until
@@ -614,7 +614,7 @@ class CpaAccountAffinity:
                 )
                 for session, account, updated_at in src_cur:
                     if not isinstance(session, str) or not _SHA256_HEX_RE.fullmatch(session):
-                        # 原文 session 不落库，也不在这里重新 hash 掩盖问题。
+                        # Never persist raw sessions or rehash them here to conceal the mismatch.
                         raise ValueError(
                             "legacy session is not a 64-char lowercase SHA-256 hex digest; "
                             "refusing to persist a raw session or hash it twice"

@@ -1,4 +1,4 @@
-"""同配置原生桥接发布：范围、工具收据与默认门禁隔离。"""
+"""Same-configuration native bridge release: scope/tool receipts isolated from default gates."""
 import hashlib
 import json
 import shlex
@@ -13,8 +13,8 @@ import unified_sub_release as release
 import verify_native_messages as native
 from test_cpa_release import make_evidence, make_receipt, write_world
 from test_staging_promote import promote, stage_code_sha
-from test_staging_promote import staging as staging  # noqa: PLC0414 — 显式重导出 pytest fixture
-from test_workbuddy_removal import world as world  # noqa: PLC0414 — 显式重导出 pytest fixture
+from test_staging_promote import staging as staging  # noqa: PLC0414 - Explicit pytest fixture reexport.
+from test_workbuddy_removal import world as world  # noqa: PLC0414 - Explicit pytest fixture reexport.
 
 
 def receipt():
@@ -32,7 +32,7 @@ def test_native_scope_requires_exact_live_config(world):
     live.write_bytes(candidate.read_bytes())
     release.assert_native_messages(candidate, live)
     candidate.write_text(candidate.read_text() + "\n")
-    with pytest.raises(ValueError, match="逐字一致"):
+    with pytest.raises(ValueError, match="byte-identical"):
         release.assert_native_messages(candidate, live)
 
 
@@ -68,7 +68,7 @@ def test_existing_gateway_is_not_started_or_terminated_on_failure(tmp_path, monk
     from types import SimpleNamespace
 
     def no_spawn(*args, **kwargs):
-        pytest.fail("已有网关模式不允许启动或接管服务")
+        pytest.fail("Existing-gateway mode must not start or take over services")
 
     def client(*args, **kwargs):
         kwargs["receipt"]["descendants_at_exit"] = False
@@ -82,7 +82,7 @@ def test_existing_gateway_is_not_started_or_terminated_on_failure(tmp_path, monk
     monkeypatch.setattr(native, "_run_client", client)
     monkeypatch.setattr(native.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200))
     output = tmp_path / "failed.json"
-    with pytest.raises(ValueError, match="验收未通过"):
+    with pytest.raises(ValueError, match="acceptance did not pass"):
         native.run(tmp_path / "unused", output, "http://127.0.0.1:8999")
     data = json.loads(output.read_text())
     assert data["status"] == "error" and data["file_exact_match"] is True
@@ -115,7 +115,7 @@ def prepare_stage(staging, world):
     source = Path(__file__).parents[1] / "staging"
     for name in ("unified_sub_release.py", "unified_sub_verify.py", "verify_native_messages.py"):
         (script.parent / name).symlink_to(source / name)
-    # CPA 绑定本身由上方真实 helper 测试；Shell 集成用显式 synthetic stub。
+    # Real helper tests above cover CPA bindings; shell integration uses an explicit synthetic stub.
     (script.parent / "cpa_release.py").write_text('import sys\nassert "codex" in sys.argv\n')
     cfg = release.GatewayConfig.load(candidate)
     rows = []
@@ -162,7 +162,7 @@ def test_native_promote_consumes_all_scoped_evidence(staging, world):
     prepare_stage(staging, world)
     result = promote(staging, "--native-messages")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "保留配置" in result.stdout
+    assert "retain configuration" in result.stdout
 
 
 @pytest.mark.parametrize("defect", ["default", "mixed", "live_change", "missing", "tampered", "failed", "stale", "tasks"])

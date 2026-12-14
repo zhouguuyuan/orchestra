@@ -1,4 +1,4 @@
-"""当前入口只转交独立实例；旧发布命令不能触碰 CPA 或配置。"""
+"""Current entrypoint delegates only to the independent instance; retired release commands cannot touch CPA/configuration."""
 import os
 import subprocess
 from pathlib import Path
@@ -22,5 +22,5 @@ def test_retired_stage_does_not_publish_or_restart(tmp_path):
     live.write_text('preserve')
     result = subprocess.run(['bash', str(ROOT / 'staging/stage.sh'), 'promote'],
                             cwd=tmp_path, capture_output=True, text=True, timeout=5)
-    assert result.returncode == 2 and '已退役' in result.stderr
+    assert result.returncode == 2 and 'retired' in result.stderr
     assert live.read_text() == 'preserve' and list(tmp_path.iterdir()) == [live]

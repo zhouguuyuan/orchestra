@@ -1,4 +1,4 @@
-"""请求内 failover 轮次的纯内存回归测试。"""
+"""Pure-memory regression for request-local failover rounds."""
 from __future__ import annotations
 
 import asyncio
@@ -205,8 +205,8 @@ def test_all_transient_failures_are_bounded(tmp_path, monkeypatch):
     elapsed = time.monotonic() - started
 
     assert caught.value.status == 502
-    # 每轮每条腿一次，最多初始轮 + RESCUE_RETRIES 救援轮。
+    # One attempt per leg per round; initial round plus at most RESCUE_RETRIES rescue rounds.
     assert calls == ["p0", "p1"] * (engine_module.RESCUE_RETRIES + 1)
-    # 救援轮之间使用指数退避（0.5s + 1.0s），而不是忙循环重撞。
+    # Exponential rescue backoff, 0.5s + 1.0s, rather than busy-loop collisions.
     expected_backoff = engine_module.RESCUE_BACKOFF_S * (2 ** engine_module.RESCUE_RETRIES - 1)
     assert elapsed >= expected_backoff * 0.8

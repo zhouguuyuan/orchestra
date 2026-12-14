@@ -1,4 +1,4 @@
-"""派工方式与策略声明；原生宿主工具仍由宿主调用，不伪造执行。"""
+"""Dispatch modes/policy declarations; native host tools remain host-owned, never fabricated execution."""
 from __future__ import annotations
 
 from .execution_policy import ExecutionPolicy
@@ -22,7 +22,7 @@ def dispatch_plan(target, *, harness: str | None = None, host_channel: str | Non
         if same and policy.prefer_same_harness:
             methods = ["native_agent", "native_teammate", *methods]
     else:
-        # Codex Sub 终态解析未交付；不把仅会话能力宣传为可派工执行器。
+        # Codex Sub terminal parsing is not delivered; session capability is not advertised as dispatch support.
         methods = []
     denied = []
     available = []
@@ -40,7 +40,7 @@ def dispatch_plan(target, *, harness: str | None = None, host_channel: str | Non
             "executed": False, "permissions": "native_authority", "replay": "never_after_start",
             "same_connection_declared": same, "denied_by_policy": denied,
             "host_capability_verified": False,
-            "note": "原生 Agent/teammate 须由宿主提供并调用；Orchestra 仅执行已接通的 CLI/ACP 入口"}
+            "note": "Native Agents/teammates require host provision/invocation; Orchestra executes only connected CLI/ACP paths"}
 
 
 def ordered_targets(cfg, *, harness: str | None = None, host_channel: str | None = None,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""零外网的流式内存对照；逐块生成、逐块消费，不在测试端保存回复。"""
+"""Offline streaming memory comparison; generate/consume chunks without retaining replies in the test client."""
 from __future__ import annotations
 
 import argparse
@@ -23,7 +23,7 @@ from orchestra.config import GatewayConfig
 
 
 def memory() -> dict[str, int]:
-    """Linux 进程指标，单位 KiB；不能读取的项保持缺失。"""
+    """Linux process metrics in KiB; unavailable metrics stay missing."""
     values = {}
     for filename, keys in (
         ("status", ("VmRSS", "VmSwap", "VmHWM")),
@@ -46,7 +46,7 @@ class GeneratedStream(httpx.AsyncByteStream):
     async def __aiter__(self):
         for _ in range(self.count):
             yield self.frame
-            # 允许并发流真实交错，而非单条流一次消耗完毕。
+            # Allow actual stream interleaving rather than consuming one entire stream at a time.
             await asyncio.sleep(0)
         yield (b'data: {"choices":[],"usage":{"prompt_tokens":7,'
                b'"completion_tokens":11}}\n\ndata: [DONE]\n\n')
@@ -74,7 +74,7 @@ async def run(args) -> dict:
     streams = []
 
     def handler(request):
-        # 唯一上游是内存中的 MockTransport，不会连接真实模型服务。
+        # The sole upstream is in-memory MockTransport, never actual model services.
         stream = GeneratedStream(count, frame)
         streams.append(stream)
         return httpx.Response(200, stream=stream,
@@ -95,7 +95,7 @@ async def run(args) -> dict:
             gw = Gateway(GatewayConfig.load(cfg_path), Path(tmp) / "ledger.db", client=client)
             gc.collect()
             before = memory()
-            # 与 Python 堆快照分开记录追踪器本身的存储成本。
+            # Record the tracer’s own storage separately from Python heap snapshots.
             tracemalloc.start(1)
             samples = [before]
 
@@ -150,14 +150,14 @@ def main():
     parser.add_argument("--mib", type=float, default=12)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--work-dir", type=Path, required=True,
-                        help="调用方自己的临时目录，不使用共享 /tmp")
+                        help="Caller-owned temporary directory, not shared /tmp")
     parser.add_argument("--engine-source", type=Path,
-                        help="可选：本地改前 engine.py 快照，用于独立进程对照")
+                        help="Optional local pre-change engine.py snapshot for independent-process comparison")
     args = parser.parse_args()
     if args.mib <= 0 or args.concurrency < 1:
-        parser.error("mib 必须 > 0，concurrency 必须 >= 1")
+        parser.error("mib must be > 0; concurrency must be >= 1")
     if not args.work_dir.is_dir():
-        parser.error("work-dir 必须是已存在的、调用方自己的临时目录")
+        parser.error("work-dir must be an existing caller-owned temporary directory")
     print(json.dumps(asyncio.run(run(args)), ensure_ascii=False, indent=2))
 
 

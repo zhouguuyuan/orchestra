@@ -1,4 +1,4 @@
-"""原生事件中的无效用量不能打断已经成功的模型回复。"""
+"""Invalid native-event usage must not interrupt an already successful model reply."""
 import asyncio
 import json
 

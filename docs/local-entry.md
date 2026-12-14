@@ -1,44 +1,44 @@
-# 本机统一入口
+# Unified Local Entry
 
-标准入口是安装后的 `orchestra`。`gw.sh` 仅作薄转交；旧启动、切换、迁账本和 staging 发布入口已经退役，不默认回到旧目录或固定端口。
+The standard entry point is the installed `orchestra`. `gw.sh` is only a thin forwarder; the old start, switch, ledger-migration and staging release entry points have been retired, and nothing falls back to the old directory or a fixed port by default.
 
-## 部署场景与统一入口
+## Deployment Scenarios and the Unified Entry
 
-当前常驻部署面向 Linux 用户级 systemd，不宣称 Windows、无 systemd 容器或系统级服务已经适配。安装包更新和实例发布是两件事：先通过已有安装渠道升级包，再用 `deploy --restart` 重载受影响实例；不要把启动健康检查当作模型验收。
+The current resident deployment targets Linux user-level systemd; Windows, containers without systemd and system-level services are not claimed to be supported. Updating the installed package and releasing an instance are two separate things: first upgrade the package through the existing installation channel, then reload the affected instance with `deploy --restart`; do not treat a startup health check as model acceptance.
 
 ```bash
-# 本机首次安装；空配置只启动设置控制台，不改 Claude Code
+# First install on this machine; an empty configuration only starts the settings console and does not change Claude Code
 uv tool install .
 orchestra deploy --mode local
 orchestra url
-# 打开 /channels：登记执行目标 → 创建 Super/Sub 池 → 按需保存原生桥开关
-# 官方桥需要先安装独立 CliWeave；登录使用官方客户端原生授权
+# Open /channels: register execution targets → create Super/Sub pools → save the native bridge switch as needed
+# The official bridge needs a separately installed CliWeave first; login uses the official client's native authorization
 orchestra deploy --check
 orchestra deploy
 orchestra doctor
 
-# SSH / 远程主机，只部署服务，不写服务主机的 Claude Code 设置
+# SSH / remote host: deploy only the service, do not write Claude Code settings on the service host
 orchestra deploy --mode service-only
 
-# 旁路或第二实例；独立目录、动态端口和自有 unit，不抢占默认客户端
+# Side or second instance; separate directory, dynamic port and its own unit, without taking over the default client
 orchestra deploy --home /absolute/side-instance --mode service-only
 orchestra doctor --home /absolute/side-instance
 
-# 已按既有流程升级安装包后，仅重启所选实例以载入新代码
+# After the package was upgraded through the existing process, restart only the selected instance to load the new code
 orchestra deploy --restart
 ```
 
-`deploy` 在已有实例上先校验候选（有则使用）和本机设置，再发布候选差异、确保服务就绪、合并客户端接线；校验失败不先重启。候选发布已经重启时不会重复重启。没有候选差异且服务就绪时只核对接线。首次指定的 `--config` 须先通过 loader；已有实例不接受部署时悄悄更换配置、账本或端口，迁移仍用 `off / configure`。发布失败仍按原有私有备份和错误处理，不自动重放业务任务。
+On an existing instance, `deploy` first validates the candidate (if any) and the local settings, then publishes the candidate diff, ensures the service is ready and merges the client wiring; if validation fails it does not restart first. When a candidate publish has already restarted the service it does not restart again. With no candidate diff and a ready service it only checks the wiring. A `--config` given for the first time must pass the loader first; an existing instance does not accept a quiet change of configuration, ledger or port during deploy, and migration still uses `off / configure`. A failed publish still follows the original private backup and error handling, and business tasks are not replayed automatically.
 
-部署模式与客户端路径保存到本实例 `service.json`。首次经 SSH 运行而未显式选模式时默认 `service-only`；后续沿用保存模式，显式 `deploy --mode local` 才改为本机接入。`--no-client-settings` 同样保存仅服务模式，不只是跳过一次；不会悄悄撤销其他实例已经写入的绑定。首次自定义客户端目录通过 `CLAUDE_CONFIG_DIR=/absolute/path` 选择，部署后固定到该实例记录的路径，避免后续环境变化写错用户目录。
+The deployment mode and client path are saved in this instance's `service.json`. When first run over SSH without an explicit mode it defaults to `service-only`; later runs reuse the saved mode, and only an explicit `deploy --mode local` switches to local wiring. `--no-client-settings` likewise saves service-only mode, not merely skipping once; it does not quietly revoke bindings that other instances have already written. A custom client directory is chosen the first time through `CLAUDE_CONFIG_DIR=/absolute/path` and, after deployment, is pinned to the path recorded for that instance, so that later environment changes do not write to the wrong user directory.
 
-远程访问保持现有 loopback 监听，不自动开放公网、绕过认证或修改防火墙。可把 `orchestra url` 中的实际端口通过 SSH 本地转发到访问者电脑，再从本地打开页面；远端的 `127.0.0.1` 不能直接当作访问者的模型端点，服务主机的设置也不等于访问者的设置。网页只读部署诊断额外要求本机来源，因此不支持的远程代理会明确显示无法诊断，并提示在主机运行 `orchestra doctor`。
+Remote access keeps the existing loopback listener, and does not automatically open the public internet, bypass authentication or change the firewall. The actual port from `orchestra url` can be forwarded to the visitor's computer through SSH local forwarding, and the page opened locally; the remote `127.0.0.1` cannot be used directly as the visitor's model endpoint, and the service host's settings are not the visitor's settings. The web page's read-only deployment diagnostics additionally require a local origin, so an unsupported remote proxy clearly shows that diagnosis is impossible and suggests running `orchestra doctor` on the host.
 
-`doctor`、`deploy --check`、`GET /admin/deployment` 不写文件、不刷新账号、不调用模型。输出分开说明实例状态、运行配置/候选差异、客户端字段是否匹配和未知的生成验收；仅输出漂移的键名，不输出凭据值。运行中服务返回活动原生会话计数；明确有活动会话时，`restart/publish/deploy --restart` 在重启前拒绝。旧版接口缺失时报告未知，升级旧服务前须核对在途进程，不能把未知当作零会话。
+`doctor`, `deploy --check` and `GET /admin/deployment` write no files, refresh no accounts and call no models. The output separately states the instance state, the runtime configuration/candidate diff, whether the client fields match, and the unknown generation acceptance; only drifted key names are output, never credential values. The running service returns the active native session count; when there are clearly active sessions, `restart/publish/deploy --restart` refuse before restarting. If an old-version endpoint is missing, unknown is reported; before upgrading an old service, check the in-flight processes, and unknown must not be treated as zero sessions.
 
-前端“部署与接入”支持本机、远程仅服务和多实例场景切换、复制实例命令、失败重试和私有备份位置；刷新只有 GET。原生桥开关、目标和池的按钮只保存受 CAS 保护的候选，不安装插件、自动认证、发布或重启自身。首次配置可通过页面创建缺失 canonical 池；已有 legacy alias 不被隐式迁移。
+The frontend "Deployment and Connection" page supports switching among local, remote service-only and multi-instance scenarios, copying instance commands, retrying after failures and showing the private backup location; refreshing only issues GET. The buttons for the native bridge switch, targets and pools only save candidates protected by CAS; they do not install plugins, authenticate automatically, publish or restart themselves. On first configuration the page can create a missing canonical pool; an existing legacy alias is not implicitly migrated.
 
-## 日常使用
+## Daily Use
 
 ```bash
 orchestra on
@@ -48,35 +48,35 @@ orchestra super --cwd /path/to/project
 orchestra sub --status
 ```
 
-浏览器地址为 `orchestra url` 的输出加 `/channels`。默认 Super 使用 `model_pools.agentos-superior` 的首位；Sub 使用同一运行配置的完整 Sub 池。官方 Claude 目标指定 `claude-opus-5-5`，通过未修改的本机 Claude Code 执行，认证与请求归官方 CLI。
+The browser address is the output of `orchestra url` plus `/channels`. The default Super uses the first entry of `model_pools.agentos-superior`; Sub uses the full Sub pool of the same runtime configuration. The official Claude target specifies `claude-opus-5-5` and runs through the unmodified local Claude Code, with authentication and requests owned by the official CLI.
 
-默认的 Claude Pro CLI-only 目标不会成为持有订阅凭据的 HTTP provider。显式启用 `settings.native_claude_bridge: true` 后，已连接该实例 Super 池的 CC 主会话可通过未修改的原生 CLI 模型后端接收增量回复、续接工具并在明确限流且尚未输出时顺流到后继；详见[主会话模型池](main-session-pool.md)。未启用时仍保持原生/API 分离。`orchestra super` 与转交它的 `claudex` 消费这项设置；显式网关入口是 `orchestra super --channel gateway`。
+The default Claude Pro CLI-only target does not become an HTTP provider that holds subscription credentials. After `settings.native_claude_bridge: true` is explicitly enabled, a CC main session connected to this instance's Super pool can, through the unmodified native CLI model backend, receive incremental replies, continue tools and, on an explicit rate limit before any output, flow on to a successor; see [Main Session Model Pool](main-session-pool.md). When not enabled, native/API separation is kept. `orchestra super` and `claudex`, which forwards to it, consume this setting; the explicit gateway entry is `orchestra super --channel gateway`.
 
-部署入口 `orchestra on`、`restart` 和运行中实例的 `publish` 在健康检查通过后，自动合并 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`：地址从本实例登记派生，主模型及 Sonnet/Opus/Fable 指向 `agentos-superior`，Haiku 与 Sub 指向 `agentos-subordinate`，使用与 `orchestra super --channel gateway` 相同的本地认证绑定并关闭旧的认证/自定义请求头 helper。原生登录文件、hooks、权限、沙箱、插件、上下文与 effort 偏好保持不变。重复部署也会修复漂移的接入字段，无变化不重复备份或写入；空白配置或缺少可用 canonical 池时返回 `skipped`，不会接管客户端。CLI-only 池只有显式启用原生桥后才能绑定为 Messages 入口。
+After the health check passes, the deployment entry points `orchestra on`, `restart` and `publish` on a running instance automatically merge `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`: the address is derived from this instance's registration, the main model and Sonnet/Opus/Fable point to `agentos-superior`, Haiku and Sub point to `agentos-subordinate`, using the same local authentication binding as `orchestra super --channel gateway`, and the old authentication/custom-header helpers are turned off. The native login file, hooks, permissions, sandbox, plugins, context and effort preferences stay unchanged. Repeated deployment also repairs drifted wiring fields; with no change there is no duplicate backup or write; a blank configuration or a missing usable canonical pool returns `skipped` and does not take over the client. A CLI-only pool can be bound as a Messages entry only after the native bridge is explicitly enabled.
 
-只部署服务、不接管本机客户端时加 `--no-client-settings`，适用于旁路实例。`status`、`url`、`off`、`configure` 和停止状态的 `publish` 不写客户端设置。新设置文件权限为 `0600`；已有文件修改前逐字备份至实例 `backups/claude-settings-*.json`，返回值提供路径。JSON 损坏、路径链接或检测到并发修改时拒绝覆盖；服务可能已就绪，但命令明确以设置同步失败退出。回退时先核对当前设置与备份的差异，仅恢复需要回退的接入字段，避免覆盖部署后新增的用户修改。
+Add `--no-client-settings` to deploy only the service without taking over the local client, which suits side instances. `status`, `url`, `off`, `configure` and `publish` in the stopped state do not write client settings. A new settings file has permissions `0600`; an existing file is backed up verbatim to the instance's `backups/claude-settings-*.json` before modification, and the return value gives the path. If the JSON is corrupt, the path is a link, or a concurrent modification is detected, overwriting is refused; the service may already be ready, but the command explicitly exits with a settings-sync failure. To roll back, first compare the current settings with the backup and restore only the wiring fields that need reverting, so as not to overwrite user changes made after deployment.
 
-直接运行未包装的 `claude` 会读取上述持久绑定；项目/local/托管设置及显式 CLI 参数仍可能覆盖它，应在实际会话中用 `/status` 核对。已有同端点会话无需靠重启服务来应用模型池；不能承诺启动时读取一次的客户端字段会热更新。不能把一个 HTTP alias 当成 Pro，也不会为认证或任务验证清除嵌套保护。
+Running an unwrapped `claude` directly reads the persistent binding above; project/local/managed settings and explicit CLI arguments may still override it, so verify with `/status` in the actual session. An existing session on the same endpoint does not need a service restart to apply the model pool; it cannot be promised that client fields read once at startup are hot-updated. An HTTP alias must not be regarded as Pro, and nesting protection is not cleared for authentication or task verification.
 
-## 独立的数据与服务
+## Independent Data and Service
 
-默认根为 `$ORCHESTRA_HOME`，未设置时为 `${XDG_DATA_HOME:-$HOME/.local/share}/orchestra`。`service.json` 保存自有 unit、端口、配置和账本路径；消费者从它派生默认值。登记缺失或 unit 漂移会失败，不读取客户端旧地址来猜服务。
+The default root is `$ORCHESTRA_HOME`, or `${XDG_DATA_HOME:-$HOME/.local/share}/orchestra` when unset. `service.json` stores the instance's own unit, port, configuration and ledger paths, and consumers derive their defaults from it. A missing registration or a drifted unit fails; the old client address is not read to guess the service.
 
-本机运行配置、候选、额度账本和 CPA 账号亲和性都迁入该根，不再引用旧网关目录。外部 API secret、CPA 与 SeatMux 的绝对路径仍由所属上游持有；不复制原生订阅凭据。原旧目录只保留私有离线备份，旧服务及其 socket 停用，不能自动拉起。
+The local runtime configuration, candidates, quota ledger and CPA account affinity have all moved into this root and no longer reference the old gateway directory. External API secrets and the absolute paths of CPA and SeatMux are still held by their respective upstreams; native subscription credentials are not copied. The old directory is kept only as a private offline backup, and the old service and its socket are disabled and cannot be started automatically.
 
-其他实例使用 `ORCHESTRA_HOME=PATH`；单次 `on --home PATH` 不会修改后续命令的默认实例。HTTP 地址可显式覆盖为本机端点。官方/原生渠道不要求 HTTP 服务。
+Other instances use `ORCHESTRA_HOME=PATH`; a one-off `on --home PATH` does not change the default instance of later commands. The HTTP address can be explicitly overridden to a local endpoint. Official/native channels do not require an HTTP service.
 
-## 候选发布与回退
+## Candidate Publishing and Rollback
 
-前端保存仅写运行配置旁的 `providers.candidate.yaml`。测试相关变更并核对候选差异后执行：
+Saving in the frontend only writes `providers.candidate.yaml` next to the runtime configuration. After testing the related changes and checking the candidate diff, run:
 
 ```bash
 orchestra publish
 ```
 
-该命令复用 loader 校验、持有候选锁、备份运行 YAML，原子替换并仅重启所选实例。不会调用模型、刷新账号或重启上游。校验失败不改运行配置；重启失败恢复原 YAML、明确报错且不自动反复重启。根据错误和日志处理后再显式 `orchestra restart`。
+This command reuses loader validation, holds the candidate lock, backs up the runtime YAML, replaces it atomically and restarts only the selected instance. It does not call models, refresh accounts or restart upstreams. A failed validation leaves the runtime configuration unchanged; a failed restart restores the original YAML, reports the error explicitly and does not restart repeatedly on its own. Handle it according to the error and logs, then run an explicit `orchestra restart`.
 
-若需要更换登记路径，先 `orchestra off`，使用 SQLite backup 迁移完整账本与 WAL，保留控制状态及 CPA 亲和性，再运行：
+If the registered path needs to change, first run `orchestra off`, migrate the complete ledger and WAL with SQLite backup while preserving control state and CPA affinity, then run:
 
 ```bash
 orchestra configure --config /absolute/orchestra/providers.yaml \
@@ -84,14 +84,14 @@ orchestra configure --config /absolute/orchestra/providers.yaml \
 orchestra on
 ```
 
-`configure` 验证自有登记和新配置，要求已存在账本，不静默创建空账本，也不改变实例端口或 unit 标识。失败保留原登记。
+`configure` validates the instance's own registration and the new configuration, requires the ledger to already exist, does not silently create an empty ledger and does not change the instance port or unit identity. On failure the original registration is kept.
 
-配置回退使用发布返回的私有 backup：确认当前内容后，将需恢复的 YAML 作为候选，再 `orchestra publish`。代码回退使用保留的旧 wheel 安装至同一工具环境并重启同一实例。**不恢复旧网关运行、不删除新账本、不覆盖后续新增用量。**
+Configuration rollback uses the private backup returned by publishing: after confirming the current content, take the YAML to restore as a candidate and run `orchestra publish` again. Code rollback installs the retained old wheel into the same tool environment and restarts the same instance. **It does not restore the old gateway, delete the new ledger or overwrite usage added afterwards.**
 
-## 验收边界
+## Acceptance Boundary
 
-相关 Python 测试每批至多三个文件，浏览器测试使用合成 API。真实运行验收核对实例自有路径、运行中池顺序、控制状态保留、消费者端点、旧端口不监听及新页面实际渲染。健康状态、认证成功、计划成功和未返回 served model 都不能冒称真实生成已验证。
+The related Python tests run at most three files per batch, and browser tests use a synthetic API. Real runtime acceptance checks the instance's own paths, the pool order in the running instance, preservation of control state, consumer endpoints, that the old port is not listening, and that the new page actually renders. Health status, successful authentication, a successful plan and a missing served model must never be passed off as verified real generation.
 
-额度界面区分官方读数、本地估算、过期和未知；原生 Pro 无受支持的余额接口时显示暂不可读，不读取订阅 token 或伪造满额。
+The quota UI distinguishes official readings, local estimates, stale and unknown; for native Pro, which has no supported balance interface, it shows "temporarily unreadable" and does not read subscription tokens or fake a full quota.
 
-路径设计依据：[XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/)。客户端接线依据：[Claude Code 网关配置](https://code.claude.com/docs/en/llm-gateway-connect) 与[环境变量优先级](https://code.claude.com/docs/en/env-vars)；保留现有 Orchestra 的路由重置键和本地认证契约。参考 [claude-code-config-switcher](https://github.com/guyskk/claude-code-config-switcher) 的保留用户设置原则，但其只传 CLI 参数、不持久写入的方案不能满足部署后直接启动 Claude Code 的需求，未引入该依赖。旧协议仅保留为 `docs/archive/` 下的离线历史材料，不约束当前独立发布。
+Path design basis: [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/). Client wiring basis: [Claude Code gateway configuration](https://code.claude.com/docs/en/llm-gateway-connect) and [environment variable precedence](https://code.claude.com/docs/en/env-vars); the existing Orchestra routing-reset keys and local authentication contract are kept. The principle of preserving user settings is borrowed from [claude-code-config-switcher](https://github.com/guyskk/claude-code-config-switcher), but its approach of only passing CLI arguments without persistent writes cannot satisfy the need to start Claude Code directly after deployment, so that dependency was not introduced. The old protocol is kept only as offline historical material under `docs/archive/` and does not constrain the current standalone release.

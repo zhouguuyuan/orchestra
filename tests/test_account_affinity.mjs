@@ -38,7 +38,7 @@ test('new sessions spread by remaining quota; existing bindings never move', () 
     const dir = mkdtempSync(join(tmpdir(), 'gw-affinity-test-'));
     const accounts = [
         {email: 'low', limits: {m: {remainingFraction: 0.05}}, lastUsed: 1},
-        // 代理内存里的读数在 `quota.models`，不是 `limits`；两种都要能读。
+        // In-memory proxy readings use quota.models rather than limits; support both sources.
         {email: 'high-a', quota: {models: {m: {remainingFraction: 0.9}}}, lastUsed: 2000},
         {email: 'high-b', limits: {m: {remainingFraction: 0.9}}, lastUsed: 1000},
     ];
@@ -46,22 +46,22 @@ test('new sessions spread by remaining quota; existing bindings never move', () 
         isAccountUsable: () => true,
         getUsableAccounts: (all, model) => all.map((account, index) => ({account, index})),
     };
-    // 代理自带的 sticky 策略永远返回第一个账号；新会话必须绕开它。
+    // The proxy's sticky strategy always returns the first account; new sessions must use the quota-aware selector.
     const choose = () => ({account: accounts[0], index: 0, waitMs: 0});
     try {
         const affinity = new AccountAffinity(dir);
         assert.equal(affinity.select('n1', accounts, 'm', strategy, choose).account.email, 'high-b',
-            '同额度档位时选最近最少使用的账号');
+            'Choose the least recently used account within the same quota bucket');
         assert.equal(affinity.select('n2', accounts, 'm', strategy, choose).account.email, 'high-a',
-            '同档位且最近使用时间接近时，绑定数少的账号接手');
+            'Choose fewer active bindings when quota buckets and recent usage tie');
         assert.equal(affinity.select('n1', accounts, 'm', strategy, choose).account.email, 'high-b',
-            '已有绑定不因别的账号额度更高而搬家');
+            'Existing bindings stay even when another account has higher quota');
         assert.equal(affinity.select('n3', accounts, 'm', strategy, choose).account.email.startsWith('high-'), true,
-            '低额度账号不接新会话');
+            'Low-quota accounts do not receive new sessions');
         accounts[1].quota.models.m.remainingFraction = 0;
         accounts[2].limits.m.remainingFraction = 0;
         assert.equal(affinity.select('n4', accounts, 'm', strategy, choose).account.email, 'low',
-            '高额度账号都空了才轮到低额度账号');
+            'Use lower-quota accounts only after higher-quota accounts empty');
         affinity.close();
     } finally { rmSync(dir, {recursive: true, force: true}); }
 });

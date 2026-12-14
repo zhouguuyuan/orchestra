@@ -1,6 +1,6 @@
-"""CPA 账号镜像：新增即加、删除即删、手工层受清单约束。
+"""CPA account mirroring: additions enter, deletions leave, and inventory constrains the manual layer.
 
-全部使用临时 auth 目录 + httpx.MockTransport，不读生产配置、不连真实 CPA。
+Temporary auth directories and httpx.MockTransport only; no production config or real CPA connections.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _write_auth(auth_dir, filename, *, prefix=None, excluded=()):
     (auth_dir / filename).write_text(json.dumps(doc), encoding="utf-8")
 
 
-# ────────────────────────────────────────────────────────── 清单与资格
+# ---------------------------------------------------------- Inventory and eligibility
 
 def test_parse_inventory_uses_basename_and_skips_runtime_only():
     files = parse_inventory({"files": [
@@ -59,7 +59,7 @@ def test_parse_inventory_rejects_unsafe_names(name):
 
 
 def test_parse_inventory_rejects_duplicate_files():
-    with pytest.raises(CpaAccountsError, match="重复"):
+    with pytest.raises(CpaAccountsError, match="duplicate"):
         parse_inventory({"files": [{"name": "a.json"}, {"name": "a.json"}]})
 
 
@@ -96,8 +96,8 @@ def test_ensure_codex_prefix_uses_platform_api_and_preserves_refreshed_tokens(tm
         body = json.loads(request.content)
         assert body == {"name": "new.json", "prefix": derive_codex_prefix("new.json")}
         calls.append(body)
-        # 模拟 CPA 在处理元数据更新前刚刷新过凭据：网关只能提交 prefix，
-        # 不能用先前文件快照覆盖平台持有的新 token。
+        # Simulate CPA refreshing credentials just before the metadata update: the gateway may submit only the prefix,
+        # never overwrite the platform's new token with its old file snapshot.
         target.write_text(json.dumps({"type": "codex", "prefix": body["prefix"],
             "access_token": "new-at", "refresh_token": "new-rt"}))
         return httpx.Response(200, json={"status": "ok"})
@@ -143,7 +143,7 @@ def test_ensure_codex_prefix_rejects_symlink(tmp_path):
 
     async def run():
         async with httpx.AsyncClient(trust_env=False) as client:
-            with pytest.raises(CpaAccountsError, match="符号链接"):
+            with pytest.raises(CpaAccountsError, match="symlink"):
                 await ensure_codex_prefix(client, base_url="http://cpa.test",
                     management_key="fake-key", auth_dir=auth, filename="link.json")
 
@@ -154,7 +154,7 @@ def test_eligible_rejects_prefix_collision(tmp_path):
     auth = tmp_path / "auth"
     _write_auth(auth, "a.json", prefix="c-same")
     _write_auth(auth, "b.json", prefix="c-same")
-    with pytest.raises(CpaAccountsError, match="同时指向"):
+    with pytest.raises(CpaAccountsError, match="points to both"):
         eligible_accounts(
             [CpaAuthFile("a.json", "codex", False),
              CpaAuthFile("b.json", "codex", False)],
@@ -178,7 +178,7 @@ def test_resolve_keeps_manual_when_never_synced():
     assert dropped == {}
 
 
-# ────────────────────────────────────────────────────────── 缓存与手工文件
+# ---------------------------------------------------------- Cache and manual files
 
 def test_cache_roundtrip(tmp_path):
     path = tmp_path / "cache.json"
@@ -199,7 +199,7 @@ def test_manual_roundtrip_and_validation(tmp_path):
         load_manual(path)
 
 
-# ────────────────────────────────────────────────────────── 配置层
+# ---------------------------------------------------------- Configuration
 
 def _cfg(tmp_path, *, accounts=None, discover=True, extra=None):
     spec = {
@@ -270,13 +270,13 @@ def test_manual_overlay_is_merged_and_conflicts_rejected(tmp_path):
         "c-declared": "declared.json", "c-manual": "manual.json",
     }
 
-    # 同一 prefix 在配置里已指向另一个文件 ⇒ 载入期拒绝。
+    # Configuration already maps the same prefix to another file; reject during loading.
     save_manual(manual, {"codex": {"c-declared": "manual.json"}})
-    with pytest.raises(ConfigError, match="同时指向"):
+    with pytest.raises(ConfigError, match="points to both"):
         GatewayConfig.load(path)
 
 
-# ────────────────────────────────────────────────────────── 运行期镜像
+# ---------------------------------------------------------- Runtime mirroring
 
 def test_engine_adds_and_removes_accounts(tmp_path):
     (tmp_path / "management.key").write_text("fake-key\n", encoding="utf-8")
@@ -289,7 +289,7 @@ def test_engine_adds_and_removes_accounts(tmp_path):
         {"name": "a.json", "provider": "codex", "disabled": False},
         {"name": "b.json", "provider": "codex", "disabled": False},
         {"name": "off.json", "provider": "codex", "disabled": True},
-        # 手工补充项：provider 不参与 codex 镜像，但文件仍在 CPA 清单里。
+        # Manual supplement: this provider is outside Codex mirroring, but the file remains in CPA's inventory.
         {"name": "manual.json", "provider": "other", "disabled": False},
     ]}
 
@@ -318,9 +318,9 @@ def test_engine_adds_and_removes_accounts(tmp_path):
                     "c-a": "a.json",
                     "c-b": "b.json",
                 }
-                # 手工项的 provider 不匹配，本轮起就不得混入 Codex 池。
+                # A manual entry with the wrong provider must no longer enter the Codex pool from this round onward.
                 assert gw.cpa_accounts_snapshot()[0]["dropped"] == ["c-manual"]
-                # 删除 b、禁用 a：镜像整体替换，手工项不能绕过资格过滤。
+                # Delete b and disable a: replace the whole mirror; manual entries cannot bypass eligibility filters.
                 state["files"] = [
                     {"name": "a.json", "provider": "codex", "disabled": True},
                     {"name": "off.json", "provider": "codex", "disabled": True},
@@ -328,7 +328,7 @@ def test_engine_adds_and_removes_accounts(tmp_path):
                 ]
                 assert await gw.refresh_cpa_accounts() == {"codex": "ok(0)"}
                 assert gw._cpa_accounts(spec) == {}
-                # 手工文件也被删 ⇒ 不留下旧条目。
+                # Delete the manual file too; leave no stale entry.
                 state["files"] = [
                     {"name": "a.json", "provider": "codex", "disabled": True},
                     {"name": "off.json", "provider": "codex", "disabled": True},
@@ -340,8 +340,8 @@ def test_engine_adds_and_removes_accounts(tmp_path):
                 assert snapshot["effective"] == []
                 assert snapshot["dropped"] == ["c-manual"]
 
-                # 新登录形状（没有 prefix）：镜像必须自动补齐并立即使用，
-                # 不能等 CPA 重启 materialize。
+                # Newly signed-in shape without a prefix: the mirror must fill it automatically and use it immediately,
+                # without waiting for CPA to restart and materialize it.
                 _write_auth(auth, "new.json")
                 state["files"] = [
                     {"name": "new.json", "provider": "codex", "disabled": False},
@@ -382,7 +382,7 @@ def test_declared_account_cannot_override_model_exclusion(tmp_path):
 
 
 def test_periodic_loop_repeats_sync_without_manual_refresh(monkeypatch):
-    """定时循环重复调用含账号同步的刷新入口，不依赖手动 POST。"""
+    """The periodic loop repeatedly invokes refresh with account sync, without requiring a manual POST."""
     from types import SimpleNamespace
 
     import orchestra.app as app_module

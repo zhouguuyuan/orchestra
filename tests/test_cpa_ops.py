@@ -1,6 +1,6 @@
-"""cpa_ops 的假值测试：候选 CAS/锁复用/身份不变，以及 serve 的清理语义。
+"""cpa_ops synthetic tests: candidate CAS/shared lock/unchanged identity and serve cleanup.
 
-⛔ 不调真实服务/LLM/密钥；所有 manifest、binary、env 均为临时目录里的假值。
+No real services, LLMs or keys; manifests/binaries/environment use temporary synthetic values only.
 """
 from __future__ import annotations
 
@@ -225,7 +225,7 @@ def test_candidate_rewrites_only_three_legs_and_never_touches_live(
         assert prov["usage"]["format"] == "cpa_management"
         assert prov["usage"]["path"] == "/v0/management/auth-files"
         assert prov["usage"]["auth_file"] == str(bundle["runtime"] / "management.key")
-        # models / tier / windows 等公开身份不变
+        # Preserve public identities such as models/tier/windows.
         assert prov["models"] == before["providers"][pid]["models"]
         assert prov["windows"] == before["providers"][pid]["windows"]
         assert prov["tier"] == before["providers"][pid]["tier"]
@@ -234,7 +234,7 @@ def test_candidate_rewrites_only_three_legs_and_never_touches_live(
         prov = after["providers"][pid]
         assert prov["base_url"] == "http://127.0.0.1:18317"
         assert prov["api_key_env"] == cpa_ops.CPA_CLIENT_KEY_ENV
-        # 资格只以 accounts 进入每腿；model_exclusions 留在 manifest，不塞进候选。
+        # Only eligible accounts enter each leg; model_exclusions stays in the manifest, not the candidate.
         model = next(iter(before["providers"][pid]["models"]))
         assert prov["cliproxy"] == {
             "group": f"google:{model}",
@@ -254,7 +254,7 @@ def test_candidate_rewrites_only_three_legs_and_never_touches_live(
 
 
 def _eligible_bundle(tmp_path: Path, bundle: dict, google: dict) -> Path:
-    """用显式资格映射覆盖 fixture 的 manifest，返回新 manifest 路径。"""
+    """Replace the fixture manifest with explicit eligibility and return the new manifest path."""
     manifest = json.loads(json.dumps(bundle["manifest"]))
     manifest["google"] = google
     path = tmp_path / "eligibility-manifest.json"
@@ -265,7 +265,7 @@ def _eligible_bundle(tmp_path: Path, bundle: dict, google: dict) -> Path:
 def test_candidate_filters_accounts_per_google_leg_model(
     tmp_path: Path, bundle: dict
 ) -> None:
-    """opus 排除账号只从 opus 腿消失；Gemini 已不在 CPA。"""
+    """Accounts excluding opus disappear only from the opus leg; Gemini is no longer in CPA."""
     manifest_path = _eligible_bundle(tmp_path, bundle, {
         "group": "google",
         "accounts": {"g-a": "a.json", "g-b": "b.json", "g-c": "c.json"},
@@ -282,7 +282,7 @@ def test_candidate_filters_accounts_per_google_leg_model(
     )
 
     after = cpa_ops.yaml.safe_load(candidate_path.read_text(encoding="utf-8"))
-    # 每条 Google 腿一个独立组命名空间，避开「同组必须同映射」的 schema 约束。
+    # Give each Google leg a separate group namespace to satisfy identical mappings within one group.
     assert after["providers"]["antigravity_opus"]["cliproxy"] == {
         "group": "google:claude-opus-4-6-thinking",
         "accounts": {"g-a": "a.json", "g-c": "c.json"},
@@ -296,7 +296,7 @@ def test_candidate_filters_accounts_per_google_leg_model(
 def test_candidate_fails_when_google_leg_has_no_eligible_account(
     tmp_path: Path, bundle: dict, model: str
 ) -> None:
-    """某腿过滤后为空必须明确失败，候选一个字节不动。"""
+    """An empty eligible leg must fail explicitly without changing candidate bytes."""
     manifest_path = _eligible_bundle(tmp_path, bundle, {
         "group": "google",
         "accounts": {"g-a": "a.json"},
@@ -305,7 +305,7 @@ def test_candidate_fails_when_google_leg_has_no_eligible_account(
     candidate_path = _write_config(tmp_path)
     before = candidate_path.read_bytes()
 
-    with pytest.raises(cpa_ops.OpsError, match="无可用账号"):
+    with pytest.raises(cpa_ops.OpsError, match="no usable account"):
         cpa_ops.candidate(manifest_path, candidate_path, _sha(before))
 
     assert candidate_path.read_bytes() == before
@@ -322,7 +322,7 @@ def test_candidate_rejects_retired_cpa_gemini_provider(
     candidate_path.write_text(cpa_ops.yaml.safe_dump(data, sort_keys=False))
     before = candidate_path.read_bytes()
 
-    with pytest.raises(cpa_ops.OpsError, match="退役"):
+    with pytest.raises(cpa_ops.OpsError, match="retired"):
         cpa_ops.candidate(
             bundle["manifest_path"], candidate_path, _sha(before),
         )
@@ -334,7 +334,7 @@ def test_candidate_rejects_retired_cpa_gemini_provider(
 def test_candidate_rejects_manifest_without_valid_model_exclusions(
     tmp_path: Path, bundle: dict, mutation: str
 ) -> None:
-    """资格未显式表达时拒绝，不退回「全部账号都可用」的旧行为。"""
+    """Reject implicit eligibility rather than reverting to all accounts available."""
     google = {
         "group": "google",
         "accounts": {"g-a": "a.json"},
@@ -363,7 +363,7 @@ def test_candidate_cas_mismatch_leaves_every_byte_untouched(
     before = candidate_path.read_bytes()
 
     def _must_not_validate(_path):
-        raise AssertionError("CAS 失败时不应进入校验")
+        raise AssertionError("CAS failure must not enter validation")
 
     monkeypatch.setattr(cpa_ops, "_validate_candidate_with_loader", _must_not_validate)
     with pytest.raises(cpa_ops.OpsError, match="CAS"):
@@ -513,15 +513,15 @@ def fake_runtime(tmp_path: Path, bundle: dict, monkeypatch: pytest.MonkeyPatch) 
         if action == "checkpoint":
             if state["checkpoint_fail"]:
                 raise cpa_ops.OpsError("checkpoint failed")
-            # 模拟 cpa_runtime.checkpoint：摘要写到 --output（0600）。
+            # Simulate cpa_runtime.checkpoint: write the mode-0600 summary to --output.
             Path(output).write_text(json.dumps(summary))
             os.chmod(output, 0o600)
             if state["manifest_mutate"]:
-                # 模拟旧缺陷/错误 helper：把摘要写回 manifest。
+                # Simulate the old defect/faulty helper writing its summary over the manifest.
                 Path(manifest_path).write_text(json.dumps(summary))
 
     monkeypatch.setattr(cpa_ops, "_run_helper", fake_helper)
-    # FakeChild 不是本测试启动的真实进程组，不探测任意固定 PID。
+    # FakeChild is not an actual owned process group; never probe an arbitrary fixed PID.
     monkeypatch.setattr(cpa_ops, "_owned_group_exists", lambda _pid: False)
     return state
 
@@ -604,10 +604,10 @@ def test_serve_checkpoint_summary_lands_in_runtime_and_manifest_is_byte_identica
     fake_runtime: dict,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """回归：checkpoint 摘要写到 runtime/checkpoint.json，manifest 一字节不动。
+    """Regression: checkpoint summary belongs in runtime/checkpoint.json; manifest bytes stay unchanged.
 
-    旧实现把 manifest 作为 checkpoint 的 --output，摘要会覆盖 manifest；本用例
-    在旧实现上必然失败。
+    The old implementation used the manifest as checkpoint --output and overwrote it with a summary; this test
+    must fail against that implementation.
     """
     manifest_before = bundle["manifest_path"].read_bytes()
     _use_child(monkeypatch, fake_runtime, FakeChild(polls=2))
@@ -621,7 +621,7 @@ def test_serve_checkpoint_summary_lands_in_runtime_and_manifest_is_byte_identica
 
     assert rc == 0
     assert bundle["manifest_path"].read_bytes() == manifest_before
-    # 关键字段仍可解析（不被摘要 JSON 覆盖）。
+    # Critical fields remain parseable rather than overwritten by summary JSON.
     assert cpa_ops.load_manifest(bundle["manifest_path"])["port"] == 18317
 
     checkpoint_path = bundle["runtime"] / cpa_ops.CHECKPOINT_FILENAME
@@ -634,13 +634,13 @@ def test_serve_checkpoint_summary_lands_in_runtime_and_manifest_is_byte_identica
         for action, path in fake_runtime["outputs"]
         if action == "checkpoint"
     ]
-    assert checkpoint_outputs  # 至少一轮周期 checkpoint + 退出前一次
+    assert checkpoint_outputs  # At least one periodic checkpoint plus one before exit.
     assert all(path == checkpoint_path for path in checkpoint_outputs)
     assert all(
         path.resolve() != bundle["manifest_path"].resolve()
         for path in checkpoint_outputs
     )
-    # 实现把 manifest 路径显式传给 helper，便于防御性拒绝。
+    # Pass the manifest path explicitly so the helper can reject dangerous output paths.
     assert all(
         manifest_path == bundle["manifest_path"].resolve()
         for action, manifest_path in zip(
@@ -656,7 +656,7 @@ def test_serve_stops_and_fails_when_checkpoint_rewrites_manifest(
     fake_runtime: dict,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """回归：即使 helper 错误地改写 manifest，serve 也必须停子进程并非零退出。"""
+    """Regression: even a faulty helper overwriting the manifest must stop serve’s child and exit nonzero."""
     manifest_before = bundle["manifest_path"].read_bytes()
     child = _use_child(monkeypatch, fake_runtime, FakeChild(polls=10**9))
 
@@ -677,20 +677,20 @@ def test_serve_stops_and_fails_when_checkpoint_rewrites_manifest(
 
     assert bundle["manifest_path"].read_bytes() != manifest_before
     assert child.returncode is not None or child.terminate_calls >= 1
-    # 摘要仍落在 runtime，而不是 manifest（帮助定位故障）。
+    # Summary still belongs in runtime, not the manifest, aiding diagnosis.
     assert (bundle["runtime"] / cpa_ops.CHECKPOINT_FILENAME).is_file()
 
 
 def test_run_helper_rejects_manifest_or_foreign_path_as_checkpoint_output(
     bundle: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """实现层面拒绝把 checkpoint 的 --output 指回 manifest 或其他路径。"""
+    """Reject checkpoint --output pointing at the manifest or another unintended path."""
     spawned: list[tuple] = []
     monkeypatch.setattr(
         cpa_ops.subprocess, "run", lambda *args, **kwargs: spawned.append(args)
     )
 
-    with pytest.raises(cpa_ops.OpsError, match="摘要"):
+    with pytest.raises(cpa_ops.OpsError, match="summary"):
         cpa_ops._run_helper(
             "checkpoint",
             bundle["runtime"],
@@ -698,7 +698,7 @@ def test_run_helper_rejects_manifest_or_foreign_path_as_checkpoint_output(
             bundle["manifest_path"],
             manifest_path=bundle["manifest_path"],
         )
-    with pytest.raises(cpa_ops.OpsError, match="摘要"):
+    with pytest.raises(cpa_ops.OpsError, match="summary"):
         cpa_ops._run_helper(
             "checkpoint",
             bundle["runtime"],
@@ -716,11 +716,11 @@ def test_run_helper_rejects_manifest_or_foreign_path_as_checkpoint_output(
 def test_run_helper_checkpoint_passes_manifest_next_to_private_output(
     bundle: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """回归：checkpoint 的 argv 必须同时带 --output 摘要与 --manifest。
+    """Regression: checkpoint argv must contain both summary --output and --manifest.
 
-    旧实现只传 --vault-root/--runtime-root/--output，helper 收不到 public
-    manifest，CPA 把管理密钥行改写成 bcrypt 后 config_sha256 永远无法刷新；
-    本用例在旧实现上必然失败。
+    The old implementation passed only vault/runtime/output, leaving the helper without the public
+    manifest and preventing config_sha256 refresh after CPA bcrypt rewriting;
+    this test must fail against it.
     """
     calls: list[list[str]] = []
 
@@ -749,10 +749,10 @@ def test_run_helper_checkpoint_passes_manifest_next_to_private_output(
     assert command[1].endswith("cpa_runtime.py")
     assert command[2] == "checkpoint"
     assert "--adopt-new-codex" in command
-    # manifest 必须以绝对路径作为 --manifest 的值，且只出现一次。
+    # Manifest must appear exactly once as the absolute --manifest value.
     assert command.count("--manifest") == 1
     assert command[command.index("--manifest") + 1] == manifest_abs
-    # 私有摘要仍是 --output 的值，manifest 绝不能被当成 --output。
+    # Private summary remains the --output value; never use the manifest there.
     assert command[command.index("--output") + 1] == str(output)
     assert command[command.index("--output") + 1] != manifest_abs
     assert command.index("--manifest") > command.index("--output")
@@ -761,7 +761,7 @@ def test_run_helper_checkpoint_passes_manifest_next_to_private_output(
 def test_run_helper_materialize_never_passes_manifest_flag(
     bundle: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """materialize 行为不变：仍只用 --output 承载 manifest 路径。"""
+    """Materialize remains unchanged: only --output carries the manifest path."""
     calls: list[list[str]] = []
 
     class _Proc:
@@ -871,7 +871,7 @@ def test_serve_refuses_runtime_root_mismatch(
 def test_verify_manifest_accepts_both_codex_modes(
     tmp_path: Path, codex_mode: str
 ) -> None:
-    """交接后 codex_mode 合法变为 full；两种模式都必须通过 manifest 校验。"""
+    """Handover legitimately changes codex_mode to full; both modes must pass manifest validation."""
     bundle = _manifest_bundle(tmp_path, codex_mode=codex_mode)
     binary, config = cpa_ops._verify_manifest(bundle["manifest"], bundle["runtime"])
     assert binary == bundle["binary"]
@@ -881,7 +881,7 @@ def test_verify_manifest_accepts_both_codex_modes(
 def test_serve_accepts_codex_only_runtime(
     tmp_path: Path, bundle: dict, fake_runtime: dict, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """主动删除全部 Google 账号后，合法 Codex-only runtime 仍能受管启动。"""
+    """A valid Codex-only runtime still supports managed startup after all Google accounts are removed."""
     bundle["manifest"]["google"]["accounts"] = {}
     bundle["manifest"]["google"]["model_exclusions"] = {}
     bundle["manifest"]["codex"] = {
@@ -916,17 +916,17 @@ def test_codex_only_runtime_still_requires_matching_google_exclusions(
 def test_verify_manifest_rejects_unknown_codex_mode(
     tmp_path: Path, codex_mode: str | None
 ) -> None:
-    """负控：非法/None 的 codex_mode 仍须抛错，且不得再声称只能是 access_only。"""
+    """Negative control: invalid/None codex_mode fails without falsely requiring access_only alone."""
     bundle = _manifest_bundle(tmp_path, codex_mode=codex_mode)
     with pytest.raises(cpa_ops.OpsError) as excinfo:
         cpa_ops._verify_manifest(bundle["manifest"], bundle["runtime"])
     message = str(excinfo.value)
     assert "codex_mode" in message
-    assert "必须是 access_only" not in message
+    assert "must be access_only" not in message
 
 
 def test_verify_manifest_rejects_missing_codex_mode(tmp_path: Path) -> None:
-    """负控：缺 codex_mode 字段同样失败，不能被 get() 的默认值放过。"""
+    """Negative control: missing codex_mode also fails rather than passing through get() defaults."""
     bundle = _manifest_bundle(tmp_path)
     del bundle["manifest"]["codex_mode"]
     with pytest.raises(cpa_ops.OpsError) as excinfo:
@@ -935,7 +935,7 @@ def test_verify_manifest_rejects_missing_codex_mode(tmp_path: Path) -> None:
 
 
 def test_verify_manifest_still_rejects_runtime_dir_mismatch(tmp_path: Path) -> None:
-    """放行 full 不得顺带放宽 runtime_dir 校验。"""
+    """Accepting full must not relax runtime_dir checks."""
     bundle = _manifest_bundle(tmp_path, codex_mode="full")
     other = tmp_path / "other-runtime"
     other.mkdir()
@@ -944,7 +944,7 @@ def test_verify_manifest_still_rejects_runtime_dir_mismatch(tmp_path: Path) -> N
 
 
 def test_verify_manifest_still_rejects_binary_sha_mismatch(tmp_path: Path) -> None:
-    """放行 full 不得顺带放宽 binary sha 校验。"""
+    """Accepting full must not relax binary SHA checks."""
     bundle = _manifest_bundle(tmp_path, codex_mode="full", binary_sha="0" * 64)
     with pytest.raises(cpa_ops.OpsError, match="sha256"):
         cpa_ops._verify_manifest(bundle["manifest"], bundle["runtime"])
@@ -959,7 +959,7 @@ def test_terminate_child_escalates_after_timeout(
     def fake_signal(_child, sig):
         signals.append(sig)
         if sig == signal.SIGTERM:
-            _child.terminate_calls += 1  # 第一次 SIGTERM 不生效
+            _child.terminate_calls += 1  # First SIGTERM has no effect.
         else:
             _child.kill()
 
@@ -980,265 +980,35 @@ def test_spawn_source_contract_keeps_child_logs_off_journal() -> None:
     assert "--config" in source and "--local-model" in source
 
 
-# --------------------------------------------------------------------------- gw.sh
+# --------------------------------------------------------------------------- Retired gw.sh compatibility
 
 
-GW_NEW_CONFIG = """settings: {}
-providers:
-  antigravity_gemini:
-    cliproxy:
-      group: google
-      accounts: {acct: auth-acct.json}
-"""
-
-GW_OLD_CONFIG = """settings: {}
-providers:
-  antigravity_gemini:
-    base_url: http://127.0.0.1:8080
-"""
-
-
-def _gw_env(tmp_path: Path, config_text: str) -> tuple[dict, Path, Path]:
+@pytest.mark.parametrize("command", ["ds", "google-login", "google-status", "switch-new", "switch-old", "migrate"])
+def test_legacy_gateway_commands_reject_without_configuration_or_service_changes(tmp_path, command):
+    """Old switching is retired; current deployment/client contracts have dedicated tests."""
     home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / "settings.json").write_text('{"env": {}}')
+    home.mkdir()
+    settings = home / "settings.json"
+    settings.write_text('{"env":{"ANTHROPIC_BASE_URL":"preserve"}}')
+    config = tmp_path / "providers.yaml"
+    config.write_text("preserve candidate\n")
+    calls = tmp_path / "unexpected-service-call"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    systemctl_log = tmp_path / "systemctl.log"
-    curl_log = tmp_path / "curl.log"
-    (fake_bin / "systemctl").write_text(
-        "#!/usr/bin/env bash\n"
-        'printf \'%s\\n\' "$*" >> "$GW_SYSTEMCTL_LOG"\n'
-        'case "$*" in *is-active*) echo inactive ;; esac\n'
-    )
-    (fake_bin / "curl").write_text(
-        "#!/usr/bin/env bash\n"
-        'printf \'%s\\n\' "$*" >> "$GW_CURL_LOG"\n'
-        "printf '%s\\n' '{\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}' '200'\n"
-    )
-    for name in ("systemctl", "curl"):
-        (fake_bin / name).chmod(0o755)
-    config = tmp_path / "providers.live.yaml"
-    config.write_text(config_text)
-    env = dict(os.environ)
-    env.update(
-        HOME=str(home),
-        GW_CONFIG=str(config),
-        GW_SYSTEMCTL_LOG=str(systemctl_log),
-        GW_CURL_LOG=str(curl_log),
-        PATH=f"{fake_bin}:{env.get('PATH', '/usr/bin:/bin')}",
-    )
-    return env, systemctl_log, curl_log
-
-
-def _run_gw(tmp_path: Path, config_text: str, *args: str):
-    if shutil.which("jq") is None:
-        pytest.skip("gw.sh 依赖 jq")
-    env, systemctl_log, curl_log = _gw_env(tmp_path, config_text)
-    proc = subprocess.run(
-        ["bash", str(GATEWAY_ROOT / "gw.sh"), *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    return proc, systemctl_log, curl_log
-
-
-@pytest.mark.parametrize("previous_force", [None, "0", "1"])
-def test_gw_on_switches_live_settings_and_preserves_role_isolation(tmp_path: Path, previous_force) -> None:
-    env, log, _ = _gw_env(tmp_path, GW_NEW_CONFIG)
-    settings = Path(env["HOME"]) / ".claude" / "settings.json"
-    original = {"model": "sonnet", "language": "zh-CN", "env": {
-        "UNRELATED": "keep", "ANTHROPIC_API_KEY": "fake-key",
-        "ANTHROPIC_BASE_URL": "http://previous.invalid",
-        "CLAUDE_CODE_SUBAGENT_MODEL": "agentos-subordinate",
-    }}
-    if previous_force is not None:
-        original["env"]["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = previous_force
-    settings.write_text(json.dumps(original))
-    # 模拟有活跃会话；切换不得因此拒绝或结束会话。
-    fake_bin = Path(env["PATH"].split(":")[0])
-    (fake_bin / "pgrep").write_text("#!/bin/sh\nprintf '12345\\n'\n")
-    (fake_bin / "pgrep").chmod(0o755)
-    for command in ("on", "on", "off"):
-        proc = subprocess.run(
-            ["bash", str(GATEWAY_ROOT / "gw.sh"), command], env=env,
-            capture_output=True, text=True, timeout=30,
-        )
-        assert proc.returncode == 0, proc.stderr
-        current = json.loads(settings.read_text())
-        if command == "on":
-            assert current["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "agentos-subordinate"
-            for role in ("SONNET", "OPUS", "FABLE"):
-                assert current["env"][f"ANTHROPIC_DEFAULT_{role}_MODEL"] == "agentos-superior"
-            assert current["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "agentos-subordinate"
-            assert current["env"]["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] == "1"
-            assert current["language"] == "zh-CN"
-            assert current["env"]["UNRELATED"] == "keep"
-            assert current["env"]["ANTHROPIC_API_KEY"] == "fake-key"
-        else:
-            assert current == original
-    assert "restart" not in log.read_text()
-    assert "stop" not in log.read_text()
-
-
-def test_gw_on_extends_old_restore_record_without_losing_existing_sub_model(tmp_path):
-    env, _, _ = _gw_env(tmp_path, GW_NEW_CONFIG)
-    config_dir = Path(env["HOME"]) / ".claude"
-    settings = config_dir / "settings.json"
-    settings.write_text(json.dumps({"env": {
-        "ANTHROPIC_BASE_URL": "http://127.0.0.1:8000",
-        "CLAUDE_CODE_SUBAGENT_MODEL": "previous-sub",
-    }}))
-    (config_dir / ".gw-launcher.json").write_text(json.dumps({
-        "written": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8000"},
-        "prev": {"ANTHROPIC_BASE_URL": "http://previous.invalid"},
-    }))
-    for command in ("on", "off"):
-        proc = subprocess.run(
-            ["bash", str(GATEWAY_ROOT / "gw.sh"), command], env=env,
-            capture_output=True, text=True, timeout=30,
-        )
-        assert proc.returncode == 0, proc.stderr
-    result = json.loads(settings.read_text())["env"]
-    assert result["CLAUDE_CODE_SUBAGENT_MODEL"] == "previous-sub"
-    assert result["ANTHROPIC_BASE_URL"] == "http://previous.invalid"
-
-
-@pytest.mark.parametrize("mode, main, sub", [
-    ("new", "agentos-superior", "agentos-subordinate"),
-    ("old", "smart-cc", "smart-cc"),
-])
-def test_switcher_updates_role_and_fresh_sub_settings(tmp_path, monkeypatch, mode, main, sub):
-    from orchestra import switcher
-    settings = tmp_path / "settings.json"
-    settings.write_text(json.dumps({"language": "zh-CN", "env": {"UNRELATED": "keep"}}))
-    monkeypatch.setattr(switcher, "SETTINGS_FILE", str(settings))
-    monkeypatch.setattr(switcher, "BACKUP_DIR", str(tmp_path / "backups"))
-    assert switcher.update_claude_settings(mode) is True
-    result = json.loads(settings.read_text())
-    assert result["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] == main
-    assert result["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == sub
-    assert result["env"]["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] == "1"
-    assert result["env"]["UNRELATED"] == "keep"
-    assert result["language"] == "zh-CN"
-
-
-@pytest.mark.parametrize("settings_ok, expected", [(True, 0), (False, 4)])
-def test_switcher_same_target_updates_live_bindings_without_service_restart(
-    tmp_path, monkeypatch, settings_ok, expected,
-):
-    from orchestra import switcher
-    updates = []
-    monkeypatch.setattr(switcher, "get_active_gateway_mode", lambda: ("new", str(tmp_path)))
-    monkeypatch.setattr(switcher, "preflight_check", lambda _: (True, "test"))
-    monkeypatch.setattr(switcher, "health_check", lambda **_: True)
-    def update(mode):
-        updates.append(mode)
-        return settings_ok
-    monkeypatch.setattr(switcher, "update_claude_settings", update)
-    def forbidden(*args, **kwargs):
-        pytest.fail("热更新不应重启服务、同步账本或重写服务单元")
-    monkeypatch.setattr(switcher.subprocess, "run", forbidden)
-    monkeypatch.setattr(switcher, "sync_ledger", forbidden)
-    monkeypatch.setattr(switcher, "generate_service_unit", forbidden)
-    assert switcher.switch_gateway("new") == expected
-    assert updates == ["new"]
-
-
-def test_switcher_settings_failure_is_not_reported_as_success(tmp_path, monkeypatch, capsys):
-    from orchestra import switcher
-    monkeypatch.setattr(switcher, "SERVICE_FILE", str(tmp_path / "service"))
-    state = tmp_path / "state.json"
-    monkeypatch.setattr(switcher, "ACTIVE_GATEWAY_STATE", str(state))
-    monkeypatch.setattr(switcher, "get_active_gateway_mode", lambda: ("unknown", ""))
-    monkeypatch.setattr(switcher, "preflight_check", lambda _: (True, "test"))
-    monkeypatch.setattr(switcher, "health_check", lambda **_: True)
-    monkeypatch.setattr(switcher, "update_claude_settings", lambda _: False)
-    monkeypatch.setattr(switcher.subprocess, "run", lambda *a, **kw: None)
-    assert switcher.switch_gateway("new") == 4
-    assert not state.exists()
-    out = capsys.readouterr()
-    assert "成功切换" not in out.out
-    assert "配置未写入" in out.err
-
-
-def test_gw_ds_keeps_fresh_sub_on_the_same_endpoint(tmp_path: Path) -> None:
-    env, _, _ = _gw_env(tmp_path, GW_NEW_CONFIG)
-    config_dir = Path(env["HOME"]) / ".claude"
-    settings = config_dir / "settings.json"
-    settings.write_text(json.dumps({"env": {"KEEP": "1"}}))
-    mapping = {"haiku": "deepseek-flash", "sonnet": "deepseek-flash",
-               "opus": "deepseek-flash", "fable": "deepseek-flash"}
-    (config_dir / "schemes.json").write_text(json.dumps({"schemes": {"cc": {
-        "api_key": "fake-key", "base_url": "https://api.deepseek.com/anthropic",
-        "mapping": mapping,
-    }}}))
-    (config_dir / "scheme.py").write_text(
-        "import json, os, sys\n"
-        "s = json.load(open(os.path.expanduser('~/.claude/settings.json')))\n"
-        "m = json.load(open(os.path.expanduser('~/.claude/schemes.json')))['schemes']['cc']\n"
-        "names = {'haiku': 'HAIKU', 'sonnet': 'SONNET', 'opus': 'OPUS', 'fable': 'FABLE'}\n"
-        "for role, model in m['mapping'].items():\n"
-        "    s.setdefault('env', {})['ANTHROPIC_DEFAULT_%s_MODEL' % names[role]] = model\n"
-        "json.dump(s, open(os.path.expanduser('~/.claude/settings.json'), 'w'))\n"
-        "raise SystemExit(0)\n"
-    )
-    proc = subprocess.run(
-        ["bash", str(GATEWAY_ROOT / "gw.sh"), "ds"], env=env,
-        capture_output=True, text=True, timeout=30,
-    )
-    assert proc.returncode == 0, proc.stderr + proc.stdout
-    result = json.loads(settings.read_text())
-    assert result["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "deepseek-flash"
-    for role in ("HAIKU", "SONNET", "OPUS", "FABLE"):
-        assert result["env"][f"ANTHROPIC_DEFAULT_{role}_MODEL"] == "deepseek-flash"
-    assert result["env"]["KEEP"] == "1"
-
-
-def test_gw_units_choose_cpa_v8_only_from_live_config(tmp_path: Path) -> None:
-    proc, log, _ = _run_gw(tmp_path, GW_NEW_CONFIG, "status")
-    text = log.read_text()
-    assert "is-active cpa-v8" in text
-    assert "is-active orchestra" in text
-    assert "is-active cpa\n" not in text
-
-    old_dir = tmp_path / "old"
-    old_dir.mkdir()
-    proc, log, _ = _run_gw(old_dir, GW_OLD_CONFIG, "status")
-    text = log.read_text()
-    assert "is-active cpa\n" in text
-    assert "cpa-v8" not in text
-
-
-def test_gw_google_status_is_retired_and_points_to_unified_sub(tmp_path: Path) -> None:
-    proc, _, curl_log = _run_gw(tmp_path, GW_NEW_CONFIG, "google-status")
-    assert proc.returncode == 2
-    combined = proc.stderr + proc.stdout
-    assert "退役" in combined
-    assert "sub --model hydrogen4" in combined
-    assert not curl_log.exists() or not curl_log.read_text().strip()
-
-
-def test_gw_google_login_new_mode_never_restarts_old_node(tmp_path: Path) -> None:
-    proc, log, _ = _run_gw(tmp_path, GW_NEW_CONFIG, "google-login")
-    assert proc.returncode == 2
-    assert "OAuth" in proc.stderr + proc.stdout
-    logged = log.read_text() if log.exists() else ""
-    assert "antigravity-claude-proxy" not in logged
-
-
-def test_gw_source_contract_old_mode_still_present() -> None:
-    source = (GATEWAY_ROOT / "gw.sh").read_text(encoding="utf-8")
-    assert "UNITS=(cpa-v8 orchestra)" in source
-    assert "UNITS=(cpa orchestra)" in source
-    assert "cliproxy:" in source
-    assert "127.0.0.1:8080" in source
-    assert "antigravity-claude-proxy.service" in source
-    assert "$GW_URL/v1/messages" in source
-    assert "gemini-cc" in source
+    for name in ("orchestra", "systemctl", "curl"):
+        executable = fake_bin / name
+        executable.write_text('#!/bin/sh\nprintf unexpected >> "$UNEXPECTED_CALLS"\nexit 99\n')
+        executable.chmod(0o700)
+    env = dict(os.environ, HOME=str(home), GW_CONFIG=str(config),
+               UNEXPECTED_CALLS=str(calls), PATH=f"{fake_bin}:{os.environ['PATH']}")
+    result = subprocess.run(["bash", str(GATEWAY_ROOT / "gw.sh"), command],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 2 and "retired" in result.stderr
+    assert "orchestra on / url / super / sub" in result.stderr
+    assert settings.read_text() == '{"env":{"ANTHROPIC_BASE_URL":"preserve"}}'
+    assert config.read_text() == "preserve candidate\n"
+    assert not calls.exists()
+    assert list(home.iterdir()) == [settings]
 
 
 def test_serve_recovers_existing_runtime_before_materialize(tmp_path, bundle, fake_runtime, monkeypatch):
@@ -1268,7 +1038,7 @@ def test_serve_holds_runtime_lock_until_final_checkpoint(tmp_path, bundle, fake_
     _use_child(monkeypatch, fake_runtime, FakeChild(polls=0))
     assert cpa_ops.serve(bundle["manifest_path"], tmp_path / "vault", bundle["runtime"]) == 0
     with cpa_ops.runtime_lock(bundle["runtime"], cpa_ops.OpsError):
-        pass  # 正常退出后释放锁。
+        pass  # Release the lock after normal exit.
 
 
 def test_checkpoint_accepts_only_documented_manifest_updates(bundle, monkeypatch):

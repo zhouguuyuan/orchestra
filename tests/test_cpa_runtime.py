@@ -1,4 +1,4 @@
-"""cpa_runtime 的聚焦测试：全部使用 fake vault/GPG 后端，不建真 key。"""
+"""Focused cpa_runtime tests use fake vault/GPG only, without real key creation."""
 from __future__ import annotations
 
 import hashlib
@@ -46,12 +46,12 @@ cpa_runtime = _load_under_test()
 
 @pytest.fixture(autouse=True)
 def isolated_adopt_probe(monkeypatch):
-    # 合成 runtime 不探测本机真实 CPA；运行中负控单独注入读数。
+    # Synthetic runtime never probes actual local CPA; running negatives inject observations separately.
     monkeypatch.setattr(cpa_runtime, "_runtime_is_listening", lambda _port: False)
 
 
 class FakeSecretctl:
-    """模拟 secretctl 的独立 ROOT/VAULT/RECIPIENT 接口，只落磁盘、不碰 GPG。"""
+    """Fake independent secretctl ROOT/VAULT/RECIPIENT interface writes disk only, without GPG."""
 
     def __init__(self):
         self.ROOT = None
@@ -117,12 +117,12 @@ def mode(path):
     return stat.S_IMODE(Path(path).stat().st_mode)
 
 
-# 官方 v8 首启写出的 bcrypt 形状；只用于测试归因，不涉及任何真实口令。
+# Official v8 first-start bcrypt shape, synthetic attribution without actual passwords.
 BCRYPT_ROTATED = "$2a$10$" + "Q" * 53
 
 
 def rotate_management_secret(runtime, vault, secret=BCRYPT_ROTATED):
-    """模拟官方 CPA 首启：只把 config.yaml 的 secret-key 行改写成 bcrypt。"""
+    """Simulate official CPA startup by rewriting only config.yaml secret-key to bcrypt."""
     config_path = Path(runtime) / "config.yaml"
     text = config_path.read_text(encoding="utf-8")
     plain = vault.decrypt()["management_key"]
@@ -184,7 +184,7 @@ def _write_source(directory, files):
 
 
 def _prepare_codex_runtime(tmp_path, now=1_000_000.0):
-    """prepare(google+access-only codex) → materialize，返回 handover 测试上下文。"""
+    """prepare(google+access-only codex) → materialize; return handover test context."""
     vault, _fake, _ = make_vault(tmp_path)
     google_source = tmp_path / "accounts.json"
     write_google_source(google_source)
@@ -296,7 +296,7 @@ def test_materialize_private_runtime_and_public_manifest(tmp_path):
     assert "force-model-prefix: true" in config
     assert 'proxy-url: "http://127.0.0.1:7890"' in config
     assert "\nproxy-url:" not in config
-    # 本机管理面板必须可用；远程访问与自动更新仍然关闭。
+    # Local panel must be available; remote access/automatic updates remain disabled.
     assert "allow-remote: false" in config
     assert "disable-control-panel: false" in config
     assert "disable-auto-update-panel: true" in config
@@ -341,7 +341,7 @@ def test_materialize_private_runtime_and_public_manifest(tmp_path):
 
 
 def test_materialize_installs_local_management_panel(tmp_path, monkeypatch):
-    """面板必须由 materialize 投放：runtime 在 tmpfs 上，重启即重建。"""
+    """Materialize must install panel assets: tmpfs runtime rebuilds after restart."""
     vault, _fake, _ = make_vault(tmp_path)
     source = tmp_path / "accounts.json"
     write_google_source(source)
@@ -358,7 +358,7 @@ def test_materialize_installs_local_management_panel(tmp_path, monkeypatch):
 
 
 def test_materialize_tolerates_missing_panel_asset(tmp_path, monkeypatch):
-    """面板资产丢失只降级面板，绝不能阻断 CPA 启动。"""
+    """Missing panel assets degrade only the panel, never block CPA startup."""
     vault, _fake, _ = make_vault(tmp_path)
     source = tmp_path / "accounts.json"
     write_google_source(source)
@@ -375,7 +375,7 @@ def _prefix_for(email: str) -> str:
 
 
 def test_materialize_manifest_carries_eligibility_not_disabled_accounts(tmp_path):
-    """disabled 账号不得进 accounts；excluded_models 原样进 model_exclusions。"""
+    """Disabled accounts stay out of accounts; excluded_models pass through to model_exclusions."""
     vault, _fake, _ = make_vault(tmp_path)
     full_email = "full@example.invalid"
     opus_off_email = "opus-off@example.invalid"
@@ -410,7 +410,7 @@ def test_materialize_manifest_carries_eligibility_not_disabled_accounts(tmp_path
     full = _prefix_for(full_email)
     opus_off = _prefix_for(opus_off_email)
     disabled = _prefix_for(disabled_email)
-    # vault 仍保留全部账号（含 disabled），checkpoint 还要刷新它。
+    # Vault retains every account, including disabled, for checkpoint refresh.
     assert set(payload["google_accounts"]) == {full, opus_off, disabled}
     assert payload["auth_files"][payload["google_accounts"][disabled]]["disabled"] is True
 
@@ -426,10 +426,10 @@ def test_materialize_manifest_carries_eligibility_not_disabled_accounts(tmp_path
         opus_off: ["claude-opus-4-6-thinking"],
     }
 
-    # disabled auth 文件仍在 runtime 中，只是不再被 manifest 引用。
+    # Disabled auth remains in runtime, without manifest references.
     assert (tmp_path / "runtime" / "auth" / f"{disabled}.json").is_file()
 
-    # 身份摘要只覆盖 enabled 文件名，且重复 materialize 可复现。
+    # Identity digest includes enabled filenames only and is reproducible across materialization.
     expected = hashlib.sha256("\n".join(sorted([
         manifest["google"]["accounts"][full],
         manifest["google"]["accounts"][opus_off],
@@ -442,7 +442,7 @@ def test_materialize_manifest_carries_eligibility_not_disabled_accounts(tmp_path
 
 
 def test_materialize_rejects_non_bool_disabled_flag(tmp_path):
-    """disabled 不是 bool 时明确失败，不做「真值即禁用」的猜测。"""
+    """Nonboolean disabled fails explicitly, without truthiness guesses."""
     vault, _fake, _ = make_vault(tmp_path)
     source = tmp_path / "accounts.json"
     write_google_source(source)
@@ -577,7 +577,7 @@ def test_checkpoint_saves_rotated_token_and_bcrypt_hash(tmp_path):
     config_path.write_text(config, encoding="utf-8")
     os.chmod(config_path, 0o600)
 
-    # 用垃圾覆盖源文件，证明 checkpoint 不读旧源。
+    # Corrupt the old source to prove checkpoint never rereads it.
     source.write_text("not-json", encoding="utf-8")
 
     summary = cpa_runtime.checkpoint(vault=vault, runtime_root=runtime, now=2000.0)
@@ -593,7 +593,7 @@ def test_checkpoint_saves_rotated_token_and_bcrypt_hash(tmp_path):
     config_a = (runtime / "config.yaml").read_bytes()
     materialize(vault, tmp_path, name="runtime-b", runtime_root=runtime,
                 now=4000.0)
-    # 同一 runtime 被二次物化：复用 bcrypt hash，配置字节稳定。
+    # Repeated materialization reuses bcrypt and preserves config bytes.
     assert (runtime / "config.yaml").read_bytes() == config_a
     text = config_a.decode("utf-8")
     assert bcrypt_hash in text
@@ -644,11 +644,11 @@ def test_checkpoint_rejects_unknown_auth_file_without_overwriting_vault(tmp_path
     with pytest.raises(cpa_runtime.CheckpointError):
         cpa_runtime.checkpoint(vault=vault, runtime_root=tmp_path / "runtime")
     assert vault.vault_path.read_bytes() == before
-    assert foreign.is_file()  # 不递归删除未知文件
+    assert foreign.is_file()  # Never recursively delete unknown files.
 
 
 # ---------------------------------------------------------------------------
-# 真实首启漂移：auth/logs/ 与 management.secret-key 的 bcrypt 改写
+# Actual first-start drift: auth/logs/ and bcrypt management.secret-key rewrite.
 # ---------------------------------------------------------------------------
 def test_auth_logs_directory_and_non_json_entries_are_ignored(tmp_path):
     vault, runtime, _manifest = prepared_runtime(tmp_path)
@@ -659,13 +659,13 @@ def test_auth_logs_directory_and_non_json_entries_are_ignored(tmp_path):
     (auth_dir / "session.tmp").write_text("scratch", encoding="utf-8")
     vault_before = vault.vault_path.read_bytes()
 
-    # checkpoint：未知目录与非 JSON 条目不再算未知凭据。
+    # Checkpoint ignores unknown directories/non-JSON as noncredentials.
     summary = cpa_runtime.checkpoint(vault=vault, runtime_root=runtime, now=2500.0)
     assert summary["management_hash_saved"] is False
     assert summary["config_secret_rotated"] is False
-    assert vault.vault_path.read_bytes() != vault_before  # 正常回写 vault
+    assert vault.vault_path.read_bytes() != vault_before  # Normal vault writeback.
 
-    # materialize：同样忽略 logs/ 与非 JSON，且绝不删除它们。
+    # Materialize also ignores and preserves logs/non-JSON.
     manifest = materialize(vault, tmp_path, name="runtime-after",
                            runtime_root=runtime, now=2600.0)
     assert manifest["runtime_dir"] == str(runtime)
@@ -721,12 +721,12 @@ def test_checkpoint_refreshes_manifest_only_for_secret_rotation(tmp_path):
 
 
 def test_checkpoint_refreshes_stale_manifest_hash_without_rotation(tmp_path):
-    """config 与 vault 一致、但 manifest 记的是旧哈希时，也要对齐。
+    """Align stale manifest hash even when config already matches the vault.
 
-    实测 2026-11-09：config.yaml 被重写后又与 vault 生成的一致，
-    `config_secret_rotated=False`，而 manifest 的 config_sha256 仍是旧值。
-    旧实现只在 secret 轮换时刷新 ⇒ cpa_release 永久 `config_sha_mismatch`，
-    且没有任何合法命令能让它变绿。
+    Historical 2026-11-09 observation: rewritten config.yaml matched generated vault config,
+    `config_secret_rotated=False` while manifest config_sha256 retained its old value.
+    Previously only secret rotation refreshed it, leaving cpa_release permanently `config_sha_mismatch`,
+    with no legal producer capable of restoring acceptance.
     """
     vault, runtime, manifest_path = prepared_runtime(tmp_path)
     before = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -772,7 +772,7 @@ def test_checkpoint_accepts_runtime_without_retired_payload_rule(tmp_path):
 
 
 def _retired_gemini_identity_payload():
-    # 独立复现退役前生成器的精确规则；不能调用新生成器来“证明”兼容。
+    # Independently reproduce the exact retired-generator rule, not new-generator self-confirmation.
     identity = "You are a Claude agent, built on Anthropic's Claude Agent SDK."
     return {"override": [{
         "models": [{"name": "gemini-3.8-flash-high", "protocol": "antigravity",
@@ -785,7 +785,7 @@ def _retired_gemini_identity_payload():
 
 
 def test_checkpoint_accepts_exact_retired_payload_and_saves_refreshed_auth(tmp_path):
-    """改生成器不能让在跑的旧 CPA 于下一次 checkpoint 被误停。"""
+    """Generator changes must not stop existing CPA at its next checkpoint."""
     import yaml
 
     vault, runtime, manifest_path = prepared_runtime(tmp_path)
@@ -884,7 +884,7 @@ def test_checkpoint_accepts_log_switch_and_first_bcrypt_rotation_together(tmp_pa
 
 
 def test_checkpoint_accepts_first_start_rotation_without_manifest(tmp_path):
-    """受管包装的 60s checkpoint 只给 runtime/vault；此时也必须吸收 bcrypt。"""
+    """Managed 60-second checkpoint receives runtime/vault only and must still absorb bcrypt."""
     vault, runtime, manifest_path = prepared_runtime(tmp_path)
     manifest_before = manifest_path.read_bytes()
     rotate_management_secret(runtime, vault)
@@ -1003,13 +1003,13 @@ def test_cli_stdout_and_errors_are_secret_free(tmp_path, monkeypatch, capsys):
 
     assert cpa_runtime.main(argv) == 1
     captured = capsys.readouterr()
-    assert "错误类别: prepare_failed" in captured.err
+    assert "Error category: prepare_failed" in captured.err
     assert SECRET_REFRESH not in captured.err
     assert str(source) not in captured.err
 
 
 # ---------------------------------------------------------------------------
-# materialize 摘要计数：按 auth 文档 type 统计，不做「JSON 总数 − google」减法
+# Materialize summary counts auth document types, never total JSON minus Google.
 # ---------------------------------------------------------------------------
 def _google_source_entry(email, *, enabled=True):
     entry = {
@@ -1024,7 +1024,7 @@ def _google_source_entry(email, *, enabled=True):
 
 def _prepare_mixed_vault(root, *, google_entries, codex_identities,
                          now=1_000_000.0):
-    """prepare 一个同时含 Google（可含 disabled）与 access-only Codex 的 vault。"""
+    """Prepare Google (optionally disabled) plus access-only Codex vault."""
     root.mkdir(parents=True, exist_ok=True)
     vault, _fake, _ = make_vault(root)
     google_source = root / "accounts.json"
@@ -1047,7 +1047,7 @@ def _prepare_mixed_vault(root, *, google_entries, codex_identities,
 
 
 def _run_materialize_cli(root, vault, monkeypatch, capsys, name="runtime"):
-    """跑真实 CLI materialize 路径，只把 vault 与 binary 换成测试替身。"""
+    """Run actual CLI materialize, replacing only vault/binary with synthetic implementations."""
     real_load = cpa_runtime._load_repo_helper
 
     def fake_load(helper_name):
@@ -1071,7 +1071,7 @@ def _run_materialize_cli(root, vault, monkeypatch, capsys, name="runtime"):
 
 def test_materialize_summary_codex_count_ignores_disabled_google_files(
         tmp_path, monkeypatch, capsys):
-    """auth/ 里留着 disabled Google 文件时，摘要 codex 数不随 google 数变化。"""
+    """Disabled Google files must not change summary Codex count."""
     now = 1_000_000.0
     enabled = [
         _google_source_entry("active-a@example.invalid"),
@@ -1082,7 +1082,7 @@ def test_materialize_summary_codex_count_ignores_disabled_google_files(
         _google_source_entry("disabled-b@example.invalid", enabled=False),
     ]
 
-    # 场景 A：2 个 disabled Google 文件仍在 runtime auth 中（共 5 个 JSON）。
+    # Case A: two disabled Google files remain among five runtime JSON files.
     root_a = tmp_path / "with-disabled"
     vault_a = _prepare_mixed_vault(
         root_a, google_entries=[*enabled, *disabled],
@@ -1094,7 +1094,7 @@ def test_materialize_summary_codex_count_ignores_disabled_google_files(
     assert "codex_accounts=1" in out_a.out
     assert len(list((root_a / "runtime" / "auth").glob("*.json"))) == 5
 
-    # 场景 B：没有 disabled 文件（共 3 个 JSON），codex 数仍是 1。
+    # Case B: three JSON files without disabled accounts; Codex count still one.
     root_b = tmp_path / "without-disabled"
     vault_b = _prepare_mixed_vault(
         root_b, google_entries=list(enabled),
@@ -1109,7 +1109,7 @@ def test_materialize_summary_codex_count_ignores_disabled_google_files(
 
 def test_materialize_summary_counts_two_codex_files(
         tmp_path, monkeypatch, capsys):
-    """2 个 type=codex 文件计为 2；disabled Google 文件不得虚增该数。"""
+    """Two type=codex files count as two; disabled Google cannot inflate it."""
     now = 1_000_000.0
     root = tmp_path / "two-codex"
     vault = _prepare_mixed_vault(
@@ -1125,12 +1125,12 @@ def test_materialize_summary_counts_two_codex_files(
     assert rc == 0, captured.err
     assert "google_accounts=1" in captured.out
     assert "codex_accounts=2" in captured.out
-    # 减法旧实现会算成 4 - 1 = 3；按 type 统计才是真实的 2。
+    # Legacy subtraction gave 4 - 1 = 3; document types yield actual two.
     assert len(list((root / "runtime" / "auth").glob("*.json"))) == 4
 
 
 # ---------------------------------------------------------------------------
-# env 接缝：client.env 变量名必须从 cpa_ops.CPA_CLIENT_KEY_ENV 派生
+# Environment seam: derive client.env variable from cpa_ops.CPA_CLIENT_KEY_ENV.
 # ---------------------------------------------------------------------------
 def test_client_env_key_name_matches_cpa_ops_constant(tmp_path):
     cpa_ops = _load_cpa_ops()
@@ -1145,10 +1145,10 @@ def test_client_env_key_name_matches_cpa_ops_constant(tmp_path):
              if line.strip()]
     parsed = dict(line.split("=", 1) for line in lines)
 
-    # 必须读取 cpa_ops 的常量，而不是自写字面量。
+    # Read the cpa_ops constant instead of duplicating a literal.
     assert set(parsed) == {cpa_ops.CPA_CLIENT_KEY_ENV, "CPA_RUNTIME_DIR"}
     assert parsed[cpa_ops.CPA_CLIENT_KEY_ENV] == vault.decrypt()["client_key"]
-    # 旧实现的错误变量名必须不存在。
+    # The obsolete environment variable must be absent.
     assert "CPA_CLIENT_KEY" not in parsed
 
 
@@ -1181,7 +1181,7 @@ def test_handover_refuses_while_source_port_still_accepts(tmp_path):
             )
 
     assert excinfo.value.category == "handover_failed"
-    assert "先停止旧 CPA" in excinfo.value.next_step
+    assert "Stop the old CPA" in excinfo.value.next_step
     assert vault.vault_path.read_bytes() == vault_before
     assert {
         path.name: path.read_bytes()
@@ -1218,7 +1218,7 @@ def test_handover_ambiguous_source_identity_writes_nothing(tmp_path):
         "one.json": duplicate,
         "two.json": dict(duplicate),
     })
-    assert "每个 Codex 身份" in error.next_step
+    assert "per Codex identity" in error.next_step
 
 
 def test_handover_success_replaces_only_codex_and_sets_full(tmp_path):
@@ -1238,7 +1238,7 @@ def test_handover_success_replaces_only_codex_and_sets_full(tmp_path):
         source_port=_closed_port(), output=output, now=now + 60,
     )
 
-    # runtime：只覆盖 codex，google 与 manifest 不动。
+    # Runtime overwrites Codex only, preserving Google/manifest.
     codex_path = runtime / "auth" / codex_name
     assert json.loads(codex_path.read_text(encoding="utf-8")) == full
     assert (runtime / "auth" / google_name).read_bytes() == google_before
@@ -1249,7 +1249,7 @@ def test_handover_success_replaces_only_codex_and_sets_full(tmp_path):
     assert mode(vault.vault_path) == 0o600
     assert mode(output) == 0o600
 
-    # vault：codex 完整、google 与 client/management key 原样、mode=full。
+    # Vault contains complete Codex, unchanged Google/client/management keys, mode=full.
     updated = vault.decrypt()
     assert updated["codex_mode"] == "full"
     assert updated["auth_files"][codex_name] == full
@@ -1257,7 +1257,7 @@ def test_handover_success_replaces_only_codex_and_sets_full(tmp_path):
     assert updated["client_key"] == payload["client_key"]
     assert updated["management_key"] == payload["management_key"]
 
-    # 公开摘要只含允许字段，且不含任何 token/email/client key。
+    # Public summary permits selected fields only, with no token/email/client key.
     assert set(summary) == {
         "vault_path", "codex_files", "codex_mode",
         "manifest_regeneration_required", "config_sha256",
@@ -1273,7 +1273,7 @@ def test_handover_success_replaces_only_codex_and_sets_full(tmp_path):
                    payload["client_key"], payload["management_key"]):
         assert secret not in public_text
 
-    # 交接后再次 materialize 必须接受完整 auth，并保持 refresh_token。
+    # Post-handoff materialization accepts complete auth and preserves refresh_token.
     manifest = materialize(vault, tmp_path, name="runtime-after",
                            runtime_root=runtime, now=now + 120)
     assert manifest["codex_mode"] == "full"
@@ -1350,14 +1350,14 @@ def test_handover_partial_failure_restores_or_reports_unknown(
         path = Path(path)
         if stage == "runtime" and path.name == names[1] and not failed:
             failed = True
-            raise OSError("本次第二文件注入失败")
+            raise OSError("Injected second-file write failure")
         if restore_fails and failed and path.name == names[0] and data == before[names[0]]:
-            raise OSError("本次旧快照恢复注入失败")
+            raise OSError("Injected previous-snapshot restore failure")
         return real_write(path, data, mode)
     def encrypt(_payload):
         nonlocal failed
         failed = True
-        raise cpa_runtime.VaultError("合成加密失败")
+        raise cpa_runtime.VaultError("Synthetic encryption failure")
     monkeypatch.setattr(cpa_runtime, "_atomic_write", write)
     monkeypatch.setattr(cpa_runtime, "_source_port_accepts_connections", lambda _port: False)
     if stage == "vault":
@@ -1370,8 +1370,8 @@ def test_handover_partial_failure_restores_or_reports_unknown(
     after = {path.name: path.read_bytes() for path in auth_dir.iterdir()}
     if restore_fails:
         assert after[names[0]] != before[names[0]]
-        assert "恢复未完成" in error.value.next_step
-        assert "保持停机" in error.value.next_step
+        assert "restore incomplete" in error.value.next_step
+        assert "remain stopped" in error.value.next_step
     else:
         assert after == before
         if stage == "vault":
@@ -1432,7 +1432,7 @@ def test_handover_cli_stdout_is_secret_free(tmp_path, monkeypatch, capsys):
         tmp_path, now=now,
     )
     source = _write_source(tmp_path / "codex-full", {
-        # CLI 不注入 now，源必须对真实时钟仍有效。
+        # CLI injects no now; source must remain valid against actual time.
         "full.json": _full_codex_payload(expired=time.time() + 7200),
     })
     output = tmp_path / "handover-cli.json"
@@ -1459,10 +1459,10 @@ def test_handover_cli_stdout_is_secret_free(tmp_path, monkeypatch, capsys):
 
 
 # ---------------------------------------------------------------------------
-# adopt：CPA 自己登录写出的新凭据必须有一条合法路径收编进 vault
+# Adopt provides a legal path for official CPA login credentials into the vault.
 # ---------------------------------------------------------------------------
 def _adopt_google_file(runtime, prefix="g-newaccount0001", token="RT_ADOPT_MARKER_5d1c"):
-    """模拟官方 antigravity 登录写出的 auth：无 prefix，字段与 vault 形状一致。"""
+    """Simulate official antigravity auth: no prefix, otherwise matching vault shape."""
     payload = {
         "type": "antigravity",
         "refresh_token": token,
@@ -1492,11 +1492,11 @@ def test_adopt_takes_new_google_auth_into_vault(tmp_path):
     assert adopted["refresh_token"] == payload["refresh_token"]
     assert adopted["prefix"] == "g-newaccount0001"
     assert after["google_accounts"]["g-newaccount0001"] == path.name
-    # 原有账号一个都不能丢。
+    # Preserve every existing account.
     assert set(before["google_accounts"]) <= set(after["google_accounts"])
 
-    # 收编之后的合法顺序就是 cpa_ops.serve 的顺序：materialize 先把 vault 里
-    # 的 auth 重写进 runtime（补上 prefix），随后 checkpoint 才认得出它。
+    # After adoption, follow serve’s legal sequence: materialize rewrites vault auth
+    # into runtime with prefixes, then checkpoint recognizes it.
     regenerated = materialize(vault, tmp_path, name="runtime-after-adopt",
                               runtime_root=runtime, now=3200.0)
     assert regenerated["google"]["accounts"]["g-newaccount0001"] == path.name
@@ -1505,7 +1505,7 @@ def test_adopt_takes_new_google_auth_into_vault(tmp_path):
 
 
 def test_adopt_google_keeps_existing_disabled_and_exclusions(tmp_path):
-    """收编不得改写既有账号资格：disabled 与模型排除原样保留。"""
+    """Adoption preserves existing disabled/model-exclusion eligibility."""
     vault, runtime, _manifest = prepared_runtime(tmp_path)
     before = vault.decrypt()["auth_files"]
     _adopt_google_file(runtime)
@@ -1526,7 +1526,7 @@ def test_adopt_ignores_logs_and_non_json_entries(tmp_path):
     summary = cpa_runtime.adopt(vault=vault, runtime_root=runtime, now=3000.0)
 
     assert summary["adopted"] == [path.name]
-    assert (auth_dir / "session.tmp").is_file()  # 不删除未知非 JSON
+    assert (auth_dir / "session.tmp").is_file()  # Never delete unknown non-JSON entries.
 
 
 def test_adopt_refuses_when_nothing_new_without_writing_vault(tmp_path):
@@ -1542,7 +1542,7 @@ def test_adopt_refuses_when_nothing_new_without_writing_vault(tmp_path):
     ("weird.json", {"type": "antigravity", "refresh_token": "RT_X"}),
 ])
 def test_adopt_refuses_unauthored_entries_without_writing_vault(tmp_path, name, payload):
-    """负控：类型不明 / 文件名推不出身份 ⇒ 拒绝，且 vault 一个字节都不动。"""
+    """Negative: unknown type/unresolvable filename rejects without changing vault bytes."""
     vault, runtime, _manifest = prepared_runtime(tmp_path)
     before = vault.vault_path.read_bytes()
     (runtime / "auth" / name).write_text(json.dumps(payload), encoding="utf-8")
@@ -1555,7 +1555,7 @@ def test_adopt_refuses_duplicate_google_prefix_without_writing_vault(tmp_path):
     vault, runtime, _manifest = prepared_runtime(tmp_path)
     existing = next(iter(vault.decrypt()["google_accounts"]))
     before = vault.vault_path.read_bytes()
-    # 文件名与已有 prefix 不同，但文件内部 prefix 撞车 ⇒ 拒绝。
+    # Different filename but colliding internal prefix must reject.
     dup = {"type": "antigravity", "prefix": existing,
            "refresh_token": "RT_DUP_MARKER_1a2b", "disabled": False}
     (runtime / "auth" / "g-somethingelse.json").write_text(
@@ -1596,7 +1596,7 @@ def _login_ready_runtime(tmp_path):
         source_port=_closed_port(), now=1_000_100,
     )
     materialize(vault, tmp_path, runtime_root=runtime)
-    # 官方 CodexTokenStorage 的字段/命名；全部为合成值，不读取真实账户。
+    # Official CodexTokenStorage fields/names, entirely synthetic without actual accounts.
     new_name = "codex-prolite@example.invalid-prolite.json"
     new_auth = {
         **_full_codex_payload(account_id="acct-prolite-2"),
@@ -1626,7 +1626,7 @@ def test_checkpoint_official_codex_login_preserves_rotations_and_restarts(tmp_pa
     after = json.loads(manifest_path.read_text())
     assert after["auth_identity_sha256"] != before["auth_identity_sha256"]
     assert after["google"] == before["google"]
-    # 模拟重启到全新 tmpfs，验证新增与既有账号均来自 vault。
+    # Simulate fresh tmpfs restart; new/existing accounts must come from vault.
     materialize(vault, tmp_path, name="fresh-runtime")
     fresh = tmp_path / "fresh-runtime" / "auth"
     assert json.loads((fresh / new_name).read_text()) == {
@@ -1822,7 +1822,7 @@ def test_vault_transactions_serialize_before_read_modify_write(tmp_path, monkeyp
         if threading.current_thread().name == "first-checkpoint":
             first_entered.set()
             if not release_first.wait(2):
-                raise AssertionError("事务释放超时")
+                raise AssertionError("Transaction release timeout")
         else:
             second_entered.set()
         return original()
@@ -1854,7 +1854,7 @@ def test_vault_transactions_serialize_before_read_modify_write(tmp_path, monkeyp
 
 
 def test_serve_consumes_real_checkpoint_login_and_crash_recovery(tmp_path, monkeypatch):
-    """真实 helper 函数接入 serve，仅 CPA 子进程和 GPG 是合成后端。"""
+    """Actual helpers connect to serve; only CPA subprocess/GPG are synthetic."""
     vault, runtime, existing, recovered_name, _auth = _login_ready_runtime(tmp_path)
     ops = _load_cpa_ops()
     binary = tmp_path / "cpa-synthetic-binary"
@@ -1874,7 +1874,7 @@ def test_serve_consumes_real_checkpoint_login_and_crash_recovery(tmp_path, monke
 
     periodic_name = "codex-periodic@example.invalid-plus.json"
     class Child:
-        pid = 1_000_000_000  # 合成进程标识；此用例不创建或探测真实 CPA 进程组。
+        pid = 1_000_000_000  # Synthetic identity; never create/probe actual CPA process groups.
         returncode = None
         def __init__(self):
             self.polls = 6
@@ -1885,7 +1885,7 @@ def test_serve_consumes_real_checkpoint_login_and_crash_recovery(tmp_path, monke
             return self.returncode
 
     def spawn(*_args):
-        # 首次 materialize 之前已从残留 runtime 收编 prolite。
+        # Recover prolite from residual runtime before first materialization.
         assert recovered_name in vault.decrypt()["auth_files"]
         (runtime / "auth" / periodic_name).write_text(json.dumps(
             _full_codex_payload(account_id="acct-periodic-3")))
@@ -1904,7 +1904,7 @@ def test_serve_consumes_real_checkpoint_login_and_crash_recovery(tmp_path, monke
     monkeypatch.setattr(ops, "_owned_group_exists", group_exists)
     assert ops.serve(manifest_path, vault.root, runtime, checkpoint_interval=0.01) == 0
     assert actions[:2] == ["checkpoint", "materialize"]
-    assert actions.count("checkpoint") >= 3  # 恢复、周期、正常退出。
+    assert actions.count("checkpoint") >= 3  # Recovery, periodic and normal exit.
     saved = vault.decrypt()["auth_files"]
     assert periodic_name in saved and recovered_name in saved
     assert saved[existing]["refresh_token"] == SECRET_FULL_REFRESH_ROTATED

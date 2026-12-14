@@ -1,4 +1,4 @@
-"""零凭据隔离工具的自有组回收；不运行 CPA 或真实模型。"""
+"""Owned-group cleanup for zero-credential tools; no CPA or real models."""
 from __future__ import annotations
 
 import contextlib
@@ -20,12 +20,12 @@ from staging import cliproxyapi as cpa
 def test_stop_cleans_owned_descendants(owned_process, exited, ignore_term):
     child, pid = owned_process(exited=exited, ignore_term=ignore_term)
     started = time.monotonic()
-    cpa._stop(child, "合成隔离进程")
-    assert not running(pid), "组长退出不能掩盖同组后代遗留"
+    cpa._stop(child, "Synthetic isolated process")
+    assert not running(pid), "Leader exit must not conceal remaining group descendants"
     assert child.poll() is not None
     assert time.monotonic() - started < 8
     if exited:
-        assert child.returncode == 0, "保留实际组长退出码"
+        assert child.returncode == 0, "Retain the actual leader exit code"
 
 
 def test_unknown_group_state_is_not_success(monkeypatch):
@@ -33,8 +33,8 @@ def test_unknown_group_state_is_not_success(monkeypatch):
         raise PermissionError("synthetic private diagnostic")
     monkeypatch.setattr(cpa.os, "killpg", denied)
     with pytest.raises(cpa.IsolationError) as caught:
-        cpa._stop(SimpleNamespace(pid=987654, poll=lambda: 0), "合成隔离进程")
-    assert "合成隔离进程" in str(caught.value)
+        cpa._stop(SimpleNamespace(pid=987654, poll=lambda: 0), "Synthetic isolated process")
+    assert "Synthetic isolated process" in str(caught.value)
     assert "synthetic private diagnostic" not in str(caught.value)
 
 
@@ -44,8 +44,8 @@ def test_kill_deadline_failure_is_not_swallowed(monkeypatch):
     monkeypatch.setattr(cpa.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(cpa.os, "killpg", lambda pid, sig: signals.append(sig))
     child = SimpleNamespace(pid=987654, poll=lambda: 0)
-    with pytest.raises(cpa.IsolationError, match="回收未完成"):
-        cpa._stop(child, "合成隔离进程")
+    with pytest.raises(cpa.IsolationError, match="reclamation incomplete"):
+        cpa._stop(child, "Synthetic isolated process")
     assert [sig for sig in signals if sig] == [signal.SIGTERM, signal.SIGKILL]
 
 
@@ -73,20 +73,20 @@ def test_stack_cleanup_attempts_every_owned_resource(monkeypatch, tmp_path, clea
             return
         actions.append(name)
         if cleanup_fails and name == "CPA":
-            raise cpa.IsolationError("合成 CPA 回收未完成")
+            raise cpa.IsolationError("Synthetic CPA process group reclamation incomplete")
 
     monkeypatch.setattr(cpa, "_BoundedLog", Reader)
     monkeypatch.setattr(cpa, "_stop", stop)
     if cleanup_fails:
-        with pytest.raises(cpa.IsolationError, match="回收未完成"):
+        with pytest.raises(cpa.IsolationError, match="reclamation incomplete"):
             with cpa.run_isolated(runtime_root=tmp_path / "runtime") as stack:
                 assert stack.runtime_dir.is_dir()
     else:
         with cpa.run_isolated(runtime_root=tmp_path / "runtime") as stack:
             assert stack.runtime_dir.is_dir()
-    assert actions[:2] == ["CPA", "mock 上游"]
+    assert actions[:2] == ["CPA", "mock upstream"]
     assert set(actions[2:]) == {"cpa.log", "mock.log"}
-    assert stack.runtime_dir.exists() is cleanup_fails, "未确认回收时保留私有目录，不删除在途写者状态"
+    assert stack.runtime_dir.exists() is cleanup_fails, "Retain private state while cleanup is unconfirmed; do not delete active writers’ state"
 
 
 @pytest.mark.parametrize("cleanup_fails", [True, False])
@@ -114,12 +114,12 @@ def test_native_stack_cleanup_attempts_every_owned_resource(monkeypatch, tmp_pat
     def stop(proc, name):
         actions.append(name)
         if cleanup_fails:
-            raise matrix.cpa.IsolationError("合成 CPA 回收未完成")
+            raise matrix.cpa.IsolationError("Synthetic CPA process group reclamation incomplete")
 
     monkeypatch.setattr(matrix, "CloudCodeMock", Mock)
     monkeypatch.setattr(matrix.cpa, "_stop", stop)
     if cleanup_fails:
-        with pytest.raises(matrix.cpa.IsolationError, match="回收未完成"):
+        with pytest.raises(matrix.cpa.IsolationError, match="reclamation incomplete"):
             with matrix.native_stack(runtime_root=tmp_path / "runtime") as stack:
                 assert stack.runtime_dir.is_dir()
     else:
@@ -142,7 +142,7 @@ def test_smoke_cleanup_failure_cannot_preserve_success(monkeypatch, tmp_path, cl
             model="synthetic-model", probe=lambda **kwargs: cases,
         )
         if cleanup_fails:
-            raise cpa.IsolationError("合成隔离组回收未完成")
+            raise cpa.IsolationError("Synthetic isolated group cleanup incomplete")
 
     monkeypatch.setattr(cpa, "run_isolated", stack)
     monkeypatch.setattr(cpa, "landlock_abi", lambda: 6)
@@ -150,7 +150,7 @@ def test_smoke_cleanup_failure_cannot_preserve_success(monkeypatch, tmp_path, cl
     assert cpa.smoke(output) == int(cleanup_fails)
     evidence = json.loads(output.read_text())
     assert evidence["ok"] is (not cleanup_fails)
-    assert evidence["requests"] == cases, "保存已完成的逐项结果，不伪造用例失败"
+    assert evidence["requests"] == cases, "Preserve completed per-case results without inventing case failures"
     assert ("error" in evidence) is cleanup_fails
 
 

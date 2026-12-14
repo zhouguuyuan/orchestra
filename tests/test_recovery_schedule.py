@@ -1,7 +1,7 @@
-"""有序角色池的驻留与定期回切：
+"""Ordered role-pool dwell and periodic recovery:
 
-验证两小时边界、五分钟检查间隔、零间隔、向中间级恢复、换级重新计时、
-当前级故障立即脱离、会话隔离、时钟回退、准入闸门及可观测字段。
+verify two-hour boundary, five-minute check interval, zero interval, intermediate recovery, dwell reset,
+immediate failure exit, session isolation, clock rollback, admission gates and observable fields.
 """
 from dataclasses import replace
 import socket

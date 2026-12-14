@@ -1,4 +1,4 @@
-"""只运行合成 Codex 协议，不读取本机登录，不调用真实模型。"""
+"""Synthetic Codex protocol only; no host login reads or real models."""
 import asyncio
 import json
 import os

@@ -1,13 +1,13 @@
-"""请求/回复的改写钩子链（magpie 的 gateway middleware 对应物）。
+"""Request/response rewriting hooks, corresponding to magpie gateway middleware.
 
-三个挂载点，全部作用在 **IR** 上（因此与协议无关）：
+Three protocol-independent hooks operate on IR:
 
-    on_request(ctx, req)   —— 出站前；返回 None 表示不改
-    on_result(ctx, res)    —— 一次性回复落地前
-    on_event(ctx, event)   —— 流式回复的每个事件
+    on_request(ctx, req) -- before sending upstream; None means unchanged
+    on_result(ctx, res) -- before returning a nonstreaming response
+    on_event(ctx, event) -- for each streaming event
 
-⛔ 钩子**不许**抛出中断请求：一个中间件坏了只应让它自己失效（记日志后跳过），
-   否则一段可选的改写逻辑会把整条链路变成 500。这与 magpie 的插件边界一致。
+A broken hook must not abort a request; log and skip that middleware,
+   rather than turning optional rewriting into a gateway-wide 500. This follows magpie’s plugin boundary.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class Context:
     provider_id: str = ""
     model: str = ""
     attempt: int = 0
-    # 任意附加信息（例如 aliases / 原始头），中间件只读
+    # Additional read-only context such as aliases and original headers.
     data: dict[str, Any] = field(default_factory=dict)
 
 
@@ -43,11 +43,11 @@ class Middleware(Protocol):
 
 
 class MaxTokensFloor:
-    """把 max_tokens 抬到一个下限。
+    """Raise max_tokens to a minimum.
 
-    逼出来的行为：推理模型在预算太小时返回 200 但只有 thinking、没有可见文本。
-    旧实现在 engine 的流式路径里就地处理；现在它是一条可配置的钩子，
-    一次性与流式共用同一个判据。
+    Reasoning models can return 200 with thinking but no visible text when budgets are too small.
+    Previously handled inline in the engine’s streaming path; now a configurable hook
+    shares the same criterion across streaming and nonstreaming responses.
     """
 
     name = "max_tokens_floor"
@@ -64,8 +64,8 @@ class MaxTokensFloor:
         return None
 
     def on_event(self, ctx: Context, ev: Event) -> Event | None:
-        # ⛔ 必须原样返回事件：`Chain.event` 把 None 解释为「丢弃这条事件」。
-        # 一个只改请求的钩子如果在这里返回 None，整条流会被静默吞光。
+        # Preserve the original event: `Chain.event` interprets None as discarding the event.
+        # A request-only hook returning None here would silently consume the entire stream.
         return ev
 
 
@@ -88,18 +88,18 @@ class Chain:
             if isinstance(spec, str):
                 spec = {"name": spec}
             if not isinstance(spec, dict) or not spec.get("name"):
-                log.warning("忽略无法识别的 middleware 条目：%r", spec)
+                log.warning("Ignoring unrecognized middleware entry: %r", spec)
                 continue
             name = str(spec["name"])
             cls_ = BUILTINS.get(name)
             if cls_ is None:
-                log.warning("未知 middleware %r；可用：%s", name, sorted(BUILTINS))
+                log.warning("Unknown middleware %r; available: %s", name, sorted(BUILTINS))
                 continue
             kwargs = {k: v for k, v in spec.items() if k != "name"}
             out.append(cls_(**kwargs))
         return cls(out)
 
-    # ------------------------------------------------------------------ 运行
+    # ------------------------------------------------------------------ Execution
 
     def request(self, ctx: Context, req: Request) -> Request:
         for mw in self.middleware:
@@ -107,8 +107,8 @@ class Chain:
                 changed = mw.on_request(ctx, req)
                 if changed is not None:
                     req = changed
-            except Exception:  # noqa: BLE001 —— 见模块说明：钩子坏了只废它自己
-                log.exception("middleware %s on_request 失败（已跳过）", getattr(mw, "name", mw))
+            except Exception:  # noqa: BLE001 -- A broken hook disables only itself; see module documentation.
+                log.exception("middleware %s on_request failed; skipped", getattr(mw, "name", mw))
         return req
 
     def result(self, ctx: Context, res: Result) -> Result:
@@ -118,7 +118,7 @@ class Chain:
                 if changed is not None:
                     res = changed
             except Exception:  # noqa: BLE001
-                log.exception("middleware %s on_result 失败（已跳过）", getattr(mw, "name", mw))
+                log.exception("middleware %s on_result failed; skipped", getattr(mw, "name", mw))
         return res
 
     def event(self, ctx: Context, ev: Event) -> Event | None:
@@ -126,9 +126,9 @@ class Chain:
             try:
                 changed = mw.on_event(ctx, ev)
                 if changed is None:
-                    # 被显式吞掉（例如脱敏中间件决定不发这条）
+                    # Explicitly suppressed, for example by a redaction middleware.
                     return None
                 ev = changed
             except Exception:  # noqa: BLE001
-                log.exception("middleware %s on_event 失败（已跳过）", getattr(mw, "name", mw))
+                log.exception("middleware %s on_event failed; skipped", getattr(mw, "name", mw))
         return ev

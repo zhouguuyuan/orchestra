@@ -1,11 +1,11 @@
-"""原生协议 SSE 空响应测试。
+"""Empty native-protocol SSE response tests.
 
-验证无论是否有协议翻译：
-1. 原生协议（Anthropic / OpenAI）流式响应为空时，不得记为 200 成功，
-   必须释放预占、记录 502 server_error 并抛出 empty_stream 触发重试/报错；
-2. 无可用备选腿时最终返回 502 GatewayError，账本中无 open reservations 残留；
-3. 第一腿为空、第二腿正常时，能够无缝重试切到第二腿成功完成，且只归因正常腿；
-4. 协议翻译场景下的空流保持既有 502 行为。
+Verify with or without translation:
+1. Empty native Anthropic/OpenAI streams must not count as HTTP 200 success;
+   release reservations, record 502 server_error and raise empty_stream for retry/error handling.
+2. Without an alternate leg, return 502 GatewayError with no open reservations.
+3. An empty first leg can retry onto a healthy second leg before output, attributing only the healthy leg.
+4. Translated empty streams retain existing HTTP 502 behavior.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from orchestra.engine import Gateway, GatewayError
 
 
 class EmptyAsyncByteStream(httpx.AsyncByteStream):
-    """自定义空异步字节流，模拟上游 200 建立连接但未产出任何事件即结束。"""
+    """Empty asynchronous byte stream: upstream establishes HTTP 200 then ends without events."""
 
     async def __aiter__(self):
         if False:
@@ -159,9 +159,9 @@ def test_native_anthropic_empty_stream_fails_and_releases_reservation(
     assert exc_info.value.status == 502
     assert exc_info.value.code == "server_error"
     assert "empty_stream" in exc_info.value.message
-    # 核心契约：预占必须全部释放，不得留存
+    # Core contract: release every reservation.
     assert gw.ledger.stats()["open_reservations"] == 0
-    # 流水日志必须记录 502 server_error，不得记成 200 ok
+    # Request records must show 502 server_error, never 200 ok.
     assert len(gw.records) == 1
     assert gw.records[0].status == 502
     assert gw.records[0].error_class == "server_error"
@@ -248,10 +248,10 @@ def test_empty_native_stream_fails_over_to_healthy_leg(
     assert calls == ["empty.test", "healthy.test"]
     assert result.provider_id == "p_healthy"
     assert b"hello" in wire
-    # 预占完全释放/结算，无悬挂
+    # All reservations released/settled without hanging entries.
     assert gw.ledger.stats()["open_reservations"] == 0
 
-    # 验证审计流水与归因：第一腿 502，第二腿 200，只归因正常腿
+    # Audit/attribution: first leg 502, second 200; attribute only the healthy leg.
     records = list(gw.records)
     assert len(records) == 2
     assert records[0].provider == "p_empty"
@@ -265,7 +265,7 @@ def test_empty_native_stream_fails_over_to_healthy_leg(
 
 
 def test_translated_empty_stream_preserves_existing_behavior(tmp_path, monkeypatch):
-    """跨协议翻译场景下遇到空流，保持 502 与退预占行为。"""
+    """Translated empty streams retain HTTP 502 and reservation release."""
     monkeypatch.setenv("TEST_KEY", "sk-test")
 
     def handler(request: httpx.Request) -> httpx.Response:

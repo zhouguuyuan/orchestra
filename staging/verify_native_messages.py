@@ -1,7 +1,7 @@
-"""真实官方客户端的原生子Agent→完整池→SeatMux工具验收。
+"""Acceptance of the real official client: native sub-agent -> full pool -> SeatMux tools.
 
-父模型使用本地确定性假上游，子Agent请求转发隔离候选网关；不消耗Super推理额度。
-保留宿主CLAUDECODE与权限上下文，不停用嵌套保护，不修改settings或生产服务。
+The parent model uses a local deterministic fake upstream, and sub-agent requests are forwarded to an isolated candidate gateway; no Super inference quota is consumed.
+Keeps the host CLAUDECODE and permission context, does not disable nesting protection, and does not modify settings or production services.
 """
 from __future__ import annotations
 
@@ -25,13 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from staging.cpa_ops import _owned_group_exists, _terminate_child  # noqa: E402
 
-TASK = ("请使用Read读取input.txt，用Write将实际内容逐字写入output.txt，必须保留末尾换行，"
-        "然后Read output.txt核验。所有文件在当前项目目录；最后说明完成情况。")
+TASK = ("Use Read to read input.txt, use Write to write the actual content verbatim into output.txt, preserving the trailing newline, "
+        "then Read output.txt to verify. All files are in the current project directory; finally report the outcome.")
 MAX_OBSERVATION_BYTES = 2 * 1024 * 1024
 
 
 def _stream_frames(raw: bytes) -> tuple[list[dict], list[str]]:
-    """观察完整 SSE 帧；错误仅保存稳定类别，不保存上游错误正文。"""
+    """Observe complete SSE frames; errors keep only a stable category and never the upstream error body."""
     from staging.cpa_verify import _iter_sse_events
 
     frames = []
@@ -60,7 +60,7 @@ def _stream_frames(raw: bytes) -> tuple[list[dict], list[str]]:
 
 
 def _start_gateway(config, workspace):
-    """移交进程与日志所有权；启动失败时关闭本次文件和监听 socket。"""
+    """Hand over process and log ownership; on startup failure, close this run's files and the listening socket."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -80,7 +80,7 @@ def _start_gateway(config, workspace):
 
 
 def _run_client(command, *, cwd, env, timeout, receipt):
-    """只拥有本次 CLI 新建的 session；退出或异常都确认自有进程组已停止。"""
+    """Owns only the session newly created by this CLI run; on exit or exception, confirm that its own process group has stopped."""
     child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              start_new_session=True)
@@ -93,14 +93,14 @@ def _run_client(command, *, cwd, env, timeout, receipt):
             if child.poll() is None or _owned_group_exists(child.pid):
                 _terminate_child(child, 2.0)
         finally:
-            # 超时或清理错误也保留真实已知退出码，不伪造为成功或丢掉组长的 0。
+            # On timeout or cleanup error, keep the real known exit code; do not fake success or drop the group leader's 0.
             receipt["exit_code"] = child.returncode
 
 
 def check(output: Path, *, candidate_sha: str, code_sha: str, search=False) -> None:
     receipt = json.loads(output.read_text())
     if not candidate_sha or not code_sha or receipt.get("candidate_sha256") != candidate_sha or receipt.get("code_sha256") != code_sha:
-        raise ValueError("原生闭环证据与当前配置/代码不匹配")
+        raise ValueError("native closed-loop evidence does not match the current configuration/code")
     (_check_search_result if search else _check_result)(receipt)
 
 
@@ -115,7 +115,7 @@ def _check_search_result(receipt: dict) -> None:
                     and row.get("account") and row.get("target") == "canonical-native:hydrogen4"
                     and row.get("search_urls") and row.get("server_search_pair") is True
                     and not row.get("error") and not row.get("stream_errors") for row in searches)):
-        raise ValueError("真实客户端 WebSearch、服务端搜索结果或来源消费验收未通过")
+        raise ValueError("real-client WebSearch, server-side search results or source consumption acceptance did not pass")
 
 
 def _check_result(receipt: dict) -> None:
@@ -128,7 +128,7 @@ def _check_result(receipt: dict) -> None:
             and all(row.get("status") == 200 and row.get("provider") == "seatmux"
                     and row.get("account") and row.get("target") == "canonical-native:hydrogen4"
                     and not row.get("error") and not row.get("stream_errors") for row in children)):
-        raise ValueError("原生客户端、SeatMux路由、权限或逐字文件验收未通过")
+        raise ValueError("native client, SeatMux route, permission or verbatim-file acceptance did not pass")
 
 
 def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate_sha=None, code_sha=None, search=False):
@@ -138,11 +138,11 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
         if (endpoint.scheme != "http" or endpoint.hostname not in {"127.0.0.1", "localhost"}
                 or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
                 or endpoint.path not in {"", "/"}):
-            raise ValueError("验收只接受本地 loopback HTTP 网关")
+            raise ValueError("acceptance only accepts a local loopback HTTP gateway")
         gateway_url = gateway_url.rstrip("/")
     cli = shutil.which("claude")
     if not cli:
-        raise RuntimeError("需要已安装的官方claude客户端")
+        raise RuntimeError("the official claude client must be installed")
     records = []
     with tempfile.TemporaryDirectory(prefix="native-sub-accept-") as temp, ExitStack() as resources:
         workspace = Path(temp)
@@ -165,9 +165,9 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
                     result_seen = any(isinstance(m.get("content"), list) and any(
                         b.get("type") == "tool_result" for b in m["content"] if isinstance(b, dict))
                         for m in body.get("messages", []))
-                    content = {"type": "text", "text": "子任务已返回。"} if result_seen else {
+                    content = {"type": "text", "text": "Subtask returned."} if result_seen else {
                         "type": "tool_use", "id": "toolu_parent_dispatch", "name": "Agent", "input": {
-                            "description": "验证SeatMux真实文件工具", "subagent_type": "seatmux-worker", "prompt": TASK}}
+                            "description": "Verify SeatMux real file tools", "subagent_type": "seatmux-worker", "prompt": TASK}}
                     if search:
                         if result_seen:
                             client_sources.extend(b for m in body.get("messages", []) if isinstance(m.get("content"), list)
@@ -213,7 +213,7 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
                 if "count_tokens" not in self.path:
                     records.append(row)
                 try:
-                    # 只转发协议需要的会话标识，不保存认证头或用户正文。
+                    # Forward only the session identifiers the protocol needs; do not save authentication headers or user body text.
                     headers = {key: value for key, value in self.headers.items()
                                if key.lower() in {"anthropic-version", "anthropic-beta", "x-session-id", "x-conversation-id"}}
                     with httpx.stream("POST", gateway_url + self.path, json=body, headers=headers,
@@ -232,7 +232,7 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
                                 remaining = max(0, MAX_OBSERVATION_BYTES - len(search_response))
                                 search_response.extend(chunk[:remaining])
                                 if len(chunk) > remaining:
-                                    # 继续原字节转发；观察不完整只能失败，不能凭前缀验收。
+                                    # Keep forwarding the original bytes; an incomplete observation can only fail and must not be accepted on a prefix.
                                     row["error"] = "sse_observation_limit" if is_sse else "search_observation_limit"
                             if response.status_code >= 400:
                                 error_body.extend(chunk[:max(0, 4096 - len(error_body))])
@@ -269,7 +269,7 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
         try:
             for _ in range(100):
                 if gateway is not None and gateway.poll() is not None:
-                    raise RuntimeError("隔离网关提前退出")
+                    raise RuntimeError("isolated gateway exited early")
                 try:
                     if httpx.get(gateway_url + "/healthz", timeout=1, trust_env=False).status_code == 200:
                         break
@@ -277,16 +277,16 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
                     pass
                 time.sleep(0.1)
             else:
-                raise TimeoutError("隔离网关未就绪")
+                raise TimeoutError("isolated gateway not ready")
             endpoint = f"http://127.0.0.1:{server.server_port}"
             binding = {"ANTHROPIC_BASE_URL": endpoint, "ANTHROPIC_AUTH_TOKEN": "local-acceptance",
                 "ANTHROPIC_API_KEY": "", "ANTHROPIC_DEFAULT_SONNET_MODEL": "agentos-superior",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": "agentos-subordinate", "CLAUDE_CODE_SUBAGENT_MODEL": "agentos-subordinate",
                 "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
-            agents = {"seatmux-worker": {"description": "SeatMux真实工具消费验收", "prompt": "按任务使用工具完成文件操作。",
+            agents = {"seatmux-worker": {"description": "SeatMux real tool consumption acceptance", "prompt": "Use the tools to complete the file operations as tasked.",
                                         "tools": ["Read", "Write"], "model": "haiku"}}
             allowed = "WebSearch" if search else "Agent,Read,Write"
-            proc = _run_client([cli, "-p", "搜索公开文档。" if search else "把文件验证任务交给seatmux-worker。", "--model", "sonnet",
+            proc = _run_client([cli, "-p", "Search public documentation." if search else "Hand the file verification task to seatmux-worker.", "--model", "sonnet",
                 "--agents", json.dumps(agents, ensure_ascii=False), "--tools", allowed,
                 "--allowedTools", allowed, "--settings", json.dumps({"env": binding}),
                 "--output-format", "json", "--no-session-persistence"], cwd=workspace,
@@ -298,7 +298,7 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
             copied = workspace / "output.txt"
             receipt["file_exact_match"] = copied.is_file() and copied.read_bytes() == (workspace / "input.txt").read_bytes()
             if receipt["descendants_at_exit"]:
-                raise RuntimeError("原生客户端退出后仍有同组后代；已回收，不计验收成功")
+                raise RuntimeError("descendants of the same group remained after the native client exited; reclaimed, not counted as acceptance success")
             if search:
                 source_text = json.dumps(client_sources, ensure_ascii=False)
                 urls = [url for row in records for url in row.get("search_urls", [])]
@@ -326,7 +326,7 @@ def run(config: Path, output: Path, gateway_url: str | None = None, *, candidate
                 print(json.dumps({k: v for k, v in receipt.items()
                                   if k not in {"requests", "gateway_log_tail", "stderr", "result"}}, ensure_ascii=False))
             if cleanup_error is not None:
-                raise RuntimeError("原生验收隔离资源清理失败") from cleanup_error
+                raise RuntimeError("native acceptance isolated resource cleanup failed") from cleanup_error
         return receipt
 
 
@@ -338,7 +338,7 @@ if __name__ == "__main__":
     parser.add_argument("--candidate-sha")
     parser.add_argument("--code-sha")
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--search", action="store_true", help="验收真实 CLI WebSearch，而非文件工具闭环")
+    parser.add_argument("--search", action="store_true", help="accept real CLI WebSearch instead of the file-tool closed loop")
     args = parser.parse_args()
     if args.check:
         check(args.output.resolve(), candidate_sha=args.candidate_sha, code_sha=args.code_sha, search=args.search)

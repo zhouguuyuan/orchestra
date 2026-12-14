@@ -1,4 +1,4 @@
-"""CLI 探测必须复用 CPA 的账号前缀语义；全部请求使用假传输。"""
+"""CLI probes reuse CPA account-prefix semantics; all requests use a fake transport."""
 import argparse
 import asyncio
 import json

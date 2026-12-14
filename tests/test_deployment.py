@@ -1,4 +1,4 @@
-"""真实部署场景的隔离检查：不改宿主设置、不执行原生任务。"""
+"""Isolated real-deployment-scenario checks; no host setting changes or native tasks."""
 import asyncio
 import json
 from pathlib import Path
@@ -123,7 +123,7 @@ def test_active_native_session_prevents_restart_before_systemctl(instance, monke
     monkeypatch.setattr(deployment, "runtime_snapshot", lambda _: {"runtime": {"restart_safe": False}})
     calls = []
     monkeypatch.setattr(service, "_systemctl", lambda *a: calls.append(a))
-    with pytest.raises(RuntimeError, match="活动原生会话"):
+    with pytest.raises(RuntimeError, match="Active native session"):
         service.restart(home)
     assert calls == []
 

@@ -1,4 +1,4 @@
-"""配置 → 候选 API → 原生/HTTP 选择；所有账号与客户端均为本地合成。"""
+"""Configuration -> candidate API -> native/HTTP selection; all accounts/clients are local synthetic inputs."""
 from __future__ import annotations
 
 import asyncio
@@ -156,10 +156,10 @@ def test_candidate_registration_pool_cas_and_auth_api_guards(tmp_path):
                 assert candidate.model_pools["agentos-subordinate"][0] == "official-second"
                 assert candidate.aliases["agentos-subordinate"].targets == (("cpa", "test-model"),)
                 page = await client.get("/channels")
-                assert page.status_code == 200 and "打开官方登录" in page.text
+                assert page.status_code == 200 and "Open official login" in page.text
                 assert page.headers["X-Frame-Options"] == "DENY"
                 assert (await client.get("/")).text == page.text
-                assert "渠道与认证" in (await client.get("/dashboard")).text
+                assert "Channels and authentication" in (await client.get("/dashboard")).text
                 plan = (await client.get('/admin/sub-dispatch?harness=claude-code&host_channel=claude-official')).json()
                 assert plan['order'] == ['official', 'cpa'] and plan['executed'] is False
                 assert plan['targets'][0]['recommended'] == 'native_agent'

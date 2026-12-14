@@ -1,9 +1,9 @@
-"""官方额度采集与「官方优先」的判据。
+"""Official quota collection and official-first criteria.
 
-这里的样本**不是编的**：`MEASURED_*` 那两段是 2026-10-09 本机对
-`GET https://opencode.ai/zen/go/v1/usage` 的实测响应，与同一时刻本地账本的读数
-抄在一起 —— 两边方向相反（官方 weekly<monthly，本地 weekly>monthly），
-这正是「不能拿本地美元反推官方 percent」的实证，也是本模块存在的理由。
+These samples are measured, not fabricated: `MEASURED_*` the two sections are historical 2026-10-09 local responses from
+`GET https://opencode.ai/zen/go/v1/usage` alongside simultaneous local-ledger readings.
+Their directions differ: official weekly<monthly, local weekly>monthly),
+This demonstrates why local dollars cannot reconstruct official percent and motivates this module.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from orchestra.types import (
     parse_moment,
 )
 
-# 2026-10-09 20:34（本机 CST = 12:34Z）三账号实测，原样抄录。
+# Original three-account measurement: 2026-10-09 20:34 local CST, 12:34Z.
 MEASURED_PAYLOAD = {
     "usage": {
         "rolling": {"status": "ok", "percent": 0, "resetsAt": "2026-10-09T17:34:37.498Z"},
@@ -40,7 +40,7 @@ MEASURED_PAYLOAD = {
         "monthly": {"status": "ok", "percent": 86, "resetsAt": "2026-10-23T07:31:47.000Z"},
     }
 }
-# 同一时刻本地账本（同一段窗）算出来的东西 —— 与官方**方向相反**。
+# Simultaneous local-ledger results for the same windows point opposite to official readings.
 MEASURED_LOCAL = {"weekly_percent": 98.6, "monthly_percent": 49.3}
 
 GO_WINDOWS = (
@@ -71,7 +71,7 @@ def manager() -> QuotaManager:
 
 
 def inject(qm: QuotaManager, spec: ProviderSpec, payload: dict, *, now: float | None = None) -> None:
-    """把官方响应按 `engine.refresh_official_quota` 的同一条路径注进去。"""
+    """Inject official responses through the same `engine.refresh_official_quota` path."""
     now = time.time() if now is None else now
     for up_name, win in parse_usage_payload(payload, now=now).items():
         local = spec.usage.mapped(up_name)
@@ -83,7 +83,7 @@ def inject(qm: QuotaManager, spec: ProviderSpec, payload: dict, *, now: float | 
         )
 
 
-# --------------------------------------------------------------------------- 解析
+# --------------------------------------------------------------------------- Parsing
 
 CPA_PAYLOAD = {
     "files": [{
@@ -103,10 +103,10 @@ CPA_PAYLOAD = {
 
 
 def test_parse_cpa_management_reads_five_hour_and_week_quota_signals():
-    # ⚠️ `now` 必须显式给：夹具里的 reset-at 是**写死的绝对时刻**，而解析器有一条
-    #    「reset-at 已过 ⇒ 该窗口按 0% 读」的规则（上面那条用例就是在钉它）。
-    #    不给 now ⇒ 这条用例在 2026-10-15 03:34 之后**恒红**，而红相与「解析器坏了」
-    #    一模一样 ⇒ 一个恒红的断言件给不出任何信号。取 1.792e9 = 两个 reset 之前。
+    # ⚠️ `now` Explicit now is required: fixture reset-at timestamps are fixed absolute values, and the parser applies
+    # reset-at passed -> zero percent for that window, tested above.
+    # Omitting now makes this permanently fail after 2026-10-15 03:34, indistinguishable from a broken parser.
+    # A permanently failing assertion gives no signal; 1.792e9 precedes both resets.
     windows = parse_cpa_management_payload(CPA_PAYLOAD, now=1_792_000_000.0)
     assert windows["primary"].percent == 1
     assert windows["secondary"].percent == 52
@@ -119,7 +119,7 @@ def test_parse_cpa_management_reads_five_hour_and_week_quota_signals():
 
 
 def test_cpa_expired_five_hour_reset_allows_the_next_first_use():
-    """reset-at 已过而 CPA 仍缓存 100% 时，不能挡住启动下一段 5h 的首次调用。"""
+    """After reset-at passes, cached CPA 100% must not block the first call in the new 5h window."""
     payload = {"files": [{"quota": {
         "observed_at": "2026-10-15T03:16:24+08:00",
         "signals": {
@@ -137,7 +137,7 @@ def test_cpa_expired_five_hour_reset_allows_the_next_first_use():
 
 
 def test_cpa_multi_account_weekly_uses_the_account_with_most_headroom():
-    """CPA 在账号间轮换：plus 的 7d 满额不应挡住 prolite 的空 7d；全满才判耗尽。"""
+    """CPA rotates accounts: a full Plus 7d window must not block empty Prolite 7d; exhaustion requires all full."""
     from datetime import datetime
 
     plus_observed_at = "2026-10-15T03:16:24+08:00"
@@ -155,15 +155,15 @@ def test_cpa_multi_account_weekly_uses_the_account_with_most_headroom():
             },
         }
 
-    # 两个 reset-at 都未到期，确保 100% 不会被既有的「过期归零」规则改写成 0%。
+    # Both reset times are future so legitimate expiry-zeroing cannot alter 100%.
     now = 1_792_000_000.0
     payload = {"files": [
         auth_file("plus", plus_observed_at, 100, 1792023277),
         auth_file("prolite", prolite_observed_at, 0, 1792477188),
     ]}
     available = parse_cpa_management_payload(payload, now=now)["secondary"]
-    assert available.percent == 0.0, "prolite 的 7d 仍是空的，CPA 可轮换到它"
-    assert available.reset_at == pytest.approx(1792477188), "须保留选中账号自己的 reset-at"
+    assert available.percent == 0.0, "Prolite 7d remains empty, so CPA can rotate to it"
+    assert available.reset_at == pytest.approx(1792477188), "Retain the selected account’s own reset-at"
     assert available.observed_at == pytest.approx(
         datetime.fromisoformat(prolite_observed_at).timestamp()
     )
@@ -171,7 +171,7 @@ def test_cpa_multi_account_weekly_uses_the_account_with_most_headroom():
     for file in payload["files"]:
         file["quota"]["signals"]["X-Codex-Secondary-Used-Percent"] = "100"
     exhausted = parse_cpa_management_payload(payload, now=now)["secondary"]
-    assert exhausted.percent == 100.0, "所有账号都满额时仍须挡住"
+    assert exhausted.percent == 100.0, "Still block when every account is full"
     assert exhausted.reset_at is not None
 
 
@@ -195,9 +195,9 @@ def test_cpa_management_fetch_uses_management_bearer_and_only_gets_cached_state(
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     import asyncio
 
-    # ⚠️ `now` 必须显式给，与上面那条同因：夹具里的 reset-at 是**写死的绝对时刻**
-    #    （secondary = 2026-10-20 14:19），而过期窗口按 0% 读是**正确行为**。
-    #    不给 now ⇒ 这条用例在 2026-10-20 之后恒红，红相与「解析器坏了」一模一样。
+    # ⚠️ `now` Explicit now is required for the same reason: reset-at values are fixed absolute fixture timestamps
+    # (secondary = 2026-10-20 14:19); reading expired windows as zero is correct.
+    # Without now this permanently fails after 2026-10-20, indistinguishable from parser failure.
     read = asyncio.run(fetch_cpa_management_usage(
         client, base_url="http://cpa", api_key="management-test-key",
         path="/v0/management/auth-files", now=1_792_000_000.0,
@@ -219,14 +219,14 @@ def test_parse_reads_the_measured_shape():
 
 
 def test_zero_percent_drops_the_projected_reset():
-    """`percent=0` 的 resetsAt 是**投影**不是锚点：实测两次取数分别是
-    `17:34:12.748Z` / `17:34:18.186Z`（逐次随请求时刻平移 = 请求时刻 + 5h）。
-    存成锚点，看板会每刷一次就往后跳一格。"""
+    """`percent=0` resetsAt is a projection, not an anchor: two measured responses were
+    `17:34:12.748Z` / `17:34:18.186Z`(each shifts with request time: now + 5h).
+    Storing it as an anchor would move the dashboard window on every refresh."""
     import datetime
 
     w = parse_usage_payload(MEASURED_PAYLOAD)
     assert w["rolling"].reset_at is None
-    # 期望值从样本里的 ISO 字面量**现算**，⛔ 不手写 epoch（手写过一次，写错了）
+    # Derive expected epoch from the sample ISO literal; do not handwrite it, as a prior typo showed.
     assert w["weekly"].reset_at == pytest.approx(
         datetime.datetime.fromisoformat("2026-10-12T00:00:00+00:00").timestamp()
     )
@@ -236,7 +236,7 @@ def test_zero_percent_drops_the_projected_reset():
 
 
 def test_parse_tolerates_shape_aliases():
-    """上游改过一次形状（包不包 `usage`、`percent` 的别名），宽进严出。"""
+    """Upstream changed its wrapper shape once, including or omitting `usage`、`percent` the alias; accept compatible inputs and emit strict output."""
     plain = parse_usage_payload({"weekly": {"utilization": "12.5%", "reset_at": 1791734400}})
     assert plain["weekly"].percent == 12.5
     assert plain["weekly"].reset_at == pytest.approx(1791734400.0)
@@ -249,8 +249,8 @@ def test_parse_rejects_a_payload_with_no_windows():
 
 
 def test_cloudflare_403_is_not_mistaken_for_no_subscription():
-    """两种 403 处置相反：缺 UA ⇒ 改我们的请求头；无订阅 ⇒ 换账号。
-    混成一种，排障会整条跑偏（仓库里为 403 已经踩过一次同类坑，见 region_blocked）。"""
+    """Two HTTP 403 cases need opposite remedies: missing UA changes our headers; no subscription changes accounts.
+    Merging them misdirects diagnosis, like the earlier region_blocked classification incident."""
 
     def handler(req: httpx.Request) -> httpx.Response:
         if "user-agent" not in {k.lower() for k in req.headers}:
@@ -263,18 +263,18 @@ def test_cloudflare_403_is_not_mistaken_for_no_subscription():
     with pytest.raises(OfficialUsageError) as e:
         asyncio.run(fetch_usage(c, base_url="https://x/zen/go", api_key="k",
                                 headers={}, timeout_s=1))
-    # 我们**总是**带 UA（DEFAULT_UA），所以这里命中的是「有 UA 但仍 403」= 无订阅
+    # DEFAULT_UA is always sent, so a remaining 403 means no subscription, not missing UA.
     assert e.value.kind == "no_subscription"
 
 
-# --------------------------------------------------------------------------- 判据
+# --------------------------------------------------------------------------- Criteria
 
 def test_headroom_is_one_minus_official_percent_and_ignores_limit_and_meter():
-    """本方案的核心不变量，同时是**负控**：
+    """Core invariant and negative control:
 
-    `headroom` 必须等于 `1 - percent`，且**改 limit、改 meter 都不许改变它**。
-    修复前这条是红的 —— 那时 headroom = 1 - 本地美元/自填 limit，改 limit 它就动，
-    改单价它也动。没有这条负控，「官方优先」可以只被一句注释声称。
+    `headroom` must equal `1 - percent` and must not change when limit or meter changes.
+    Before the fix, headroom=1-local dollars/configured limit changed with limits
+    or pricing. This negative control makes official-first behavior observable rather than a comment.
     """
     now = time.time()
     for limit, meter in ((15.0, GO_METER), (999.0, GO_METER),
@@ -294,37 +294,37 @@ def test_headroom_is_one_minus_official_percent_and_ignores_limit_and_meter():
 
 
 def test_local_ledger_cannot_reproduce_official_percent():
-    """把实测的两边抄在一起：同一段窗里本地是 weekly 98.6% / monthly 49.3%，
-    官方是 29% / 86% —— **方向相反** ⇒ 不存在一组单价/limit 能同时对上。
-    这条测试的作用是把「不是调参问题」钉成可复现的事实。"""
+    """Simultaneous measured local weekly/monthly usage was 98.6%/49.3%,
+    versus official 29%/86%, opposite directions; no single price/limit adjustment can fit both.
+    This test makes the non-tuning nature of the mismatch reproducible."""
     assert MEASURED_LOCAL["weekly_percent"] > MEASURED_LOCAL["monthly_percent"]
     w = parse_usage_payload(MEASURED_PAYLOAD)
     assert w["weekly"].percent < w["monthly"].percent
 
 
 def test_missing_official_reading_falls_back_to_neither_side():
-    """声明了 `usage:` 但此刻没有读数 ⇒ `official_unavailable` + 不约束。
+    """Declared `usage:` without a current reading means `official_unavailable` and no constraint.
 
-    ⛔ 关键：**不许退回本地账本**。这里先在账本里把周窗塞满（旧口径下必然 draining），
-    再断言 headroom 仍是 1.0 —— 若哪天有人把回退加回来，这条会立刻转红。
+    Never fall back to the local ledger. Fill its weekly window first, which formerly forced draining,
+    then require headroom=1.0; adding local fallback makes this fail immediately.
     """
     now = time.time()
     spec = go_spec()
     qm = manager()
-    qm.ledger.record(spec.ledger_key, 14.99, now=now)     # 本地账本：周窗几乎满
+    qm.ledger.record(spec.ledger_key, 14.99, now=now)     # Local weekly ledger nearly full.
     snap = {s.window: s for s in qm.snapshots(spec, now)}["7d"]
     assert snap.source == UNKNOWN_SOURCE
     assert snap.official_percent is None
-    assert snap.headroom == 1.0, "没有官方读数时不该拿本地账本当闸门"
+    assert snap.headroom == 1.0, "Missing official readings must not make the local ledger an admission gate"
     ok, why = qm.can_reserve(spec, 100_000.0, now)
     assert ok, why
 
 
 def test_admission_uses_percent_not_the_dollar_estimate():
-    """准入判据换成官方 percent：96% ≥ 95% 拒；50% 时**不管预估多大**都放行。
+    """Official-percent admission rejects 96% at a 95% threshold and allows 50% regardless of the local estimate.
 
-    第二半是负控：旧口径下 `need`（meter 折算的美元）与 limit 同量级，
-    一个偏大的预估就能把 50% 的账号挡掉 —— 那正是「单价取错一档就误判」的入口。
+    The second half is the negative control: the old `need` meter-derived dollars matched the scale of limit,
+    so a large estimate could wrongly reject a 50%-used account when pricing was misconfigured.
     """
     now = time.time()
     spec = go_spec()
@@ -342,7 +342,7 @@ def test_admission_uses_percent_not_the_dollar_estimate():
 
 
 def test_legacy_channels_keep_the_old_ledger_gate_bit_for_bit():
-    """没声明 `usage:` 的渠道⇒ 旧行为逐位不变（与 activation_quantum 同一条纪律）。"""
+    """Channels without `usage:` retain exact historical behavior, as with activation_quantum."""
     now = time.time()
     spec = replace(go_spec(), usage=None)
     qm = manager()
@@ -354,37 +354,37 @@ def test_legacy_channels_keep_the_old_ledger_gate_bit_for_bit():
 
 
 def test_official_reading_flips_draining_to_active():
-    """本刀的**结局判据**：同一份本地账本、同一时刻，只看换了哪把尺子。
+    """Outcome criterion: same local ledger/time, only the measurement source changes.
 
-    实测现场：go2 的本地账本记着 $14.13（占配置周限的 94.2% ⇒ headroom 5.8% ⇒
-    `DRAINING` ⇒ 不接新会话），而官方说周窗 28% / 月窗 14%。修复前三条 Go 腿全是
-    `draining`，新会话只能落 CPA，CPA 一抖就进 DeepSeek PAYG。
+    Historical go2 local usage $14.13 was 94.2% of configured weekly limit, headroom 5.8%,
+    `DRAINING` rejecting new sessions, while official weekly/monthly usage was 28%/14%. Before repair all three Go legs were
+    `draining` and new sessions selected only CPA, falling into DeepSeek PAYG on CPA jitter.
     """
     from orchestra.lifecycle import Lifecycle
     from orchestra.router.breaker import Breaker
     from orchestra.types import ControlConfig
 
-    # 固定到本机时区的周四：两日前的支出必定落在同一个「周一起」的 7d 窗内。
-    # 用 time.time() 时，周一/周二运行会让该支出落到上一周，旧口径意外变 ACTIVE。
+    # Fix time to local Thursday so spending two days earlier stays in the Monday-start 7d window.
+    # Using time.time() on Monday/Tuesday moves it into the prior week and accidentally makes old behavior ACTIVE.
     from datetime import datetime
     now = datetime.fromisoformat("2026-10-15T12:00:00").timestamp()
     payload = {"usage": {"weekly": {"status": "ok", "percent": 28},
                          "monthly": {"status": "ok", "percent": 14}}}
-    # 那 $14.13 是三天摊开的，⛔ 不能记在 `now`：一笔 14.13 会把 5h 滚动窗（限 6）
-    # 直接记满 ⇒ 状态是 `exhausted` 而不是现场那个 `draining`。两天的偏移让这笔
-    # 只落在 7d/30d 窗里，与线上形状一致。
+    # Spread the measured $14.13 over time; never record it at `now` because one entry fills the 5h rolling limit of 6,
+    # directly yielding `exhausted` rather than the observed `draining`. A two-day offset places this entry
+    # only in 7d/30d windows, matching the historical shape.
     spent_at = now - 2 * 86400
 
-    # ① 旧口径：只有本地账本 ⇒ DRAINING（不许接新会话）
+    # 1. Old local-only interpretation: DRAINING, rejecting new sessions.
     legacy = replace(go_spec(), usage=None)
     qm_old = manager()
     qm_old.ledger.record(legacy.ledger_key, 14.13, now=spent_at)
     st_old = Lifecycle(qm_old, Breaker(), ControlConfig()).state(legacy, now)
     assert st_old.status == "draining" and not st_old.accepts_new_session
 
-    # ② 新口径：同一笔账本 + 官方读数 ⇒ ACTIVE（能接新会话）
+    # 2. Same ledger plus official readings: ACTIVE, accepting new sessions.
     qm_new = manager()
-    qm_new.ledger.record(legacy.ledger_key, 14.13, now=spent_at)  # 本地那笔**照样记着**
+    qm_new.ledger.record(legacy.ledger_key, 14.13, now=spent_at)  # The same local spending remains recorded.
     spec = go_spec()
     inject(qm_new, spec, payload, now=now)
     st_new = Lifecycle(qm_new, Breaker(), ControlConfig()).state(spec, now)
@@ -392,10 +392,10 @@ def test_official_reading_flips_draining_to_active():
 
 
 def test_unmetered_plan_is_labelled_not_printed_as_full_quota():
-    """CPA/Plus 那一类（上游按消息数计、报不出每 token 价）**建不出窗口** ⇒
-    `windows: []` ⇒ headroom 恒 1.0，与「额度充足」逐字相同。
-    这条钉住「它必须带一个 metered=False 与一句人话」，否则读的人会把
-    「没有读数」当成「还有一堆额度」—— 与本次事故同一个读法。
+    """CPA/Plus message-based plans without per-token pricing cannot construct windows,
+    `windows: []` leaving headroom constantly 1.0, indistinguishable from ample quota.
+    Require metered=False plus a readable explanation so
+    missing data cannot be misread as plentiful quota, as in the original incident.
     """
     from orchestra.lifecycle import Lifecycle
     from orchestra.router.breaker import Breaker
@@ -404,13 +404,13 @@ def test_unmetered_plan_is_labelled_not_printed_as_full_quota():
     spec = ProviderSpec(
         id="cliproxy_codex_anthropic", adapter="anthropic", base_url="http://127.0.0.1:8317",
         api_key_env="CPA_KEY", cache_domain="cliproxy_codex_anthropic", billing="plan",
-        windows=(),   # ← 就是这一条
+        windows=(),   # This is the relevant condition.
     )
     qm = manager()
     qm.register(spec)
     row = qm.dashboard()[spec.id]
     assert row["metered"] is False and row["headroom"] == 1.0
-    assert "不保护它的额度" in (row["note"] or "")
+    assert "does not protect its quota" in (row["note"] or "")
 
     life = Lifecycle(qm, Breaker(), ControlConfig())
     snap = next(r for r in life.snapshot([spec]) if r["provider"] == spec.id)
@@ -418,8 +418,8 @@ def test_unmetered_plan_is_labelled_not_printed_as_full_quota():
 
 
 def test_unknown_source_word_is_the_same_literal_in_both_modules():
-    """`lifecycle` 运行时不 import `manager`（config↔router 有环），那个源词是
-    **逐字重复**的一份。重复就得有东西盯着 —— 否则改一边，另一边的判断静默失效。"""
+    """`lifecycle` Do not import at runtime `manager` because config/router form a cycle; the source term is
+    duplicated exactly. A check must keep both copies aligned or one side silently stops matching."""
     from orchestra.lifecycle import _UNKNOWN_SOURCE
     from orchestra.quota.manager import UNKNOWN_SOURCE
 
@@ -427,8 +427,8 @@ def test_unknown_source_word_is_the_same_literal_in_both_modules():
 
 
 def test_forecast_is_undefined_when_official_reading_missing():
-    """没有官方读数时不许外推 ETA：`remaining` 是「不约束」的 limit，拿它除 burn
-    会印出一个看着具体、其实没依据的「约 1.0 天后耗尽」（离线 `status` 实测过）。"""
+    """Do not extrapolate ETA without official readings: `remaining` is an unconstrained limit; dividing it by burn
+    would display a precise-looking but unsupported time-to-exhaustion, about one day in the offline `status` measurement."""
     from orchestra.lifecycle import Lifecycle
     from orchestra.router.breaker import Breaker
     from orchestra.types import ControlConfig
@@ -436,14 +436,14 @@ def test_forecast_is_undefined_when_official_reading_missing():
     now = time.time()
     spec = go_spec()
     qm = manager()
-    qm.ledger.record(spec.ledger_key, 5.0, now=now - 600)     # 有 burn 速度
+    qm.ledger.record(spec.ledger_key, 5.0, now=now - 600)     # A burn rate exists.
     fc = Lifecycle(qm, Breaker(), ControlConfig()).forecast(spec, now)
-    assert fc.eta_s is None and "官方读数缺失" in (fc.note or ""), fc
+    assert fc.eta_s is None and "Official reading missing" in (fc.note or ""), fc
 
 
 def test_stale_official_reading_still_counts_and_is_marked():
-    """过期只标 stale：数值与准入照旧（一份 30 分钟前的官方 percent 仍是官方口径），
-    但看板必须看得出它旧了。"""
+    """Age marks stale without changing values/admission; a 30-minute-old official percent is still an official reading,
+    but the dashboard must show its age."""
     now = time.time()
     spec = go_spec()
     qm = QuotaManager(Ledger(":memory:"), admit_max_percent=95.0, stale_after_s=60.0)
@@ -458,10 +458,10 @@ def test_stale_official_reading_still_counts_and_is_marked():
 
 # --------------------------------------------------------------------------- Antigravity
 
-# 2026-10-28 本机实测的脱敏回归样本：邮箱为保留测试域名，保留断言所需结构和数值。
-# 关键事实：`limits["gemini-3.8-flash-tiered"].remaining == "100%"`、remainingFraction 1，
-# 而**同一时刻**同一模型的推理返回 429 "You have exhausted your capacity … reset after
-# 2h0m0s"。两份读数互相打架，本模块存在的理由就是把「有额度」这件事证明出来。
+# Sanitized local 2026-10-28 regression sample: reserved test-domain emails, required structure/numbers retained.
+# Key fact: `limits["gemini-3.8-flash-tiered"].remaining == "100%"`、remainingFraction 1,
+# Simultaneous inference for the same model returned 429 "You have exhausted your capacity … reset after
+# 2h0m0s". Conflicting readings motivate proving whether quota actually remains.
 MEASURED_ANTIGRAVITY = {
     "timestamp": "2026/10/28 18:29:38",
     "totalAccounts": 1,
@@ -484,12 +484,12 @@ MEASURED_ANTIGRAVITY = {
 
 
 def test_antigravity_limits_read_the_models_remaining_fraction():
-    """`remainingFraction` 是**剩余**，而本仓的 `percent` 是**已用** ⇒ 必须取反。
+    """`remainingFraction` is remaining, whereas this repository’s `percent` is used; invert it.
 
-    搞反的后果：一条满额度的腿被读成 100% 已用 ⇒ 准入直接判死，比不读还糟。
+    Reversing direction would treat full remaining quota as 100% used, rejecting admission and doing worse than no reading.
     """
     w = parse_antigravity_limits(MEASURED_ANTIGRAVITY, model="gemini-3.8-flash-tiered")["quota"]
-    assert w.percent == 0.0, "remainingFraction=1 ⇒ 已用 0%"
+    assert w.percent == 0.0, "remainingFraction=1 means 0% used"
     assert w.headroom == 1.0
     assert w.reset_at == pytest.approx(
         parse_moment("2026-10-28T15:29:36Z"), abs=1
@@ -497,7 +497,7 @@ def test_antigravity_limits_read_the_models_remaining_fraction():
 
 
 def test_antigravity_limits_keep_pool_available_when_one_account_is_low():
-    """池内其他账号仍有额度时，不应因一个账号余量低而摘除整个模型。"""
+    """One low-quota account must not remove a model while another account retains quota."""
     two = deepcopy(MEASURED_ANTIGRAVITY)
     tight = deepcopy(two["accounts"][0])
     tight["email"] = "other@example.com"
@@ -506,19 +506,19 @@ def test_antigravity_limits_keep_pool_available_when_one_account_is_low():
     }
     two["accounts"].append(tight)
     w = parse_antigravity_limits(two, model="gemini-3.8-flash-tiered")["quota"]
-    assert w.percent == pytest.approx(0.0), "池内仍有一个满额账号，应保留模型准入"
+    assert w.percent == pytest.approx(0.0), "One fully available account remains; keep model admission"
     for account in two["accounts"]:
         account["limits"]["gemini-3.8-flash-tiered"]["remainingFraction"] = 0
     exhausted = parse_antigravity_limits(two, model="gemini-3.8-flash-tiered")["quota"]
-    assert exhausted.percent == 100.0, "全部账号耗尽时仍须摘除模型"
+    assert exhausted.percent == 100.0, "Remove the model when all accounts are exhausted"
     two["accounts"][1]["limits"]["gemini-3.8-flash-tiered"]["remainingFraction"] = 1
     two["accounts"][1]["enabled"] = False
     disabled = parse_antigravity_limits(two, model="gemini-3.8-flash-tiered")["quota"]
-    assert disabled.percent == 100.0, "已禁用账号不能使耗尽的池重新可用"
+    assert disabled.percent == 100.0, "Disabled accounts must not make an exhausted pool available again"
 
 
 def test_antigravity_limits_skip_invalid_accounts_and_missing_models():
-    """无效账号 / 缺该模型读数的账号不是「额度 0%」，它们只是**没有读数**。"""
+    """Invalid accounts or missing-model readings mean no data, not zero percent used."""
     payload = deepcopy(MEASURED_ANTIGRAVITY)
     payload["accounts"][0]["isInvalid"] = True
     with pytest.raises(OfficialUsageError) as exc:
@@ -526,9 +526,9 @@ def test_antigravity_limits_skip_invalid_accounts_and_missing_models():
     assert exc.value.kind == "shape"
 
 
-# 2026-10-28 19:19 本机实测的脱敏回归样本 —— **同一份响应里两个字段互相打架**：
-# `modelRateLimits[...].isRateLimited = true`（2 小时后恢复），而
-# `limits[...].remainingFraction = 0.9998646`（看着还剩 99.99%）。
+# Sanitized 2026-10-28 19:19 sample: two fields in the same response contradict each other:
+# `modelRateLimits[...].isRateLimited = true`(recovery in two hours), while
+# `limits[...].remainingFraction = 0.9998646`(appearing to retain 99.99%).
 MEASURED_ANTIGRAVITY_RATE_LIMITED = {
     "accounts": [{
         "email": "fixture-account@example.invalid",
@@ -552,12 +552,12 @@ MEASURED_ANTIGRAVITY_RATE_LIMITED = {
 
 
 def test_cached_rate_limit_flag_does_not_override_fraction_when_live_inference_succeeds():
-    """代理缓存的 `isRateLimited=true` 不能盖过实时推理验证的 200。
+    """Proxy-cached `isRateLimited=true` must not override actual inference HTTP 200.
 
-    2026-10-28 19:57 本机：同一响应中 3.8 / 2.5 的 flag 都是 true、resetTime 在两小时后，
-    但对两个模型各发真实 `/v1/messages` 都返回 200。若把缓存 flag 当硬门禁，用户会
-    被网关拒绝，尽管渠道实际能推理。余额读数仍有 99.98% ⇒ 准入应可用；真实错误由
-    router 的短冷却处理，下一次请求再试。
+    Historical 2026-10-28 19:57: the same response had true flags for 3.8/2.5 and reset times two hours later,
+    but actual requests to both models `/v1/messages` returned 200. Treating cached flags as hard gates would reject users
+    although inference works. Remaining quota still reads 99.98%, so admission remains available; actual errors
+    use short router cooldown and retry on a later request.
     """
     w = parse_antigravity_limits(
         MEASURED_ANTIGRAVITY_RATE_LIMITED, model="gemini-3.8-flash-tiered"
@@ -567,14 +567,14 @@ def test_cached_rate_limit_flag_does_not_override_fraction_when_live_inference_s
 
 
 def test_not_rate_limited_account_still_reads_the_fraction():
-    """正控：未限流标志下仍按 remainingFraction 计算。"""
+    """Positive control: without a rate-limit flag, continue using remainingFraction."""
     w = parse_antigravity_limits(MEASURED_ANTIGRAVITY, model="gemini-3.8-flash-tiered")["quota"]
     assert w.percent == 0.0
     assert w.headroom == 1.0
 
 
 def test_cached_rate_limit_flag_does_not_poison_healthier_account():
-    """账号池按可用余量最高者准入，缓存限流标志不代替真实推理结果。"""
+    """Pool admission uses highest available account quota; cached flags cannot replace actual inference outcomes."""
     payload = deepcopy(MEASURED_ANTIGRAVITY_RATE_LIMITED)
     healthy = deepcopy(MEASURED_ANTIGRAVITY["accounts"][0])
     healthy["email"] = "other@example.com"

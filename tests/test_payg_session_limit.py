@@ -1,4 +1,4 @@
-"""真实路由粘滞不能绕过显式 PAYG 硬上限；不发网络请求。"""
+"""Actual routing affinity cannot bypass explicit PAYG hard limits; no network requests."""
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +46,7 @@ def build(tmp_path, monkeypatch):
 
 
 def _now():
-    return day_start(time.time()) + 12 * 3600  # 本地日中，避免跨日边界。
+    return day_start(time.time()) + 12 * 3600  # Local midday avoids day boundaries.
 
 
 @pytest.mark.parametrize("hard,spent", [(0, 0), (1, 1), (1, 2)])
@@ -56,8 +56,8 @@ def test_existing_payg_obeys_same_hard_limit_as_new_session(build, hard, spent):
     ledger.record(spec.ledger_key, spent, now=now)
     assert life.can_accept_new_session(spec, now)[0] is False
     allowed, why = life.can_continue_existing_session(spec, now)
-    assert allowed is False, "既有会话不能绕过用户显式设置的当日硬上限"
-    assert "硬上限" in why
+    assert allowed is False, "Existing sessions cannot bypass the explicitly configured daily hard limit"
+    assert "hard limit" in why
 
 
 @pytest.mark.parametrize("spent", [1, 2])
@@ -68,9 +68,9 @@ def test_real_sticky_router_stops_new_requests_at_hard_limit(build, spent):
     assert router.select(request, now).provider.id == spec.id
     assert router.select(request, now).stuck_to_session is True
     ledger.record(spec.ledger_key, spent, now=now)
-    ledger.reserve(spec.ledger_key, 0.2, now=now)  # 已在途的冻结不得被准入检查释放。
+    ledger.reserve(spec.ledger_key, 0.2, now=now)  # Admission must not release in-flight reservations.
     before = ledger.stats()
-    with pytest.raises(NoProviderAvailable, match="硬上限"):
+    with pytest.raises(NoProviderAvailable, match="hard limit"):
         router.select(request, now)
     assert ledger.stats() == before
     assert ledger.usage(spec.ledger_key, day_start(now), now, now) == spent + 0.2
@@ -125,7 +125,7 @@ def test_thinking_only_retry_rechecks_limit_after_real_settlement(build, tmp_pat
                         await gateway.handle("anthropic", body, {})
                     assert error.value.status == 429
                     assert error.value.code == "payg_hard_limit"
-                    assert "硬上限" in error.value.message
+                    assert "hard limit" in error.value.message
                 else:
                     assert (await gateway.handle("anthropic", body, {})).status == 200
                 assert len(calls) == (1 if blocked else 2)

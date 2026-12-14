@@ -1,4 +1,4 @@
-"""坏账号数值只能影响本账号，不阻断后继账号的真实观测。"""
+"""Malformed account numbers affect only that account, not subsequent actual observations."""
 from __future__ import annotations
 
 import asyncio
@@ -35,10 +35,10 @@ def test_overflowing_fraction_does_not_abort_other_accounts():
                 model="synthetic", now=1000)
         assert set(read.accounts) == {"good"}
         assert "bad" in read.errors and "remainingFraction" in read.errors["bad"]
-        assert not read.disabled, "坏观测不等于凭据被官方停用"
+        assert not read.disabled, "Invalid observations do not mean the provider officially disabled credentials"
         assert read.windows["quota"].headroom == pytest.approx(0.25)
         indices = [json.loads(request.content)["auth_index"] for request in calls if request.method == "POST"]
-        assert indices == ["bad", "bad", "bad", "good"], "保留既有三主机有界顺序，不新增重试"
+        assert indices == ["bad", "bad", "bad", "good"], "Preserve the existing bounded three-host order without new retries"
         assert len(calls) == 5
 
     asyncio.run(run())

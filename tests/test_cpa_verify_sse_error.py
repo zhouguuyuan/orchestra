@@ -1,4 +1,4 @@
-"""SSE 显式错误不能被可见文本和终止帧掩盖；只使用 MockTransport。"""
+"""Explicit SSE errors cannot be canceled by visible text/termination frames; MockTransport only."""
 from __future__ import annotations
 
 import importlib.util

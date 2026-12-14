@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""固定版官方 CLIProxyAPI（CPA）的零凭据隔离启动工具（最小切片）。
+"""Zero-credential isolated launcher for the pinned official CLIProxyAPI (CPA) (minimal slice).
 
-边界（刻意做窄）：
-  · 只认识一个固定 binary 及其 SHA256；执行前流式核验，不匹配绝不 exec。
-  · 只生成 literal-loopback 的假上游配置，不接受生产配置或任何真实凭据。
-  · 运行目录 0700、config 0600，HOME/XDG/auth/kv/TMPDIR/cwd 全部指向私有目录。
-  · 子进程环境用白名单重建，不继承 PGSTORE/GITSTORE/OBJECTSTORE/代理/插件变量。
-  · Linux Landlock 只限制 TCP connect，且只放行 mock 端口；不声称拦截 UDP/DNS。
-    ABI 查询或规则安装失败时明确报错，绝不静默放宽。
-  · 只回收自己以独立 session 启动的进程组，不碰既有服务；回收不明时报错。
+Boundaries (deliberately narrow):
+  · Knows exactly one pinned binary and its SHA256; verified by streaming before execution, and never exec'd on mismatch.
+  · Generates only a literal-loopback fake-upstream configuration; accepts neither a production configuration nor any real credential.
+  · Run directory is 0700 and config is 0600; HOME/XDG/auth/kv/TMPDIR/cwd all point to private directories.
+  · The child environment is rebuilt from an allowlist and does not inherit PGSTORE/GITSTORE/OBJECTSTORE/proxy/plugin variables.
+  · Linux Landlock restricts only TCP connect and allows only the mock port; it does not claim to block UDP/DNS.
+    If the ABI query or rule installation fails it reports an error explicitly and never silently relaxes.
+  · Reclaims only the process group it started in its own session and never touches existing services; reports an error when reclamation is uncertain.
 
-用法：
+Usage:
     .venv/bin/python -B staging/cliproxyapi.py smoke \
         --output staging/results/cliproxyapi-smoke.json
 """
@@ -48,7 +48,7 @@ DEFAULT_BINARY = (
 EXPECTED_SHA256 = "047e384525c93abe1c98cdf3769ed5b720f621030f9777254c2985c11904c985"
 
 LOOPBACK_HOST = "127.0.0.1"
-# 原网关承重 8000、旧 Node 8080、官方旧 CPA 8317：一律不碰。
+# Original gateway load-bearing 8000, legacy Node 8080, official legacy CPA 8317: never touch.
 PROTECTED_PORTS = frozenset({8000, 8080, 8317})
 DEFAULT_MODEL = "acct-a/mock-model"
 DEFAULT_MOCK_NAME = "cliproxyapi-stage-mock"
@@ -60,22 +60,22 @@ MAX_SSE_LINE_BYTES = 256 * 1024
 
 
 class IsolationError(RuntimeError):
-    """隔离启动/约束/探针失败；调用方必须按非 0 处理。"""
+    """Isolated launch/restriction/probe failed; the caller must treat it as non-zero."""
 
 
 class ProbeError(RuntimeError):
-    """真实往返未满足最小判据。"""
+    """The real round trip did not meet the minimum criteria."""
 
 
 # ---------------------------------------------------------------------------
-# binary 核验
+# binary verification
 # ---------------------------------------------------------------------------
 def verify_binary(path: str | os.PathLike[str],
                   expected_sha256: str = EXPECTED_SHA256) -> str:
-    """流式核验 binary SHA256；不匹配抛 IsolationError，绝不执行它。"""
+    """Verify the binary SHA256 by streaming; on mismatch raise IsolationError and never execute it."""
     target = Path(path)
     if not target.is_file():
-        raise IsolationError(f"binary 不存在或不是普通文件：{target}")
+        raise IsolationError(f"binary does not exist or is not a regular file: {target}")
     digest = hashlib.sha256()
     with target.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -83,29 +83,29 @@ def verify_binary(path: str | os.PathLike[str],
     actual = digest.hexdigest()
     if not hmac.compare_digest(actual, expected_sha256):
         raise IsolationError(
-            "binary SHA256 不匹配，拒绝执行："
+            "binary SHA256 mismatch, refusing to execute: "
             f"expected={expected_sha256} actual={actual} path={target}"
         )
     return actual
 
 
 # ---------------------------------------------------------------------------
-# 端口与配置
+# Ports and configuration
 # ---------------------------------------------------------------------------
 def validate_port(port: int, *, role: str,
                   exclude: frozenset[int] | set[int] = PROTECTED_PORTS) -> int:
     if not isinstance(port, int) or not (1 <= port <= 65535):
-        raise IsolationError(f"{role} 端口非法：{port!r}")
+        raise IsolationError(f"{role} port is invalid: {port!r}")
     if port in exclude:
         raise IsolationError(
-            f"{role} 端口 {port} 属于受保护/已占用集合 {sorted(exclude)}，拒绝使用"
+            f"{role} port {port} belongs to the protected/occupied set {sorted(exclude)}, refusing to use it"
         )
     return port
 
 
 def pick_loopback_port(*, exclude: set[int] | frozenset[int] = (),
                        attempts: int = 100) -> int:
-    """向内核要一个空闲 loopback 端口，并排除受保护端口。"""
+    """Ask the kernel for a free loopback port and exclude protected ports."""
     excluded = set(PROTECTED_PORTS) | set(exclude)
     for _ in range(attempts):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -113,28 +113,28 @@ def pick_loopback_port(*, exclude: set[int] | frozenset[int] = (),
             port = int(sock.getsockname()[1])
         if port not in excluded:
             return port
-    raise IsolationError("无法找到可用的非受保护 loopback 端口")
+    raise IsolationError("cannot find an available non-protected loopback port")
 
 
 def build_mock_config(*, mock_port: int, cpa_port: int, auth_dir: Path,
                       kv_path: Path, client_key: str,
                       upstream_host: str = LOOPBACK_HOST) -> str:
-    """只生成零凭据、literal-loopback 的 v8 配置；任何异常输入直接拒绝。"""
+    """Generate only a zero-credential, literal-loopback v8 configuration; any abnormal input is rejected outright."""
     validate_port(mock_port, role="mock")
     validate_port(cpa_port, role="CPA")
     if mock_port == cpa_port:
-        raise IsolationError("mock 与 CPA 端口不能相同")
+        raise IsolationError("mock and CPA ports must not be the same")
     if upstream_host != LOOPBACK_HOST:
         raise IsolationError(
-            f"上游必须是 literal {LOOPBACK_HOST}，拒绝 {upstream_host!r}"
+            f"upstream must be literal {LOOPBACK_HOST}, refusing {upstream_host!r}"
         )
     if not client_key.startswith("sk-mock-"):
-        raise IsolationError("客户端 key 必须是本工具生成的假 key（sk-mock- 前缀）")
+        raise IsolationError("client key must be a fake key generated by this tool (sk-mock- prefix)")
     if not Path(auth_dir).is_absolute() or not Path(kv_path).is_absolute():
-        raise IsolationError("auth-dir / kv-store 必须是私有绝对路径")
+        raise IsolationError("auth-dir / kv-store must be private absolute paths")
 
-    return f"""# 由 staging/cliproxyapi.py 生成，仅用于零凭据隔离冒烟。
-# 不包含任何真实凭据，也不接受手工替换。
+    return f"""# Generated by staging/cliproxyapi.py, only for zero-credential isolated smoke tests.
+# Contains no real credentials and does not accept manual replacement.
 config-version: 8
 models:
   catalog: ""
@@ -194,7 +194,7 @@ plugins:
 
 
 # ---------------------------------------------------------------------------
-# Landlock：在独立 Python child 里设置，然后 exec 固定 binary
+# Landlock: set in a separate Python child, then exec the pinned binary
 # ---------------------------------------------------------------------------
 _LANDLOCK_CREATE_RULESET = 444
 _LANDLOCK_ADD_RULE = 445
@@ -204,8 +204,8 @@ _LANDLOCK_RULE_NET_PORT = 2
 _LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
 _PR_SET_NO_NEW_PRIVS = 38
 
-# 必须是独立的、单线程 Python 进程：先 prctl(NO_NEW_PRIVS)，再装 Landlock，
-# 最后 exec。不要在父进程用 preexec_fn（多线程下不安全）。
+# Must be a separate, single-threaded Python process: first prctl(NO_NEW_PRIVS), then install Landlock,
+# finally exec. Do not use preexec_fn in the parent process (unsafe under multithreading).
 _BOOTSTRAP = r'''
 import ctypes, os, sys
 
@@ -270,7 +270,7 @@ os.execve(binary, [binary, "--config", config, "--local-model"], os.environ)
 
 
 def landlock_abi() -> int:
-    """查询 Landlock ABI；不可用时抛 IsolationError（不静默放宽）。"""
+    """Query the Landlock ABI; raise IsolationError when unavailable (never silently relax)."""
     libc = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
     abi = libc.syscall(
@@ -278,7 +278,7 @@ def landlock_abi() -> int:
     )
     if abi < 0:
         raise IsolationError(
-            f"Landlock ABI 查询失败 errno={ctypes.get_errno()}；拒绝无约束启动"
+            f"Landlock ABI query failed errno={ctypes.get_errno()}; refusing unconstrained launch"
         )
     return int(abi)
 
@@ -287,14 +287,14 @@ def require_landlock() -> int:
     abi = landlock_abi()
     if abi < 4:
         raise IsolationError(
-            f"Landlock ABI={abi} 不支持 TCP connect 规则（需要 >= 4）；"
-            "拒绝静默放宽"
+            f"Landlock ABI={abi} does not support TCP connect rules (need >= 4); "
+            "refusing to silently relax"
         )
     return abi
 
 
 # ---------------------------------------------------------------------------
-# 私有环境与进程
+# Private environment and processes
 # ---------------------------------------------------------------------------
 def _private_dir(path: Path) -> Path:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -324,7 +324,7 @@ def _prepare_runtime(root: Path | None) -> tuple[Path, dict[str, Path]]:
 
 
 def build_child_env(runtime: Path, dirs: dict[str, Path]) -> dict[str, str]:
-    """只保留必要项；HOME/XDG/TMPDIR 指向私有目录，代理/PGSTORE 等不继承。"""
+    """Keep only necessary items; HOME/XDG/TMPDIR point to private directories and proxy/PGSTORE etc. are not inherited."""
     env: dict[str, str] = {}
     for key in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"):
         value = os.environ.get(key)
@@ -348,7 +348,7 @@ def build_child_env(runtime: Path, dirs: dict[str, Path]) -> dict[str, str]:
 
 
 class _BoundedLog:
-    """把子进程输出有界落盘；超出上限后继续 drain，避免子进程写阻塞。"""
+    """Write child-process output to disk with a bound; keep draining after the cap so the child does not block on writes."""
 
     def __init__(self, stream, path: Path, cap: int = MAX_LOG_BYTES) -> None:
         self._stream = stream
@@ -386,7 +386,7 @@ def _tail_file(path: Path, limit: int = 4096) -> str:
     try:
         data = path.read_bytes()[-limit:]
     except OSError as exc:
-        return f"<无法读取日志 {path}: {exc}>"
+        return f"<cannot read log {path}: {exc}>"
     return data.decode("utf-8", errors="replace")
 
 
@@ -398,7 +398,7 @@ def _wait_ready(proc: subprocess.Popen, port: int, timeout: float,
         code = proc.poll()
         if code is not None:
             raise IsolationError(
-                f"{name} 启动失败：进程已退出 rc={code}；日志尾部：\n"
+                f"{name} failed to start: process already exited rc={code}; log tail:\n"
                 f"{_tail_file(log_path)}"
             )
         try:
@@ -408,13 +408,13 @@ def _wait_ready(proc: subprocess.Popen, port: int, timeout: float,
             last_error = exc
             time.sleep(0.05)
     raise IsolationError(
-        f"{name} 在 {timeout:.1f}s 内未就绪（{LOOPBACK_HOST}:{port}，"
-        f"last_error={last_error}）；日志尾部：\n{_tail_file(log_path)}"
+        f"{name} not ready within {timeout:.1f}s ({LOOPBACK_HOST}:{port}, "
+        f"last_error={last_error}); log tail:\n{_tail_file(log_path)}"
     )
 
 
 def _stop(proc: subprocess.Popen | None, name: str) -> None:
-    """回收本次独立 session 的整组；不按端口或进程名查杀。"""
+    """Reclaim the whole group of this run's own session; never kill by port or process name."""
     if proc is None:
         return
 
@@ -425,8 +425,8 @@ def _stop(proc: subprocess.Popen | None, name: str) -> None:
             return False
         return True
 
-    # 保持本隔离工具只依赖标准库，不引入生产 wrapper 的 YAML／配置模块。
-    # 与受管 wrapper 一样，poll 回收组长，但成功还须确认同组后代全部退出。
+    # Keep this isolation tool dependent on the standard library only; do not pull in the production wrapper's YAML/configuration modules.
+    # Like the managed wrapper, poll reclaims the group leader, but success also requires confirming that all descendants in the same group have exited.
     try:
         if proc.poll() is not None and not group_exists():
             return
@@ -443,8 +443,8 @@ def _stop(proc: subprocess.Popen | None, name: str) -> None:
                     break
                 time.sleep(0.02)
     except OSError:
-        raise IsolationError(f"{name} 自有进程组状态未知；保留运行目录，检查进程权限") from None
-    raise IsolationError(f"{name} 自有进程组回收未完成；保留运行目录，确认进程后再重试")
+        raise IsolationError(f"{name} own process group state unknown; keeping the run directory, check process permissions") from None
+    raise IsolationError(f"{name} own process group reclamation incomplete; keeping the run directory, confirm the processes before retrying")
 
 
 @dataclass
@@ -488,7 +488,7 @@ def run_isolated(*, binary: str | os.PathLike[str] = DEFAULT_BINARY,
                  keep_runtime: bool = False,
                  mock_name: str = DEFAULT_MOCK_NAME,
                  model: str = DEFAULT_MODEL):
-    """启动既有 mock + 受 Landlock 约束的真实 CPA，并保证只清理自己的进程。"""
+    """Start the existing mock + a real CPA constrained by Landlock, and guarantee that only its own processes are cleaned up."""
     binary_path = Path(binary)
     actual_sha = verify_binary(binary_path, expected_sha256)
     require_landlock()
@@ -503,10 +503,10 @@ def run_isolated(*, binary: str | os.PathLike[str] = DEFAULT_BINARY,
     readers: list[_BoundedLog] = []
     try:
         runtime, dirs = _prepare_runtime(root)
-        # CPA 直接连既有 mock；Landlock 只放行这一个 mock 端口。
+        # CPA connects directly to the existing mock; Landlock allows only this one mock port.
         mock_port = pick_loopback_port()
         cpa_port = pick_loopback_port(exclude={mock_port})
-        # 兼容公开 Stack 字段：不存在第二个 mock 服务，两个字段相等。
+        # Compatible with the public Stack fields: there is no second mock service, and the two fields are equal.
         mock_internal_port = mock_port
         client_key = f"sk-mock-client-{uuid.uuid4().hex}"
         config_path = runtime / "config.yaml"
@@ -528,7 +528,7 @@ def run_isolated(*, binary: str | os.PathLike[str] = DEFAULT_BINARY,
             start_new_session=True,
         )
         readers.append(_BoundedLog(mock_proc.stderr, mock_log))
-        _wait_ready(mock_proc, mock_port, 10.0, mock_log, "mock 上游")
+        _wait_ready(mock_proc, mock_port, 10.0, mock_log, "mock upstream")
 
         cpa_proc = subprocess.Popen(
             [sys.executable, "-I", "-B", "-c", _BOOTSTRAP,
@@ -552,24 +552,24 @@ def run_isolated(*, binary: str | os.PathLike[str] = DEFAULT_BINARY,
         )
         yield stack
     finally:
-        # 即使某一组回收失败，也尝试其他自有资源；失败时不删除运行目录。
+        # Even if reclaiming one group fails, still try the other owned resources; the run directory is not deleted on failure.
         with contextlib.ExitStack() as cleanup:
             for reader in readers:
                 cleanup.callback(reader.join)
-            cleanup.callback(_stop, mock_proc, "mock 上游")
+            cleanup.callback(_stop, mock_proc, "mock upstream")
             cleanup.callback(_stop, cpa_proc, "CPA")
         if runtime is not None and not keep_runtime:
             shutil.rmtree(runtime, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
-# 真实 HTTP / SSE 最小往返
+# Minimal real HTTP / SSE round trip
 # ---------------------------------------------------------------------------
 def _connection(base_url: str, timeout: float) -> tuple[http.client.HTTPConnection,
                                                          str]:
     parsed = urlparse(base_url)
     if parsed.scheme != "http" or parsed.hostname != LOOPBACK_HOST:
-        raise ProbeError(f"只允许 literal loopback HTTP，拒绝 {base_url!r}")
+        raise ProbeError(f"only literal loopback HTTP is allowed, refusing {base_url!r}")
     return http.client.HTTPConnection(parsed.hostname, parsed.port or 80,
                                       timeout=timeout), base_url
 
@@ -593,7 +593,7 @@ def _read_bounded(response: http.client.HTTPResponse,
             break
         total += len(chunk)
         if total > cap:
-            raise ProbeError(f"响应体超过 {cap} 字节上限")
+            raise ProbeError(f"response body exceeds the {cap}-byte limit")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -623,19 +623,19 @@ def _post_sse(base_url: str, path: str, payload: dict, key: str,
         lines: list[str] = []
         total = 0
         while True:
-            # 用 HTTPResponse.readline()，它负责 chunked 解码；直接读 fp 会
-            # 把 chunk 边界当成正文，并且在 keep-alive 连接上一直等到 EOF。
+            # Use HTTPResponse.readline(), which handles chunked decoding; reading fp directly would
+            # treat chunk boundaries as body and wait until EOF on a keep-alive connection.
             line = response.readline(MAX_SSE_LINE_BYTES + 1)
             if not line:
                 break
             if len(line) > MAX_SSE_LINE_BYTES:
-                raise ProbeError("SSE 单行超过上限")
+                raise ProbeError("a single SSE line exceeds the limit")
             total += len(line)
             if total > MAX_RESPONSE_BYTES:
-                raise ProbeError(f"SSE 总字节超过 {MAX_RESPONSE_BYTES} 上限")
+                raise ProbeError(f"total SSE bytes exceed the {MAX_RESPONSE_BYTES} limit")
             text_line = line.decode("utf-8", errors="replace").rstrip("\r\n")
             lines.append(text_line)
-            # 终止事件到达即停，不依赖服务端关闭 keep-alive 连接。
+            # Stop as soon as the terminal event arrives; do not rely on the server closing the keep-alive connection.
             if text_line.strip() == "data: [DONE]":
                 break
             if text_line.startswith("event:"):
@@ -659,9 +659,9 @@ def _json_body(raw: bytes) -> dict:
     try:
         body = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ProbeError(f"响应不是 JSON：{raw[:500]!r}") from exc
+        raise ProbeError(f"response is not JSON: {raw[:500]!r}") from exc
     if not isinstance(body, dict):
-        raise ProbeError(f"响应 JSON 不是对象：{type(body).__name__}")
+        raise ProbeError(f"response JSON is not an object: {type(body).__name__}")
     return body
 
 
@@ -697,11 +697,11 @@ def _probe_chat_nonstream(base_url: str, key: str, model: str,
         choice = body["choices"][0]
         content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
-        raise ProbeError(f"chat 响应形状不符：{body}") from exc
+        raise ProbeError(f"chat response shape mismatch: {body}") from exc
     if expected not in str(content):
-        raise ProbeError(f"chat 正文不含 {expected!r}: {content!r}")
+        raise ProbeError(f"chat body does not contain {expected!r}: {content!r}")
     if choice.get("finish_reason") != "stop":
-        raise ProbeError(f"chat finish_reason 异常：{choice.get('finish_reason')!r}")
+        raise ProbeError(f"chat finish_reason abnormal: {choice.get('finish_reason')!r}")
     return {"status": status, "content": content,
             "finish_reason": choice.get("finish_reason")}
 
@@ -717,13 +717,13 @@ def _probe_messages_nonstream(base_url: str, key: str, model: str,
     body = _json_body(raw)
     blocks = body.get("content")
     if not isinstance(blocks, list):
-        raise ProbeError(f"messages 响应形状不符：{body}")
+        raise ProbeError(f"messages response shape mismatch: {body}")
     text = "".join(str(b.get("text", "")) for b in blocks
                    if isinstance(b, dict) and b.get("type") == "text")
     if expected not in text:
-        raise ProbeError(f"messages 正文不含 {expected!r}: {text!r}")
+        raise ProbeError(f"messages body does not contain {expected!r}: {text!r}")
     if body.get("stop_reason") != "end_turn":
-        raise ProbeError(f"messages stop_reason 异常：{body.get('stop_reason')!r}")
+        raise ProbeError(f"messages stop_reason abnormal: {body.get('stop_reason')!r}")
     return {"status": status, "content": text,
             "stop_reason": body.get("stop_reason")}
 
@@ -745,11 +745,11 @@ def _probe_chat_sse(base_url: str, key: str, model: str,
                 text += str(piece)
     if expected not in text:
         raise ProbeError(
-            f"chat SSE 正文不含 {expected!r}: {text!r}; tail={lines[-20:]!r}"
+            f"chat SSE body does not contain {expected!r}: {text!r}; tail={lines[-20:]!r}"
         )
     if not done:
         raise ProbeError(
-            "chat SSE 缺少终止事件 data: [DONE]; "
+            "chat SSE lacks the terminal event data: [DONE]; "
             f"tail={lines[-40:]!r}"
         )
     return {"status": status, "content": text,
@@ -772,7 +772,7 @@ def _probe_messages_sse(base_url: str, key: str, model: str,
             text += str(delta.get("text", ""))
     if expected not in text:
         raise ProbeError(
-            f"messages SSE 正文不含 {expected!r}: {text!r}; tail={lines[-20:]!r}"
+            f"messages SSE body does not contain {expected!r}: {text!r}; tail={lines[-20:]!r}"
         )
     has_stop = "message_stop" in events or any(
         isinstance(item, dict) and item.get("type") == "message_stop"
@@ -780,7 +780,7 @@ def _probe_messages_sse(base_url: str, key: str, model: str,
     )
     if not has_stop:
         raise ProbeError(
-            f"messages SSE 缺少终止事件 message_stop; tail={lines[-40:]!r}"
+            f"messages SSE lacks the terminal event message_stop; tail={lines[-40:]!r}"
         )
     return {"status": status, "content": text,
             "termination": "message_stop", "lines": len(lines)}
@@ -788,7 +788,7 @@ def _probe_messages_sse(base_url: str, key: str, model: str,
 
 def probe_roundtrips(base_url: str, client_key: str, model: str, *,
                      expected_text: str, timeout: float = 15.0) -> list[dict]:
-    """真实 4 连：chat/messages × 非流式/SSE；每项独立记录，失败不掩盖。"""
+    """Real four-way run: chat/messages x non-streaming/SSE; each item is recorded independently and failures are not masked."""
     checks = (
         ("chat_nonstream", _probe_chat_nonstream),
         ("messages_nonstream", _probe_messages_nonstream),
@@ -800,7 +800,7 @@ def probe_roundtrips(base_url: str, client_key: str, model: str, *,
         try:
             detail = func(base_url, client_key, model, expected_text, timeout)
             results.append({"name": name, "ok": True, "detail": detail})
-        except Exception as exc:  # 探针失败必须逐项落证据
+        except Exception as exc:  # probe failures must leave per-item evidence
             results.append({
                 "name": name, "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",
@@ -857,11 +857,11 @@ def smoke(output: Path | None = None, *, binary: str = str(DEFAULT_BINARY),
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cliproxyapi-stage")
     sub = parser.add_subparsers(dest="command", required=True)
-    smoke_parser = sub.add_parser("smoke", help="启动 mock + 隔离真实 CPA 并做最小往返")
+    smoke_parser = sub.add_parser("smoke", help="start mock + isolated real CPA and do the minimal round trip")
     smoke_parser.add_argument(
         "--output", type=Path,
         default=STAGING_DIR / "results" / "cliproxyapi-smoke.json",
-        help="JSON 证据落盘路径（失败也会写）",
+        help="JSON evidence output path (also written on failure)",
     )
     smoke_parser.add_argument("--binary", default=str(DEFAULT_BINARY))
     smoke_parser.add_argument("--timeout", type=float, default=15.0)

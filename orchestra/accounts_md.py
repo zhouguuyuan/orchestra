@@ -1,29 +1,29 @@
-"""把人工台账（`GITHUB_ACCOUNTS.md`）里的 OpenCode 账号并进账号池文件。
+"""Merge the OpenCode accounts from the manually maintained ledger (`GITHUB_ACCOUNTS.md`) into the account pool file.
 
-为什么要有这一层
+Why this layer exists
 ----------------
-`pool.py` 把「一个渠道模板 × N 个账号」展开成 N 份，池文件
-（默认 `~/.orchestra_accounts.json`）里就是那 N 份 key。此前它的唯一写入者是
-`OpenCode-Register/backend/export_gateway_pool.py`（读自己主密码加密的
-`accounts.db` 导出）。注册改成**手工作业**之后（DataDome 在页面加载阶段就出
-判决，自动化那条路的实测读数见 `GITHUB_ACCOUNTS.md` 末尾），材料落在了一张
-markdown 表里 —— 于是缺的正是这一段：**台账 → 池文件**。
+`pool.py` expands "one channel template x N accounts" into N copies; the pool file
+(default `~/.orchestra_accounts.json`) holds those N keys. Its only writer used to be
+`OpenCode-Register/backend/export_gateway_pool.py` (which exported from its own
+master-password-encrypted `accounts.db`). After registration became **manual work**
+(DataDome issues its verdict during page load, so the automated path is dead; the measured
+readings are at the end of `GITHUB_ACCOUNTS.md`), the material lives in a markdown table, so the missing piece is exactly this step: **ledger -> pool file**.
 
-两件刻意不做的事
+Two things deliberately not done
 ----------------
-1. **不联网校验 key。** 这里只做文件操作；key 好不好用交给既有的 `probe`
-   子命令报 —— 它走的是和真实调用**同一条**出网路径（含按渠道的代理），
-   在这里另造一套校验只会得到「probe 通、实际调用不通」的假绿。
-2. **不碰台账。** 密码、邮箱、作废记录都留在原处，这里只读。
+1. **No online key validation.** This module only does file operations; whether a key works is left to the existing `probe`
+   subcommand, which takes the **same** egress path as real calls (including the per-channel proxy).
+   Building a second validator here would only yield a false green: "probe passes, real calls fail".
+2. **The ledger is never modified.** Passwords, emails and revocation records stay where they are; this module only reads.
 
-⚠️ 台账与池文件里都有明文 key ⇒ 两者都在仓库外 / `.gitignore`，权限 0600。
-本模块的任何输出**只印 slug 与身份，⛔ 不印 key**。
+WARNING: both the ledger and the pool file hold plaintext keys, so both live outside the repo / in `.gitignore`, with mode 0600.
+Any output of this module **prints only the slug and identity, never the key**.
 
-表怎么读（⛔ 不按列号）
+How the table is read (never by column index)
 ----------------------
-按**表头名**找列。理由：这张表是人手改的，中间加一列「付款状态」就会把后面
-所有列号推移一格，而按列号读会**静默**把密码那一格当成 key 写进池子 ——
-错的 key 不会报错，它只会让一个账号在轮换里被反复选中然后失败。
+Columns are found by **header name**. The table is hand-edited: inserting a "payment status" column in the middle
+shifts every later column by one, and reading by index would **silently** write the password cell into the pool as a key.
+A wrong key raises no error; it just makes one account get picked over and over in rotation and fail.
 """
 from __future__ import annotations
 
@@ -43,20 +43,20 @@ _CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) 
 DEFAULT_MD = os.environ.get("GW_ACCOUNTS_MD", str(_CONFIG_HOME / "accounts.md"))
 DEFAULT_ACCOUNTS = os.environ.get("GW_ACCOUNTS_FILE", str(_CONFIG_HOME / "accounts.json"))
 
-# 表头里认哪一列。用**子串**匹配（大小写不敏感），台账把这一列写成
-# `OpenCode API key`。
+# Which column to use is decided by the header. Matching is by **substring** (case-insensitive); the ledger writes this column as
+# `OpenCode API key`.
 KEY_HEADER = "api key"
-USER_HEADER = "用户名"
-MAIL_HEADER = "邮箱"
+USER_HEADER = ("username", "用户名")  # the Chinese header is an accepted alias for existing ledgers
+MAIL_HEADER = ("email", "邮箱")  # the Chinese header is an accepted alias for existing ledgers
 
-# 什么样的格子算「一把 key」：无空格、够长、纯 ASCII。占位符（`⬜ 待注册`、
-# `—`、`TBD`）都进不来 —— 池子会拒绝空 key，但**不会**拒绝一把打错的 key。
+# What counts as "a key" cell: no spaces, long enough, pure ASCII. Placeholders (`⬜ pending registration`,
+# `—`, `TBD`) are rejected. The pool refuses empty keys but **not** a mistyped key.
 KEY_VALUE = re.compile(r"^[A-Za-z0-9_.\-]{12,}$")
 
-# slug 沿用 pool.py 里写下的命名法（稳定、可读、纯 ASCII）：
-# `opencode-go`（主账号，人工建的那把）/ `opencode-go2` / `opencode-go3` …
-# ⛔ 不用行号也不用邮箱：slug 会进 provider id 与 cache_domain，账本的历史
-# 按它归档，换一次名历史就断了。
+# The slug follows the naming already written in pool.py (stable, readable, pure ASCII):
+# `opencode-go` (the main account, created by hand) / `opencode-go2` / `opencode-go3` ...
+# Never use the row number or the email: the slug goes into the provider id and cache_domain, and the ledger history
+# is filed under it, so renaming would break that history.
 SLUG_STEM = "opencode-go"
 SLUG_FIRST_N = 2
 
@@ -64,18 +64,18 @@ _SEPARATOR = re.compile(r"^\|[\s:\-|]+\|$")
 
 
 class AccountsMdError(ValueError):
-    """台账里**读不出账号**。
+    """No account could be read from the ledger.
 
-    与「读出来了但一条都没有」是两件事，必须分开报：前者是**不可估**
-    （表被改名/拆走 ⇒ 该去看那份文档），后者是**未检出**（账号还没注册到取
-    key 那一步 ⇒ 什么都不用做）。合成一个「0 条新账号」既不能行动、又会
-    把「导入这条路断了」伪装成「还没有新账号」。
+    This is different from "read fine but there are zero rows" and must be reported separately: the former is **not estimable**
+    (table renamed/split away, so look at that document), the latter is **not detected** (accounts have not yet reached the key-collection
+    step, so nothing needs doing). Collapsing both into "0 new accounts" is neither actionable nor honest,
+    since it disguises "the import path is broken" as "no new accounts yet".
     """
 
 
 @dataclass(frozen=True)
 class MdRow:
-    """台账里一条**带 key** 的记录。"""
+    """One ledger record **that has a key**."""
 
     line_no: int
     username: str
@@ -84,7 +84,7 @@ class MdRow:
 
     @property
     def identity(self) -> str:
-        """给人看的身份串（进池文件的 `label`，⛔ 不含 key）。"""
+        """Human-readable identity string (goes into the pool file's `label`; never contains the key)."""
 
         parts = [p for p in (self.username, self.email) if p]
         return " / ".join(parts)
@@ -114,10 +114,10 @@ class ImportReport:
     backup: str | None
 
 
-# --------------------------------------------------------------------------- 读表
+# --------------------------------------------------------------------------- reading tables
 
 def _cells(line: str) -> list[str]:
-    """一行 markdown 表格 → 格子列表；不是表格行 ⇒ 空列表。"""
+    """One markdown table row -> list of cells; not a table row -> empty list."""
 
     s = line.strip()
     if not s.startswith("|"):
@@ -132,15 +132,17 @@ def _is_separator(line: str) -> bool:
     return bool(_SEPARATOR.match(line.strip()))
 
 
-def _col(header: list[str], needle: str) -> int | None:
+def _col(header: list[str], needles: str | tuple[str, ...]) -> int | None:
+    if isinstance(needles, str):
+        needles = (needles,)
     for idx, name in enumerate(header):
-        if needle.lower() in name.lower():
+        if any(n.lower() in name.lower() for n in needles):
             return idx
     return None
 
 
 def _clean(cell: str) -> str:
-    """台账里的身份是 `code` 包起来的 —— 反引号不能跟进池文件。"""
+    """Identities in the ledger are wrapped in `code`; the backticks must not follow into the pool file."""
 
     return cell.strip().strip("`").strip()
 
@@ -152,13 +154,13 @@ def _cell_at(cells: list[str], idx: int | None) -> str:
 
 
 def parse_accounts_md(text: str) -> ParseResult:
-    """扫出台账里带 API key 列的表，并按表头名取出每一行的账号。
+    """Scan the ledger for tables with an API key column and extract each row's account by header name.
 
-    :param text (str): 台账全文
+    :param text (str): full ledger text
 
-    :return ParseResult: 扫过的表数、带 key 列的表数、带 key 的行、没 key 的行
+    :return ParseResult: tables scanned, tables with a key column, rows with a key, rows without a key
 
-    :raises AccountsMdError: 一张带 key 列的表都没找到（= 不可估，别报成「0 条」）
+    :raises AccountsMdError: no table with a key column was found (= not estimable; do not report it as "0 rows")
     """
 
     lines = text.splitlines()
@@ -166,16 +168,16 @@ def parse_accounts_md(text: str) -> ParseResult:
     i = 0
     while i < len(lines):
         header = _cells(lines[i])
-        # 表头 = 一行表格 + 紧跟一行分隔行。少了后半句，正文里随便一行带 `|`
-        # 的字都会被当成表头。
+        # A header = one table row immediately followed by a separator row. Without the second half, any line of
+        # prose containing a `|` would be taken as a header.
         if not header or i + 1 >= len(lines) or not _is_separator(lines[i + 1]):
             i += 1
             continue
         result.tables += 1
         key_col = _col(header, KEY_HEADER)
         if key_col is None:
-            # 别的表（例如「已作废的中间产物」）没有 key 列，整张跳过 ——
-            # 按列号硬读会把邮箱当 key。
+            # Other tables (e.g. "revoked intermediates") have no key column; skip the whole table,
+            # since reading by index would take the email for a key.
             i += 2
             while i < len(lines) and _cells(lines[i]):
                 i += 1
@@ -190,7 +192,7 @@ def parse_accounts_md(text: str) -> ParseResult:
                 break
             raw = _cell_at(cells, key_col)
             if not KEY_VALUE.match(raw):
-                # 还没走到取 key 那一步（`⬜ 待注册`）—— 计数留痕，⛔ 不静默丢。
+                # Has not reached the key-collection step (`⬜ pending registration`): count it and leave a trace; never drop silently.
                 result.keyless += 1
             else:
                 result.rows.append(
@@ -205,19 +207,19 @@ def parse_accounts_md(text: str) -> ParseResult:
 
     if result.key_tables == 0:
         raise AccountsMdError(
-            f"没有找到带 {KEY_HEADER!r} 列的表（扫过 {result.tables} 张表）"
-            "—— 表头被改名或拆走了，别把它读成「还没有新账号」"
+            f"No table with a {KEY_HEADER!r} column was found (scanned {result.tables} tables)"
+            " -- the header was renamed or split away; do not read this as \"no new accounts yet\""
         )
     return result
 
 
-# --------------------------------------------------------------------------- 合并
+# --------------------------------------------------------------------------- merging
 
 def next_slug(used: set[str]) -> str:
-    """挑一个没被占用的 slug：`opencode-go2` / `opencode-go3` / …
+    """Pick an unused slug: `opencode-go2` / `opencode-go3` / ...
 
-    ⛔ 不回收已用过的号：slug 进 provider id 与 cache_domain，账本按它归档，
-    回收 = 把两个账号的额度历史接成一条。
+    Never reuse numbers that were used before: the slug goes into the provider id and cache_domain and the ledger files history under it,
+    so reuse would splice two accounts' quota histories into one.
     """
 
     n = SLUG_FIRST_N
@@ -227,15 +229,15 @@ def next_slug(used: set[str]) -> str:
 
 
 def merge_accounts(existing: list[dict], rows: list[MdRow]) -> tuple[list[dict], list[dict], list[MdRow]]:
-    """把台账里的行并进池里的账号表。
+    """Merge the ledger rows into the pool's account table.
 
-    去重按 **api_key 逐字符**，不按 slug/邮箱：换了 slug 仍是同一个账号，
-    而两把不同的 key 才是两份额度。已在池里的（含人工建的主账号）原样不动。
+    De-duplication is by **api_key, character for character**, not by slug/email: a changed slug is still the same account,
+    while two different keys are two quotas. Accounts already in the pool (including the hand-made main account) are left untouched.
 
-    :param existing (list): 池文件里现有账号（原样字典，未知字段一并保留）
-    :param rows (list): 台账里带 key 的行
+    :param existing (list): accounts currently in the pool file (raw dicts; unknown fields are preserved)
+    :param rows (list): ledger rows that have a key
 
-    :return tuple: (合并后的全量, 本次新增, 已在池中而跳过的行)
+    :return tuple: (merged full list, newly added this run, rows skipped because already in the pool)
     """
 
     accounts = [dict(a) for a in existing]
@@ -264,14 +266,14 @@ def merge_accounts(existing: list[dict], rows: list[MdRow]) -> tuple[list[dict],
     return accounts, added, already
 
 
-# --------------------------------------------------------------------------- 写盘
+# --------------------------------------------------------------------------- writing to disk
 
 def _read_pool(path: Path) -> dict:
-    """读池文件原文。
+    """Read the raw pool file.
 
-    先过一遍 `load_accounts`（池子自己的校验器）再取原文：一份本来就坏的池文件
-    不该在这里被「顺手修好」，也不该被覆盖 —— 那会把「文件读不懂」变成
-    「账号少了几条」，而后者看不出是坏。
+    Pass it through `load_accounts` (the pool's own validator) first, then take the raw text: a pool file that is already broken
+    must not be "helpfully fixed" here, nor overwritten, since that would turn "file unreadable" into
+    "a few accounts missing", and the latter does not look broken.
     """
 
     load_accounts(path)
@@ -279,7 +281,7 @@ def _read_pool(path: Path) -> dict:
 
 
 def _write_atomic(path: Path, payload: dict) -> None:
-    """同目录临时文件 + `os.replace`：写一半被打断时旧文件仍然完整。"""
+    """Temp file in the same directory + `os.replace`: if interrupted mid-write, the old file stays intact."""
 
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -299,25 +301,25 @@ def import_accounts(
     dry_run: bool = False,
     now: str | None = None,
 ) -> ImportReport:
-    """台账 → 池文件。
+    """Ledger -> pool file.
 
-    **没新增就不写盘**：一次重跑不该改 `generated_at`、也不该多出一个备份 ——
-    否则「文件被动过」这个信号会被每次空跑淹没。
+    **No write when nothing was added**: a re-run must not change `generated_at` or leave an extra backup,
+    otherwise the "file was touched" signal drowns in no-op runs.
 
-    :param md_path (str | Path): 台账路径（`GITHUB_ACCOUNTS.md`）
-    :param accounts_path (str | Path): 池文件路径
-    :param dry_run (bool): 只算不写
-    :param now (str | None): 覆盖 `generated_at`（测试用）
+    :param md_path (str | Path): ledger path (`GITHUB_ACCOUNTS.md`)
+    :param accounts_path (str | Path): pool file path
+    :param dry_run (bool): compute only, do not write
+    :param now (str | None): override `generated_at` (for tests)
 
-    :return ImportReport: 读数（新增/已跳过/条数前后）
+    :return ImportReport: readings (added / skipped / counts before and after)
 
-    :raises AccountsMdError: 台账读不出账号，或读不出身份列
-    :raises PoolError: 池文件不合法（⛔ 不覆盖一个读不懂的文件）
+    :raises AccountsMdError: no accounts, or no identity columns, could be read from the ledger
+    :raises PoolError: the pool file is invalid (never overwrite a file that cannot be understood)
     """
 
     md = Path(md_path).expanduser()
     if not md.is_file():
-        raise AccountsMdError(f"台账文件不存在：{md}")
+        raise AccountsMdError(f"Ledger file does not exist: {md}")
     parsed = parse_accounts_md(md.read_text(encoding="utf-8"))
 
     pool_path = Path(accounts_path).expanduser()
@@ -361,8 +363,8 @@ def import_accounts(
 
 
 def _stamp() -> str:
-    """本地时区、秒级 ISO —— 写成 `2026-10-07T02:32:00+08:00`，
-    与既有池文件里那一行同形（`%z` 会印成 `+0800`，不是同一种写法）。
+    """Local timezone, second precision ISO, written as `2026-10-07T02:32:00+08:00`,
+    the same form as the line in existing pool files (`%z` would print `+0800`, a different notation).
     """
 
     return datetime.now().astimezone().isoformat(timespec="seconds")

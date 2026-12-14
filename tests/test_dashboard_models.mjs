@@ -55,7 +55,7 @@ const AFTER_ADD = {
   candidate_initialized_from_live: false,
   saved: true,
   published: false,
-  notice: '候选已保存，运行中未变',
+  notice: 'Candidate saved, running config unchanged',
 };
 
 const AFTER_DELETE = {
@@ -71,7 +71,7 @@ const AFTER_DELETE = {
   candidate_initialized_from_live: false,
   saved: true,
   published: false,
-  notice: '候选已保存，运行中未变',
+  notice: 'Candidate saved, running config unchanged',
 };
 
 function makeElement(id) {
@@ -216,7 +216,7 @@ function deleteButton(provider, model) {
   };
 }
 
-// --------------------------------------------------------------------------- 结构
+// --------------------------------------------------------------------------- Structure
 
 test('dashboard script is extracted from the real get_dashboard_html()', () => {
   assert.ok(dashboardHtml.includes('id="model-add-form"'));
@@ -225,16 +225,16 @@ test('dashboard script is extracted from the real get_dashboard_html()', () => {
   assert.ok(dashboardScript.includes("'Content-Type': 'application/json'"));
 });
 
-// --------------------------------------------------------------------------- 只读加载
+// --------------------------------------------------------------------------- Read-only loading
 
 test('initial load renders candidate providers, aliases and models without writing', async () => {
   const app = boot();
   await flush();
 
-  assert.match(app.status.innerText, /候选与运行中一致/);
+  assert.match(app.status.innerText, /The candidate matches running/);
   assert.match(app.select.innerHTML, /<option value="alpha">alpha<\/option>/);
-  assert.match(app.list.innerHTML, /候选模型：m1/);
-  assert.match(app.list.innerHTML, /alias 引用：smart → m1/);
+  assert.match(app.list.innerHTML, /Candidate models: m1/);
+  assert.match(app.list.innerHTML, /alias references: smart → m1/);
   assert.match(app.list.innerHTML, /data-model-provider="alpha"/);
   assert.match(app.list.innerHTML, /data-model-name="m1"/);
   assert.equal(app.addButton.disabled, false);
@@ -261,13 +261,13 @@ test('candidate_error disables add/delete and shows a readable message', async (
     running: makeSide(['m1']),
     candidate: null,
     diff: null,
-    candidate_error: '候选配置 YAML 无法解析：expected <block end>',
+    candidate_error: 'Candidate YAML cannot be parsed: expected <block end>',
     candidate_initialized_from_live: false,
   };
   const app = boot({ modelConfig: broken });
   await flush();
 
-  assert.match(app.status.innerText, /YAML 无法解析/);
+  assert.match(app.status.innerText, /YAML cannot be parsed/);
   assert.equal(app.addButton.disabled, true);
   assert.equal(app.modelInput.disabled, true);
   assert.equal(app.select.disabled, true);
@@ -278,7 +278,7 @@ test('candidate_error disables add/delete and shows a readable message', async (
   assert.equal(app.writeCalls().length, 0);
 });
 
-// --------------------------------------------------------------------------- 添加
+// --------------------------------------------------------------------------- Addition
 
 test('adding a model POSTs strict JSON with revision and shows candidate-only success', async () => {
   let writeCall;
@@ -305,9 +305,9 @@ test('adding a model POSTs strict JSON with revision and shows candidate-only su
   });
 
   assert.match(app.list.innerHTML, /data-model-name="m2"/);
-  assert.match(app.status.innerText, /候选与运行中不同/);
-  assert.match(app.status.innerText, /不会热生效/);
-  assert.match(app.toast.innerText, /候选已保存，运行中未变/);
+  assert.match(app.status.innerText, /The candidate differs from running/);
+  assert.match(app.status.innerText, /does not hot-apply/);
+  assert.match(app.toast.innerText, /Candidate saved, running config unchanged/);
   assert.equal(app.toast.classList.contains('error'), false);
   assert.equal(app.modelInput.value, '');
 });
@@ -327,11 +327,11 @@ test('additional models can be added with the same alias', async () => {
   assert.equal(body.alias, 'smart');
 });
 
-// --------------------------------------------------------------------------- 失败路径
+// --------------------------------------------------------------------------- Failure paths
 
 test('409 reports a revision conflict, refreshes and never shows success', async () => {
   const app = boot({
-    writeHandler: () => response(409, { detail: '候选 revision 冲突：候选已被其他修改，请刷新后重试' }),
+    writeHandler: () => response(409, { detail: 'Candidate revision conflict: another writer changed the candidate; refresh and retry' }),
   });
   await flush();
   const getsBefore = app.modelGets().length;
@@ -339,26 +339,26 @@ test('409 reports a revision conflict, refreshes and never shows success', async
   submitAdd(app);
   await flush();
 
-  assert.match(app.toast.innerText, /revision 冲突/);
-  assert.match(app.toast.innerText, /刷新/);
-  assert.doesNotMatch(app.toast.innerText, /候选已保存/);
+  assert.match(app.toast.innerText, /revision conflict/);
+  assert.match(app.toast.innerText, /refresh/);
+  assert.doesNotMatch(app.toast.innerText, /Candidate saved/);
   assert.equal(app.toast.classList.contains('error'), true);
-  assert.ok(app.modelGets().length > getsBefore, '409 后应重新加载候选');
+  assert.ok(app.modelGets().length > getsBefore, 'Reload the candidate after HTTP 409');
 });
 
 test('non-2xx shows the server detail and does not update the list', async () => {
   const app = boot({
-    writeHandler: () => response(422, { detail: '模型已存在：alpha/m1' }),
+    writeHandler: () => response(422, { detail: 'Model already exists: alpha/m1' }),
   });
   await flush();
 
   submitAdd(app, { model: 'm1' });
   await flush();
 
-  assert.match(app.toast.innerText, /模型已存在：alpha\/m1/);
+  assert.match(app.toast.innerText, /Model already exists: alpha\/m1/);
   assert.equal(app.toast.classList.contains('error'), true);
   assert.equal((app.list.innerHTML.match(/data-model-name="m1"/g) || []).length, 1);
-  assert.equal(app.modelInput.value, 'm1'); // 失败不清空输入，便于修正
+  assert.equal(app.modelInput.value, 'm1'); // Keep the input on failure so it can be corrected
 });
 
 test('network failure does not show a false success', async () => {
@@ -371,21 +371,21 @@ test('network failure does not show a false success', async () => {
   await flush();
 
   assert.match(app.toast.innerText, /network down/);
-  assert.doesNotMatch(app.toast.innerText, /候选已保存/);
+  assert.doesNotMatch(app.toast.innerText, /Candidate saved/);
   assert.equal(app.toast.classList.contains('error'), true);
 });
 
 test('malformed 2xx response is treated as failure and keeps last confirmed state', async () => {
   const app = boot({
-    writeHandler: () => response(200, { saved: true, notice: '候选已保存，运行中未变' }),
+    writeHandler: () => response(200, { saved: true, notice: 'Candidate saved, running config unchanged' }),
   });
   await flush();
 
   submitAdd(app);
   await flush();
 
-  assert.match(app.toast.innerText, /响应格式错误/);
-  assert.doesNotMatch(app.toast.innerText, /^候选已保存/);
+  assert.match(app.toast.innerText, /Malformed save response/);
+  assert.doesNotMatch(app.toast.innerText, /^Candidate saved/);
   assert.equal(app.toast.classList.contains('error'), true);
   assert.doesNotMatch(app.list.innerHTML, /data-model-name="m2"/);
 });
@@ -407,7 +407,7 @@ test('pending write disables duplicate submits', async () => {
   submitAdd(app);
   await flush();
   assert.equal(app.writeCalls().length, 1);
-  assert.match(app.toast.innerText, /保存中/);
+  assert.match(app.toast.innerText, /Saving/);
 
   resolveWrite(response(200, AFTER_ADD));
   await flush();
@@ -415,7 +415,7 @@ test('pending write disables duplicate submits', async () => {
   assert.equal(app.modelInput.disabled, false);
 });
 
-// --------------------------------------------------------------------------- 删除
+// --------------------------------------------------------------------------- Deletion
 
 test('delete button sends DELETE with provider/model/revision and updates the list', async () => {
   let writeCall;
@@ -439,7 +439,7 @@ test('delete button sends DELETE with provider/model/revision and updates the li
     revision: REVISION,
   });
   assert.doesNotMatch(app.list.innerHTML, /data-model-name="m1"/);
-  assert.match(app.toast.innerText, /已从候选删除 alpha\/m1，运行中未变/);
+  assert.match(app.toast.innerText, /Deleted from candidate alpha\/m1, running config unchanged/);
   assert.equal(app.toast.classList.contains('error'), false);
 });
 
@@ -455,10 +455,10 @@ test('delete is ignored while another write is pending', async () => {
   await flush();
 
   assert.equal(app.writeCalls().length, 1);
-  assert.match(app.toast.innerText, /保存中/);
+  assert.match(app.toast.innerText, /Saving/);
 });
 
-// --------------------------------------------------------------------------- 转义 / 安全
+// --------------------------------------------------------------------------- Escaping / safety
 
 test('provider and model names are HTML-escaped in the list and select', async () => {
   const evilProvider = 'evil"<img src=x onerror=alert(1)>';
@@ -486,6 +486,6 @@ test('provider and model names are HTML-escaped in the list and select', async (
   assert.ok(html.includes('&quot;&lt;b&gt;'));
   assert.ok(!html.includes('<img src=x'));
   assert.match(app.select.innerHTML, /&lt;img src=x/);
-  // 写请求固定打同一路径，provider/model 只进 JSON body。
+  // Write requests use one fixed path; provider/model appear only in the JSON body.
   assert.equal(app.modelGets()[0].url, '/admin/model-config');
 });

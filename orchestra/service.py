@@ -1,4 +1,4 @@
-"""与当前目录无关的用户级常驻服务入口；只管理自己创建的 unit。"""
+"""Directory-independent user-service entry point; manage only owned units."""
 from __future__ import annotations
 
 import argparse
@@ -19,12 +19,12 @@ def default_home():
 
 
 def gateway_url(explicit=None):
-    """只从所选实例登记派生默认端点；绝不猜测旧网关或继承客户端端点。"""
+    """Derive default endpoints only from selected instance registration, never guessed legacy gateways or inherited client endpoints."""
     if explicit is not None:
         return explicit
     state = _state(default_home())
     if state is None:
-        raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on，或显式传入 --gateway-url")
+        raise ValueError("No Orchestra instance registered; run orchestra on first or supply explicit --gateway-url")
     return f"http://127.0.0.1:{state['port']}"
 
 
@@ -33,7 +33,7 @@ def configuration_path(explicit=None):
         return explicit
     state = _state(default_home())
     if state is None:
-        raise ValueError("尚未登记 Orchestra 配置；先运行 orchestra on，或显式传入 --config")
+        raise ValueError("No Orchestra configuration registered; run orchestra on first or supply explicit --config")
     return state["config"]
 
 
@@ -45,7 +45,7 @@ def ledger_path():
 
 def _regular(path):
     if any(p.is_symlink() for p in (path, *path.parents)):
-        raise ValueError("服务状态路径不能包含链接")
+        raise ValueError("Service state paths must not contain links")
 
 
 def _systemctl(*arguments):
@@ -55,7 +55,7 @@ def _systemctl(*arguments):
 def _quote(value):
     text = str(value)
     if any(ord(c) < 32 for c in text):
-        raise ValueError("服务路径不能包含控制字符")
+        raise ValueError("Service paths must not contain control characters")
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
 
@@ -65,19 +65,19 @@ def _state(home):
     if not path.exists():
         return None
     if path.stat().st_size > 16 * 1024:
-        raise ValueError("服务登记超过预算")
+        raise ValueError("Service registration exceeds budget")
     state = json.loads(path.read_text())
     if (not isinstance(state, dict) or state.get("schema") != "orchestra.service/1"
             or not isinstance(state.get("unit"), str) or not state["unit"].startswith("orchestra-")
             or not state["unit"].endswith(".service") or "/" in state["unit"]
             or type(state.get("port")) is not int or not 1 <= state["port"] <= 65535
             or state.get("home") != str(home)):
-        raise ValueError("服务登记无效；不会接管其他服务")
+        raise ValueError("Invalid service registration; other services will not be adopted")
     unit = Path(state.get("unit_path", ""))
     expected = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd/user" / state["unit"]
     _regular(unit)
     if unit != expected or not unit.is_file() or unit.read_text() != state.get("unit_content"):
-        raise ValueError("服务 unit 已漂移；不会覆盖或操作未知服务")
+        raise ValueError("Service unit drifted; unknown services will not be overwritten or controlled")
     return state
 
 
@@ -120,21 +120,21 @@ def _atomic_write(path, text):
 
 
 def configure(home, *, config, ledger):
-    """显式重绑已停止的自有实例；保持端口、unit 和所有权校验。"""
+    """Explicitly rebind a stopped owned instance while preserving port/unit/ownership checks."""
     from .service_runner import load_configuration
 
     state = _state(home)
     if state is None:
-        raise ValueError("尚未登记实例；先运行 orchestra on")
+        raise ValueError("No instance registered; run orchestra on first")
     if status(home)["running"]:
-        raise ValueError("请先运行 orchestra off，停止写入后再迁移配置和账本")
+        raise ValueError("Run orchestra off first; stop writes before migrating configuration and ledger")
     configuration = Path(config).expanduser().absolute()
     ledger = Path(ledger).expanduser().absolute()
     _regular(configuration)
     _regular(ledger)
     load_configuration(configuration, setup_mode=True)
     if not ledger.is_file():
-        raise ValueError("指定账本不存在；请先使用 SQLite backup 迁移，不能隐式重置账本")
+        raise ValueError("Selected ledger does not exist; migrate with SQLite backup first, never implicitly reset the ledger")
     unit = Path(state["unit_path"])
     updated = {**state, "config": str(configuration), "ledger": str(ledger),
                "unit_content": _unit_content(home, configuration, ledger, state["port"])}
@@ -143,7 +143,7 @@ def configure(home, *, config, ledger):
         _atomic_write(home / "service.json", json.dumps(updated))
         result = _systemctl("daemon-reload")
         if result.returncode:
-            raise RuntimeError("systemd 重载失败；已恢复原登记")
+            raise RuntimeError("systemd reload failed; original registration restored")
     except BaseException:
         _atomic_write(unit, state["unit_content"])
         _atomic_write(home / "service.json", json.dumps(state))
@@ -163,7 +163,7 @@ def on(home, *, config=None, port=0, ledger=None):
     _regular(configuration)
     if not configuration.exists():
         if config:
-            raise ValueError("指定配置不存在；不会改用或复制生产配置")
+            raise ValueError("Selected configuration does not exist; production configuration will not be substituted or copied")
         with configuration.open("x") as stream:
             stream.write("settings:\n  env_file: ''\nproviders: {}\nmodel_aliases: {}\n")
         configuration.chmod(0o600)
@@ -188,24 +188,24 @@ def on(home, *, config=None, port=0, ledger=None):
         path.chmod(0o600)
     elif (state["config"] != str(configuration)
           or state.get("ledger", str(home / "ledger.sqlite3")) != str(ledger)):
-        raise ValueError("已有服务使用不同配置或账本；保留原登记，不隐式切换")
+        raise ValueError("Existing service uses another configuration/ledger; registration retained without implicit switching")
     unit = Path(state["unit_path"])
     _regular(unit)
     if not unit.is_file() or unit.read_text() != state["unit_content"]:
-        raise ValueError("服务 unit 已漂移；不会覆盖或启动未知服务")
+        raise ValueError("Service unit drifted; unknown services will not be overwritten or started")
     if status(home)["status"] == "ready":
         return status(home) | {"changed": False}
     for arguments in (("daemon-reload",), ("enable", "--now", state["unit"])):
         result = _systemctl(*arguments)
         if result.returncode:
-            raise RuntimeError("用户级 systemd 操作失败；检查 systemctl --user status " + state["unit"])
+            raise RuntimeError("User systemd operation failed; inspect systemctl --user status " + state["unit"])
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         observed = status(home)
         if observed["status"] == "ready":
             return observed | {"changed": True}
         time.sleep(0.15)
-    raise RuntimeError("服务未通过本机健康检查；保留日志，使用 journalctl --user -u " + state["unit"])
+    raise RuntimeError("Service failed local health checks; retain logs and inspect journalctl --user -u " + state["unit"])
 
 
 def off(home):
@@ -215,45 +215,45 @@ def off(home):
     unit = Path(state["unit_path"])
     _regular(unit)
     if not unit.is_file() or unit.read_text() != state["unit_content"]:
-        raise ValueError("服务 unit 已漂移；不会操作其他服务")
+        raise ValueError("Service unit drifted; other services will not be controlled")
     result = _systemctl("disable", "--now", state["unit"])
     if result.returncode:
-        raise RuntimeError("服务停止未确认；检查 systemctl --user status " + state["unit"])
+        raise RuntimeError("Service stop unconfirmed; inspect systemctl --user status " + state["unit"])
     observed = status(home)
     if observed["running"]:
-        raise RuntimeError("服务仍在运行；不能把请求已发送当作停止成功")
+        raise RuntimeError("Service is still running; sending a stop request is not confirmed termination")
     return observed | {"changed": True}
 
 
 def restart(home):
     state = _state(home)
     if state is None:
-        raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on")
+        raise ValueError("No Orchestra instance registered; run orchestra on first")
     from .deployment import ensure_restart_safe
 
     ensure_restart_safe(home)
     result = _systemctl("restart", state["unit"])
     if result.returncode:
-        raise RuntimeError("服务重启失败；检查 systemctl --user status " + state["unit"])
+        raise RuntimeError("Service restart failed; inspect systemctl --user status " + state["unit"])
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         observed = status(home)
         if observed["status"] == "ready":
             return observed
         time.sleep(0.15)
-    raise RuntimeError("服务重启后未就绪；检查 journalctl --user -u " + state["unit"])
+    raise RuntimeError("Service not ready after restart; inspect journalctl --user -u " + state["unit"])
 
 
 def publish(home):
-    """校验并发布本实例候选；保存回滚配置，不调用模型或刷新账号。"""
+    """Validate/publish this instance’s candidate with rollback configuration, without model calls or account refresh."""
     from .model_management import ModelConfigError, candidate_lock, _validate_candidate_with_loader
 
     state = _state(home)
     if state is None:
-        raise ValueError("尚未登记 Orchestra 实例")
+        raise ValueError("No Orchestra instance registered")
     live = Path(state["config"])
     if live.parent != home:
-        raise ValueError("发布只管理实例自有配置；先用 orchestra configure 完成独立迁移")
+        raise ValueError("Publishing manages owned instance configuration only; first complete independent migration with orchestra configure")
     candidate = live.with_name("providers.candidate.yaml")
     _regular(candidate)
     _regular(live)
@@ -285,21 +285,21 @@ def publish(home):
             result = restart(home) if was_running else status(home)
         except (OSError, RuntimeError, subprocess.SubprocessError):
             _atomic_write(live, original)
-            raise RuntimeError("发布重启未通过，配置已回滚；运行 orchestra restart 并检查日志，未自动重试") from None
+            raise RuntimeError("Publish restart failed and configuration rolled back; run orchestra restart and inspect logs, no automatic retry") from None
     return result | {"changed": True, "backup": str(backup)}
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Orchestra 常驻服务；部署就绪后自动绑定 Claude Code，不接管既有网关")
+    parser = argparse.ArgumentParser(description="Orchestra user service; bind Claude Code after readiness without taking over existing gateways")
     parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor"))
     parser.add_argument("--home", type=Path, default=default_home())
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--ledger", type=Path, help="显式复用既有账本；不复制或重置额度数据")
+    parser.add_argument("--ledger", type=Path, help="Explicitly reuse an existing ledger without copying/resetting quota data")
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--no-client-settings", action="store_true", help="只部署服务，不更新本机 Claude Code 接入设置")
-    parser.add_argument("--mode", choices=("local", "service-only"), help="deploy：持久保存本机接入或仅服务模式；SSH 首次部署默认仅服务")
-    parser.add_argument("--check", action="store_true", help="deploy：只读检查，不创建目录、发布、重启或修改设置")
-    parser.add_argument("--restart", action="store_true", help="deploy：重载已升级的服务代码；存在活动原生会话时拒绝")
+    parser.add_argument("--no-client-settings", action="store_true", help="Deploy service only, without updating local Claude Code settings")
+    parser.add_argument("--mode", choices=("local", "service-only"), help="deploy: persist local/service-only mode; initial SSH deployment defaults to service-only")
+    parser.add_argument("--check", action="store_true", help="deploy: read-only inspection, without directories, publication, restart or settings changes")
+    parser.add_argument("--restart", action="store_true", help="deploy: reload upgraded service code; reject while native sessions are active")
     args = parser.parse_args(argv)
     home = args.home.expanduser().absolute()
     try:
@@ -328,7 +328,7 @@ def main(argv=None):
             if args.action == "url":
                 state = _state(home)
                 if state is None:
-                    raise ValueError("尚未登记 Orchestra 实例；先运行 orchestra on")
+                    raise ValueError("No Orchestra instance registered; run orchestra on first")
                 print(f"http://127.0.0.1:{state['port']}")
                 return 0
             if args.action == "deploy":
@@ -344,7 +344,7 @@ def main(argv=None):
                 result = restart(home)
             elif args.action == "configure":
                 if args.config is None or args.ledger is None:
-                    raise ValueError("configure 需要显式 --config 和 --ledger")
+                    raise ValueError("configure requires explicit --config and --ledger")
                 result = configure(home, config=args.config, ledger=args.ledger)
             elif args.action == "publish":
                 result = publish(home)
@@ -369,7 +369,7 @@ def main(argv=None):
                         result["client_settings"] = sync_claude_settings(home, _state(home))
                         persist(home, result=result["client_settings"])
                     except (OSError, ValueError) as exc:
-                        raise RuntimeError("服务已就绪，但 Claude Code 设置同步失败：" + str(exc)) from None
+                        raise RuntimeError("Service ready, but Claude Code settings synchronization failed:" + str(exc)) from None
                 else:
                     result["client_settings"] = {"status": "skipped", "reason": "service_not_ready", "changed": False}
         print(json.dumps(result, ensure_ascii=False))

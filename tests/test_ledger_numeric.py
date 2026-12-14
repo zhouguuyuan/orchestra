@@ -1,4 +1,4 @@
-"""账本数值拒绝必须发生在写事务前；仅使用临时 SQLite。"""
+"""Reject invalid ledger numbers before write transactions; use temporary SQLite only."""
 from __future__ import annotations
 
 import math
@@ -33,7 +33,7 @@ def _assert_reusable(ledger):
 def test_nonfinite_amount_is_rejected_without_partial_write(ledger, bad, operation):
     rid = ledger.reserve("p", 5, now=100) if operation == "settle" else None
     before = ledger.stats()
-    with pytest.raises(ValueError, match="有限"):
+    with pytest.raises(ValueError, match="finite"):
         if operation == "settle":
             ledger.settle(rid, bad, now=101)
         else:
@@ -48,7 +48,7 @@ def test_nonfinite_amount_is_rejected_without_partial_write(ledger, bad, operati
 def test_nonfinite_write_timestamp_is_rejected(ledger, bad, operation):
     rid = ledger.reserve("p", 5, ttl_s=1, now=100)
     before = ledger.stats()
-    with pytest.raises(ValueError, match="有限"):
+    with pytest.raises(ValueError, match="finite"):
         if operation == "settle":
             ledger.settle(rid, 2, now=bad)
         elif operation == "purge_expired":
@@ -61,7 +61,7 @@ def test_nonfinite_write_timestamp_is_rejected(ledger, bad, operation):
 
 @pytest.mark.parametrize("bad", _BAD)
 def test_nonfinite_ttl_is_rejected_before_reservation(ledger, bad):
-    with pytest.raises(ValueError, match="有限"):
+    with pytest.raises(ValueError, match="finite"):
         ledger.reserve("p", 2, ttl_s=bad, now=100)
     assert ledger.stats() == {"charges": 0, "open_reservations": 0}
     _assert_reusable(ledger)
@@ -72,7 +72,7 @@ def test_invalid_default_ttl_does_not_create_ledger(tmp_path, bad):
     path = tmp_path / "unused" / "ledger.db"
     instance = None
     try:
-        with pytest.raises(ValueError, match="有限"):
+        with pytest.raises(ValueError, match="finite"):
             instance = Ledger(path, default_ttl_s=bad)
         assert not path.parent.exists()
     finally:
@@ -82,7 +82,7 @@ def test_invalid_default_ttl_does_not_create_ledger(tmp_path, bad):
 
 def test_finite_operands_cannot_overflow_expiration(ledger):
     assert math.isfinite(1e308)
-    with pytest.raises(ValueError, match="有限"):
+    with pytest.raises(ValueError, match="finite"):
         ledger.reserve("p", 2, ttl_s=1e308, now=1e308)
     assert ledger.stats() == {"charges": 0, "open_reservations": 0}
     _assert_reusable(ledger)
@@ -92,7 +92,7 @@ def test_finite_zero_negative_epoch_and_expired_ttl_remain_supported(ledger):
     rid = ledger.reserve("p", 0, now=-100)
     ledger.settle(rid, 0, now=-99)
     ledger.record("p", 3, now=-98)
-    ledger.record("p", -1, now=-97)  # 保留手工对账的有限调整，不改变原语义。
+    ledger.record("p", -1, now=-97)  # Preserve finite manual reconciliation adjustments and existing semantics.
     ledger.reserve("p", 4, ttl_s=-1, now=-96)
     assert ledger.purge_expired(now=-96) == 1
     assert ledger.usage("p", -200, 0, now=-96) == 2

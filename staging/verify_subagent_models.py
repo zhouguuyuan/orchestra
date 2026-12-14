@@ -1,4 +1,4 @@
-"""离线验证原生 Claude Code 的子模型优先级；只连接本地假上游，不消耗额度。"""
+"""Offline verification of the native Claude Code sub-model priority; connects only to a local fake upstream and consumes no quota."""
 from __future__ import annotations
 
 import json
@@ -43,7 +43,7 @@ def verify(force: bool) -> dict:
             invoke = not child and not has_result and agent_tool is not None
             content = (
                 {"type": "tool_use", "id": "toolu_offline_worker", "name": agent_tool,
-                 "input": {"description": "离线模型验证", "subagent_type": "offline-worker",
+                 "input": {"description": "offline model verification", "subagent_type": "offline-worker",
                            "prompt": "Reply OK without tools."}}
                 if invoke else {"type": "text", "text": "OK"}
             )
@@ -75,7 +75,7 @@ def verify(force: bool) -> dict:
 
     cli = shutil.which("claude")
     if not cli:
-        raise RuntimeError("需要已安装的 claude CLI")
+        raise RuntimeError("the claude CLI must be installed")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -91,7 +91,7 @@ def verify(force: bool) -> dict:
                 "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1" if force else "0",
             }
             (config / "settings.json").write_text(json.dumps({"env": model_env}))
-            # 隔离模型绑定不等于绕过宿主嵌套保护；原生 CLI 可据此拒绝启动。
+            # Isolating the model binding is not the same as bypassing the host nesting protection; the native CLI may refuse to start because of it.
             env = {k: v for k, v in os.environ.items()
                    if (k == "CLAUDECODE" or not k.startswith(("ANTHROPIC_", "CLAUDE", "OMC_")))
                    and k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
@@ -114,7 +114,7 @@ def verify(force: bool) -> dict:
             print(json.dumps(evidence, ensure_ascii=False), flush=True)
             assert proc.returncode == 0 and result.get("is_error") is False, evidence
             children = [r["model"] for r in requests if r["child"]]
-            assert children, "没有实际子请求，不可宣称子模型验证通过"
+            assert children, "no actual child request; sub-model verification must not be declared passed"
             assert set(children) == {"agentos-subordinate" if force else "agentos-superior"}, evidence
             assert {r["model"] for r in requests if not r["child"]} == {"agentos-superior"}, evidence
             return evidence

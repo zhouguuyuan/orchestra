@@ -1,4 +1,4 @@
-"""统一执行目标：四属性、统一池顺序、HTTP 投影与旧配置兼容。"""
+"""Unified execution targets: identity attributes, pool order, HTTP projection and legacy configuration compatibility."""
 from __future__ import annotations
 
 import asyncio
@@ -112,7 +112,7 @@ def test_double_writing_sub_alias_is_rejected(tmp_path):
             "agentos-subordinate": ["workbuddy_hy4/hy4-preview-f"],
         },
     )
-    with pytest.raises(ConfigError, match="重复"):
+    with pytest.raises(ConfigError, match="conflicts with model_aliases"):
         GatewayConfig.load(path)
 
 
@@ -174,7 +174,7 @@ def test_mixed_pool_http_cannot_silently_skip_native_target(tmp_path, monkeypatc
     from orchestra.native_messages import NativeSession
 
     async def unavailable(self, body):
-        return {"type": "error", "error": {"code": "native_test_unavailable", "message": "原生目标未就绪"}}
+        return {"type": "error", "error": {"code": "native_test_unavailable", "message": "Native target not ready"}}
 
     monkeypatch.setattr(NativeSession, "start", unavailable)
     app = create_app(cfg, tmp_path / "ledger.db")
@@ -210,13 +210,13 @@ def test_complete_cli_path_reads_live_admission_and_executes_native_task_once(tm
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "input.txt").write_text("真实文件任务")
+    (workspace / "input.txt").write_text("Actual file task")
     native = tmp_path / "fake-seatmux"
     native.write_text('''#!/usr/bin/env python3
 import json,pathlib,sys
 assert sys.argv[1:5] == ['--home', str(pathlib.Path.cwd().parent/'seatmux'), 'run', '--agent']
 assert '--account' in sys.argv and sys.argv[sys.argv.index('--account')+1]=='auto'
-assert sys.stdin.read()=='读取 input.txt，不修改源码'
+assert sys.stdin.read()=='Read input.txt without changing source'
 p=pathlib.Path('calls.txt')
 p.write_text((p.read_text() if p.exists() else '')+'native\\n')
 print(json.dumps({'status':'success','agent':'antigravity','model':'gemini-4-hydrogen-medium',
@@ -231,7 +231,7 @@ print(json.dumps({'status':'success','agent':'antigravity','model':'gemini-4-hyd
     monkeypatch.setenv("CPA_KEY", "synthetic")
     app = create_app(cfg, tmp_path / "ledger.db")
     app.state.gateway.ledger.set_provider_disabled("workbuddy_hy4", True)
-    # 请求真实 ASGI 准入路由；只替换网络传输，不替换选择或执行器。
+    # Use real ASGI admission; replace network transport only, not selection/execution.
     with TestClient(app) as client:
         def get(url, **kwargs):
             assert url == "http://127.0.0.1:8000/admin/sub-admission"
@@ -239,13 +239,13 @@ print(json.dumps({'status':'success','agent':'antigravity','model':'gemini-4-hyd
             return client.get("/admin/sub-admission")
         monkeypatch.setattr(sub_pool.httpx, "get", get)
         monkeypatch.setattr(cli, "_load", lambda _: cfg)
-        monkeypatch.setattr(cli.sys, "stdin", io.StringIO("读取 input.txt，不修改源码"))
+        monkeypatch.setattr(cli.sys, "stdin", io.StringIO("Read input.txt without changing source"))
         args = SimpleNamespace(status=False, model=None, cwd=str(workspace), timeout=30,
                                gateway_url="http://127.0.0.1:8000")
         assert cli.cmd_sub(args) == 0
         result = json.loads(capsys.readouterr().out)
         assert result["target_id"] == "hydrogen4"
-        assert result["response"] == "真实文件任务"
+        assert result["response"] == "Actual file task"
         assert result["selected_account"] == "fixture-account"
         assert result["native_exit_code"] == result["seatmux_exit_code"] == 0
         assert (workspace / "calls.txt").read_text() == "native\n"
@@ -276,12 +276,12 @@ def test_task_admission_uses_live_gates_without_taking_probe_or_running_cli(tmp_
                 gw.ledger.set_provider_disabled("workbuddy_hy4", True)
                 disabled = await snapshot()
                 assert disabled["targets"]["wk-hy4"]["eligible"] is False
-                assert "人工停用" in disabled["targets"]["wk-hy4"]["reason"]
+                assert "Manually disabled" in disabled["targets"]["wk-hy4"]["reason"]
                 gw.ledger.set_provider_disabled("workbuddy_hy4", False)
                 gw.breaker.open_for("workbuddy_hy4", 1, now=time.time() - 2)
                 recovering = await snapshot()
                 assert recovering["targets"]["wk-hy4"]["eligible"] is False
-                assert "半开" in recovering["targets"]["wk-hy4"]["reason"]
+                assert "half-open" in recovering["targets"]["wk-hy4"]["reason"]
                 gw.breaker.record_success("workbuddy_hy4", 0.1)
                 assert (await snapshot())["targets"]["wk-hy4"]["eligible"] is True
                 from dataclasses import replace

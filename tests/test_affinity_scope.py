@@ -1,4 +1,4 @@
-"""粘滞作用域回归：同一 session 的多个入口别名互不踩绑定。"""
+"""Affinity scopes: aliases within one session must not overwrite each other’s bindings."""
 
 from types import SimpleNamespace
 

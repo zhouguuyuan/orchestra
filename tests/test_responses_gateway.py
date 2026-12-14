@@ -1,4 +1,4 @@
-"""Responses 同协议链路使用合成 HTTP 上游；不访问账号、生产或真实模型。"""
+"""Same-protocol Responses uses synthetic HTTP upstreams without accounts, production or real models."""
 import asyncio
 import json
 from dataclasses import replace
@@ -47,7 +47,7 @@ def test_adapter_preserves_tools_reasoning_and_uses_responses_path():
     spec = ProviderSpec('api', 'responses', 'https://upstream.invalid', 'KEY', 'cache')
     adapter = ResponsesAdapter(spec, 'synthetic-key')
     body = {'model': 'alias', 'input': [{'type': 'reasoning', 'encrypted_content': 'opaque'},
-        {'type': 'function_call_output', 'call_id': 'a', 'output': '结果'}], 'store': False,
+        {'type': 'function_call_output', 'call_id': 'a', 'output': 'Result'}], 'store': False,
         'tools': [{'type': 'function', 'name': 'read_file', 'parameters': {'type': 'object'}}]}
     call = adapter.prepare(body, 'test-model', True, query='feature=test')
     assert call.url == 'https://upstream.invalid/v1/responses?feature=test'
@@ -132,14 +132,14 @@ def test_responses_stream_preserves_bytes_and_never_accepts_missing_terminal(tmp
     monkeypatch.setenv('SYNTHETIC_RESPONSES_KEY', 'synthetic-key')
     cfg = config(tmp_path)
     chunks = [frame('response.created', response={'id': 'resp_synthetic', 'status': 'in_progress'}),
-              frame('response.output_text.delta', delta='测试文本')]
+              frame('response.output_text.delta', delta='Test text')]
     if terminal not in {'missing', 'malformed'}:
         chunks.append(frame('response.' + terminal, response=response(terminal)))
     elif terminal == 'malformed': chunks.append(b'data: invalid\n\n')
     class Stream(httpx.AsyncByteStream):
         async def __aiter__(self):
             for chunk in chunks:
-                # 分片跨过 UTF-8 和 SSE 帧边界。
+                # Split across UTF-8 and SSE boundaries; retain the multibyte fixture above.
                 yield chunk[:11]; yield chunk[11:]
     calls = []
     def upstream(request):

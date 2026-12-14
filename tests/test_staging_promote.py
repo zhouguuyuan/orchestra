@@ -1,4 +1,4 @@
-"""隔离验证晋升门禁：批准降级不抹掉失败证据，缺失证据仍拒绝。"""
+"""Isolated promotion gates: degraded approval preserves failures; missing evidence still rejects."""
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +13,7 @@ import pytest
 
 
 def stage_code_sha(script):
-    """只执行源码中的纯指纹函数，不 source 发布入口或接触实际配置。"""
+    """Execute only the source’s pure fingerprint function; never source the publisher or touch real configuration."""
     text = Path(script).read_text()
     assert text.count("code_sha() {\n") == 1
     body = text.split("code_sha() {\n", 1)[1].split("\n}\n", 1)[0]
@@ -30,7 +30,7 @@ def stage_code_sha(script):
 
 
 def refresh_code_receipts(staging):
-    # 仅夹具构造时消费当前生产者；变更后的负控不得调用此函数刷新旧证据。
+    # Use the current producer only while constructing fixtures; negative controls must not refresh old evidence afterward.
     script, results, *_ = staging
     digest = stage_code_sha(script)
     for kind in ("accept", "verify"):
@@ -44,7 +44,7 @@ def refresh_code_receipts(staging):
 
 @pytest.fixture
 def staging(tmp_path):
-    # 仅保留旧发布协议的离线故障回归；不再是 Orchestra 的发布门禁。
+    # Offline failure regression for the historical release protocol, not Orchestra’s current release gate.
     source = Path(__file__).resolve().parents[1] / "docs/archive/legacy-stage.sh.txt"
     stage_dir = tmp_path / "staging"
     results = stage_dir / "results"
@@ -106,7 +106,7 @@ def test_canonical_pool_cannot_promote_without_full_task_evidence(staging):
         ) + "\n")
     result = promote(staging)
     assert result.returncode == 3
-    assert "统一池缺少完整任务证据" in result.stderr
+    assert "Unified pool full-task evidence missing" in result.stderr
     assert live.read_text() == "original\n"
 
 
@@ -142,7 +142,7 @@ def test_approval_cannot_override_missing_stale_or_failed_accept(staging, defect
 
 
 def test_approved_degraded_rolls_back_when_restart_fails(staging):
-    # 首次重启失败、恢复旧配置后的第二次成功，才算完整回滚。
+    # First restart fails; only a successful second restart after restoring old configuration completes rollback.
     counter = staging[3].with_name("restart-count")
     staging[3].write_text(
         f'#!/bin/sh\nif [ ! -f {shlex.quote(str(counter))} ]; then\n'
@@ -157,7 +157,7 @@ def test_approved_degraded_rolls_back_when_restart_fails(staging):
 
 
 def external_staging(staging):
-    """全为synthetic；只在tmp目录检验现有promote写入与回滚。"""
+    """Synthetic only: inspect existing promote writes/rollback inside tmp directories."""
     import yaml
 
     script, results, live, _, _ = staging
@@ -168,7 +168,7 @@ def external_staging(staging):
     python.parent.mkdir(parents=True)
     python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
     python.chmod(0o700)
-    # 包含cliproxy以证明外部分支不会调用未配备的CPA helper。
+    # Include cliproxy to prove external scope never calls an unavailable CPA helper.
     raw = {"settings": {"synthetic": True}, "providers": {"cpa": {"cliproxy": {"group": "synthetic"}}}}
     live.write_text(yaml.safe_dump(raw))
     raw["external_sub"] = {
@@ -207,7 +207,7 @@ def test_external_sub_promotes_without_cpa_and_keeps_old_failure(staging):
     assert result.returncode == 0, result.stdout + result.stderr
     assert staging[2].read_bytes() == candidate.read_bytes()
     assert (staging[1] / "verify-20261031-000000.txt").read_bytes() == old_failure
-    assert "CPA 逐腿" not in result.stdout
+    assert "Per-leg CPA" not in result.stdout
 
 
 def test_default_promote_rejects_external_scope(staging):
@@ -262,7 +262,7 @@ def test_external_sub_rolls_back_when_restart_fails(staging):
 
 
 def copy_faults(staging, fault="none", *, restart_fails=False):
-    """只在既有临时副本里注入复制失败；服务/探活永远是本地假命令。"""
+    """Inject copy failure only into owned temporary copies; service/health commands remain local fakes."""
     script, _, _, gw, env = staging
     root = script.parent.parent
     events = root / "operation-events"
@@ -314,7 +314,7 @@ def test_copy_backup_failure_stops_before_overwrite_or_restart(staging, command)
     assert result.returncode != 0
     assert (candidate.read_bytes(), staging[2].read_bytes()) == old
     assert events.read_text().splitlines() == ["copy:backup"]
-    assert "备份失败" in result.stderr
+    assert "backup failed" in result.stderr
 
 
 @pytest.mark.parametrize("command", ["reset", "promote"])
@@ -326,7 +326,7 @@ def test_partial_copy_is_restored_without_restart(staging, command):
     assert result.returncode != 0
     assert (candidate.read_bytes(), staging[2].read_bytes()) == old
     assert events.read_text().splitlines() == ["copy:backup", "copy:write", "copy:restore"]
-    assert "写入失败" in result.stderr
+    assert "write failed" in result.stderr
     if command == "promote":
         receipt, = staging[1].glob("promotion-*.txt")
         assert receipt.read_text().endswith("RESULT=CONFIG_RESTORED_NO_RESTART\n")
@@ -340,8 +340,8 @@ def test_partial_copy_restore_failure_is_explicit_and_never_restarts(staging, co
     target = staging[2] if command == "promote" else staging[0].parent / "providers.candidate.yaml"
     assert target.read_text() == "partial write\n"
     assert events.read_text().splitlines() == ["copy:backup", "copy:write", "copy:restore"]
-    assert "恢复失败" in result.stderr
-    assert "状态未知" in result.stderr
+    assert "restore failed" in result.stderr
+    assert "state unknown" in result.stderr
     if command == "promote":
         receipt, = staging[1].glob("promotion-*.txt")
         assert receipt.read_text().endswith("RESULT=ROLLBACK_FAILED\n")
@@ -355,7 +355,7 @@ def test_automatic_restore_copy_failure_never_restarts_unknown_config(staging):
     assert events.read_text().splitlines() == [
         "copy:backup", "copy:write", "restart", "copy:restore",
     ]
-    assert "恢复失败" in result.stderr
+    assert "restore failed" in result.stderr
     receipt, = staging[1].glob("promotion-*.txt")
     assert receipt.read_text().endswith("RESULT=ROLLBACK_FAILED\n")
 
@@ -382,7 +382,7 @@ def test_manual_rollback_requires_copy_and_restart_success(staging, failure):
         assert result.returncode != 0
         assert staging[2].read_text() == "original\n"
         assert calls == ["copy:restore"]
-        assert "恢复失败" in result.stderr
+        assert "restore failed" in result.stderr
     elif failure == "restart":
         assert result.returncode != 0
         assert staging[2].read_text() == "older\n"

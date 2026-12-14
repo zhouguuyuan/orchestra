@@ -1,7 +1,7 @@
-"""基础层（IR / codec / 候选 / Rest / 会话 / 中间件 / 流式翻译）的契约测试。
+"""Foundation contracts: IR/codecs/candidates/REST/sessions/middleware/stream translation.
 
-这些测试**不**起 HTTP 进程：基础层是纯函数，必须能被直接喂 JSON 断言。
-跨协议的端到端行为另见 `test_gateway_translation.py`。
+These tests start no HTTP processes: feed JSON directly into pure foundation functions.
+For cross-protocol end-to-end behavior, see `test_gateway_translation.py`.
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _provider(**kw) -> ProviderSpec:
     return ProviderSpec(**base)
 
 
-# --------------------------------------------------------------------- 候选
+# --------------------------------------------------------------------- Candidates
 
 def test_outbound_native_when_protocol_matches():
     out = outbound_for(_provider(adapter="anthropic"), "anthropic")
@@ -42,7 +42,7 @@ def test_outbound_native_when_protocol_matches():
 
 
 def test_outbound_refuses_cross_protocol_by_default():
-    """默认不翻译：既有配置的路由结果不能因为升级而变化。"""
+    """Translation defaults off: upgrading must not change existing routing outcomes."""
     assert outbound_for(_provider(adapter="openai_compatible"), "anthropic") is None
 
 
@@ -52,7 +52,7 @@ def test_outbound_translates_when_enabled():
 
 
 def test_outbound_honors_declared_endpoint_even_for_native_protocol():
-    """protocols 里声明了 adapter 自身协议的入口时，配置必须生效而不是被忽略。"""
+    """Explicit protocols matching the adapter’s own protocol must be applied, not ignored."""
     out = outbound_for(
         _provider(
             adapter="openai_compatible",
@@ -73,7 +73,7 @@ def test_outbound_uses_native_endpoint_without_translation():
     assert out.base_url == "https://api.deepseek.com/anthropic"
 
 
-# --------------------------------------------------------------------- 会话
+# --------------------------------------------------------------------- Sessions
 
 def test_session_explicit_header_wins():
     body = {"metadata": {"user_id": "u1"}, "messages": []}
@@ -134,7 +134,7 @@ def test_rest_ignores_invalid_request():
     assert rest_for(400, text="messages: field required") is None
 
 
-# --------------------------------------------------------------------- 中间件
+# --------------------------------------------------------------------- Middleware
 
 def test_middleware_floor_and_isolation():
     class Boom:
@@ -154,10 +154,10 @@ def test_middleware_floor_and_isolation():
         {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}
     )
     out = chain.request(Context(), req)
-    assert out.max_tokens == 2048  # 坏钩子被跳过，后面的照常生效
+    assert out.max_tokens == 2048  # Skip the faulty hook; later hooks still apply.
 
 
-# --------------------------------------------------------------------- SSE 切帧
+# --------------------------------------------------------------------- SSE framing
 
 def test_sse_splitter_handles_split_frames_and_crlf():
     s = SSESplitter()
@@ -173,7 +173,7 @@ def test_sse_splitter_joins_multiline_data():
     assert s.feed(b"data: a\ndata: b\n\n") == ["a\nb"]
 
 
-# --------------------------------------------------------------------- 跨协议流式
+# --------------------------------------------------------------------- Cross-protocol streaming
 
 OPENAI_CHUNKS = [
     {"id": "c1", "object": "chat.completion.chunk", "model": "m",
@@ -199,12 +199,12 @@ def test_stream_translator_openai_to_anthropic():
     ) + b"data: [DONE]\n\n"
 
     frames = []
-    # 故意按 7 字节切，逼出跨帧缓冲
+    # Deliberately split into seven-byte chunks to exercise cross-frame buffering.
     for i in range(0, len(raw), 7):
         frames.extend(tr.feed(raw[i:i + 7]))
     frames.extend(tr.finish())
 
-    # 把渲染出来的 Anthropic 帧再解码回 IR，验证语义没丢
+    # Decode rendered Anthropic frames back to IR to check semantic preservation.
     collector = Collector()
     dec = codec_for("anthropic")
     for frame in frames:
@@ -248,7 +248,7 @@ def test_stream_translator_tool_call():
     assert calls[0].args == {"q": "x"}
 
 
-# --------------------------------------------------------------------- 请求翻译
+# --------------------------------------------------------------------- Request translation
 
 def test_anthropic_request_to_openai_body_keeps_tools_and_results():
     body = {
@@ -300,7 +300,7 @@ def test_openai_response_to_anthropic_body():
 
 
 def test_openai_two_tool_results_merge_into_one_anthropic_turn():
-    """Anthropic 要求 user/assistant 交替：并行工具结果必须并成一条 user。"""
+    """Anthropic user/assistant alternation requires parallel tool results merged into one user message."""
     body = {
         "model": "m",
         "messages": [
@@ -318,13 +318,13 @@ def test_openai_two_tool_results_merge_into_one_anthropic_turn():
     ireq = codec_for("openai").read(body)
     out = codec_for("anthropic").build(ireq, "m")
     users = [m for m in out["messages"] if m["role"] == "user"]
-    # 第一条是原始 user "go"；两个 tool 结果并成第二条 user
+    # First message is the original user "go"; both tool results merge into the second user message
     assert len(users) == 2
     assert [b["tool_use_id"] for b in users[-1]["content"]] == ["t1", "t2"]
 
 
 def test_stream_translator_parallel_tool_calls_keep_their_arguments():
-    """并行工具调用：参数按 index 归位，不能串到同一个块上（P1 回归）。"""
+    """Parallel tool arguments follow their index, never merge into one block: P1 regression."""
     chunks = [
         {"id": "c1", "object": "chat.completion.chunk", "model": "m",
          "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
@@ -365,7 +365,7 @@ def test_stream_translator_parallel_tool_calls_keep_their_arguments():
 
 
 def test_openai_renderer_keeps_start_usage():
-    """Anthropic 上游 → OpenAI 客户端：prompt/cache 不能恒为 0（P2 回归）。"""
+    """Anthropic upstream to OpenAI client must not lose prompt/cache counts: P2 regression."""
     from orchestra.core.protocols.openai import OpenAIStreamRenderer
 
     r = OpenAIStreamRenderer("m")
@@ -390,14 +390,14 @@ def test_openai_renderer_keeps_start_usage():
 
 
 def test_middleware_identity_hook_does_not_drop_events():
-    """只改请求的钩子必须原样放行事件（P3 回归）。"""
+    """Request-only hooks must pass events through unchanged: P3 regression."""
     chain = Chain([MaxTokensFloor(floor=2048)])
     ev = Event("text", text="hi")
     assert chain.event(Context(), ev) is ev
 
 
 def test_anthropic_build_keeps_tool_result_image_for_chat():
-    """tool_result 里的图片不能被静默丢掉（P5 回归）。"""
+    """Never silently drop images inside tool_result: P5 regression."""
     body = {
         "model": "m",
         "max_tokens": 10,
@@ -431,7 +431,7 @@ def test_bare_stop_does_not_override_tool_use():
     r = AnthropicStreamRenderer("alias")
     r.feed(Event("tool_start", id="t", name="f"))
     r.feed(Event("stop", stop="tool_use", text="tool_use"))
-    r.feed(Event("stop"))  # 裸 message_stop：不得覆盖已有 stop_reason
+    r.feed(Event("stop"))  # Bare message_stop must not overwrite an existing stop_reason.
     frames = b"".join(r.finish())
     assert b'"tool_use"' in frames
 
@@ -468,7 +468,7 @@ def test_ir_usage_maps_to_ledger_usage():
             u.cache_write_tokens) == (1, 2, 3, 4)
 
 
-# --------------------------------------------------------------------- 保真度
+# --------------------------------------------------------------------- Fidelity
 
 def test_fidelity_reports_thinking_and_cache_losses():
     from orchestra.core.fidelity import losses

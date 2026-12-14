@@ -1,4 +1,4 @@
-"""服务端搜索适配的协议、来源、约束与失败路径；禁止访问公网。"""
+"""Server-side search protocol, provenance, constraints and failures; no public network access."""
 import asyncio
 import json
 from pathlib import Path

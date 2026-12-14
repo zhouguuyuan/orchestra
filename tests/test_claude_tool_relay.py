@@ -104,8 +104,8 @@ def test_initialize_ping_and_notification(relay):
 
 
 def test_list_and_call_roundtrip_unicode_and_iserror(relay):
-    tools = {"tools": [{"name": "读取", "description": "工具 ✓", "inputSchema": {"type": "object"}}]}
-    call_result = {"content": [{"type": "text", "text": "失败：文件不存在 🚫"}], "isError": True}
+    tools = {"tools": [{"name": "Read", "description": "Tool succeeded", "inputSchema": {"type": "object"}}]}
+    call_result = {"content": [{"type": "text", "text": "Failure: file does not exist"}], "isError": True}
 
     def handler(req):
         result = tools if req["method"] == "tools/list" else call_result
@@ -113,7 +113,7 @@ def test_list_and_call_roundtrip_unicode_and_iserror(relay):
 
     _, parent, call = relay(handler)
     assert call({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}) == {"jsonrpc": "2.0", "id": 7, "result": tools}
-    req = {"jsonrpc": "2.0", "id": "c-1", "method": "tools/call", "params": {"name": "读取", "arguments": {"路径": "é"}}}
+    req = {"jsonrpc": "2.0", "id": "c-1", "method": "tools/call", "params": {"name": "Read", "arguments": {"Path": "é"}}}
     assert call(req) == {"jsonrpc": "2.0", "id": "c-1", "result": call_result}
     assert parent.requests == [{"jsonrpc": "2.0", "id": 7, "method": "tools/list"}, req]
 

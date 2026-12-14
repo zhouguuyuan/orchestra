@@ -1,4 +1,4 @@
-"""官方登录实现由 CliWeave 插件提供；不安装插件也可运行 HTTP 网关。"""
+"""CliWeave supplies official login; HTTP gateway operation does not require that plugin."""
 import sys
 from .native_plugin import module, MissingAuth, MissingAuthError
 

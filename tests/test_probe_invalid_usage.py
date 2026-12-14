@@ -1,4 +1,4 @@
-"""单渠道的坏 usage 不应吃掉整批探测，也不能导致已成功正文被账号重放。"""
+"""One channel’s invalid usage must not consume an entire probe batch or replay already successful output."""
 from __future__ import annotations
 
 import json
@@ -51,12 +51,12 @@ def test_json_probe_keeps_healthy_rows_and_unknown_usage_without_replay(
     monkeypatch.setattr(cli.httpx, "AsyncClient", client)
     ledger = tmp_path / "must-not-be-created.db"
     args = SimpleNamespace(provider=None, timeout=1, json=True, ledger=str(ledger))
-    assert cli.cmd_probe(args) == 0, "这里只判探测有正文，不把 usage 元数据当连接失败"
+    assert cli.cmd_probe(args) == 0, "Probe acceptance checks visible text; usage metadata is not a connection failure"
     rows = {row["provider"]: row for row in json.loads(capsys.readouterr().out)}
     assert set(rows) == {"bad", "good"}
     assert all(row["visible_text"] and row["status"] == 200 and row["error_class"] == "ok"
                for row in rows.values())
-    assert "费用未知" in rows["bad"]["note"]
+    assert "Cost unknown" in rows["bad"]["note"]
     assert "usage in=4 out=1" in rows["good"]["note"]
     assert len(calls) == 2 and not ledger.exists()
     if cpa:

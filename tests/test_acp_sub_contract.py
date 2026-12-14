@@ -1,4 +1,4 @@
-"""ACP 完成证据与进程真实退出码分别消费，不把 SIGTERM 本身当成功。"""
+"""Consume ACP completion evidence and real process exit separately; SIGTERM alone is not success."""
 import importlib.util
 import json
 from pathlib import Path
@@ -26,7 +26,7 @@ def test_protocol_success_keeps_actual_exit_and_passes_same_release_contract(fak
     value = acp_result(original, code)
     value["response"] = release.MARKER
     (cwd / "result.json").write_text(json.dumps(value))
-    result, exit_code, _ = run_external_sub(config, "只执行一次的任务", str(cwd))
+    result, exit_code, _ = run_external_sub(config, "Execute this task once only", str(cwd))
     assert exit_code == 0 and result["status"] == "success"
     assert result["native_exit_code"] == code
     assert result["served_model"] is None
@@ -48,7 +48,7 @@ def test_incomplete_or_forged_negative_exit_never_passes(fake, defect):
     value = {**acp_result(original), **defect, "response": release.MARKER}
     assert not native_task_completed(value)
     (cwd / "result.json").write_text(json.dumps(value))
-    result, code, _ = run_external_sub(config, "任务", str(cwd))
+    result, code, _ = run_external_sub(config, "task", str(cwd))
     assert code == 1 and result["status"] == "error"
     with pytest.raises(ValueError):
         release._check_result(result)

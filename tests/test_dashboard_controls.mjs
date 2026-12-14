@@ -143,8 +143,8 @@ test('initial checkbox state comes from GET /admin/providers', async () => {
   const html = app.container.innerHTML;
   assert.match(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
   assert.doesNotMatch(html, /data-provider-id="beta"[^>]*\bchecked\b/);
-  assert.match(html, /已停用/);
-  assert.match(html, /已启用/);
+  assert.match(html, /Disabled/);
+  assert.match(html, /Enabled/);
   assert.equal(app.putCalls().length, 0);
 });
 
@@ -170,9 +170,9 @@ test('checking a provider sends PUT disabled:true via encodeURIComponent(id)', a
 
   const html = app.container.innerHTML;
   assert.match(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
-  assert.match(html, /已停用/);
+  assert.match(html, /Disabled/);
   assert.doesNotMatch(html, /data-provider-id="alpha"[^>]*\bdisabled\b/);
-  assert.match(app.toast.innerText, /alpha 已停用/);
+  assert.match(app.toast.innerText, /alpha disabled/);
   assert.equal(app.toast.classList.contains('error'), false);
 });
 
@@ -195,8 +195,8 @@ test('unchecking a provider sends PUT disabled:false', async () => {
 
   const html = app.container.innerHTML;
   assert.doesNotMatch(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
-  assert.match(html, /已启用/);
-  assert.match(app.toast.innerText, /alpha 已恢复启用/);
+  assert.match(html, /Enabled/);
+  assert.match(app.toast.innerText, /alpha re-enabled/);
 });
 
 test('pending save disables the checkbox and polling cannot overwrite the selection', async () => {
@@ -217,7 +217,7 @@ test('pending save disables the checkbox and polling cannot overwrite the select
   assert.match(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
   assert.match(html, /data-provider-id="alpha"[^>]*\bdisabled\b/);
 
-  // 模拟 5 秒轮询：后端仍是旧状态 false，但 pending 选择必须保留
+  // Simulate 5-second polling: the backend still has the old false value, but the pending choice must be retained
   await vm.runInContext('loadAllData()', app.context);
   await flush();
 
@@ -232,7 +232,7 @@ test('pending save disables the checkbox and polling cannot overwrite the select
   html = app.container.innerHTML;
   assert.match(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
   assert.doesNotMatch(html, /data-provider-id="alpha"[^>]*\bdisabled\b/);
-  assert.match(app.toast.innerText, /alpha 已停用/);
+  assert.match(app.toast.innerText, /alpha disabled/);
 });
 
 test('non-2xx rolls back to the last confirmed state with an error toast', async () => {
@@ -247,9 +247,9 @@ test('non-2xx rolls back to the last confirmed state with an error toast', async
 
   const html = app.container.innerHTML;
   assert.doesNotMatch(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
-  assert.match(html, /已启用/);
-  assert.match(app.toast.innerText, /保存失败/);
-  assert.match(app.toast.innerText, /已回滚到上一次确认状态/);
+  assert.match(html, /Enabled/);
+  assert.match(app.toast.innerText, /save failed/);
+  assert.match(app.toast.innerText, /rolled back to the last confirmed state/);
   assert.equal(app.toast.classList.contains('error'), true);
 });
 
@@ -267,7 +267,7 @@ test('network failure rolls back and does not show a false success', async () =>
 
   const html = app.container.innerHTML;
   assert.doesNotMatch(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
-  assert.match(html, /已启用/);
+  assert.match(html, /Enabled/);
   assert.match(app.toast.innerText, /network down/);
   assert.equal(app.toast.classList.contains('error'), true);
 });
@@ -284,8 +284,8 @@ test('malformed success response is treated as failure and rolled back', async (
 
   const html = app.container.innerHTML;
   assert.doesNotMatch(html, /data-provider-id="alpha"[^>]*\bchecked\b/);
-  assert.match(html, /已启用/);
-  assert.match(app.toast.innerText, /响应格式错误/);
+  assert.match(html, /Enabled/);
+  assert.match(app.toast.innerText, /Malformed response/);
   assert.equal(app.toast.classList.contains('error'), true);
 });
 

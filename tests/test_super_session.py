@@ -1,4 +1,4 @@
-"""Super 渠道隔离与原生认证边界；只运行本地合成客户端，不调用模型。"""
+"""Super channel isolation and native authentication boundaries; local synthetic clients only, no model calls."""
 from __future__ import annotations
 
 import json
@@ -185,7 +185,7 @@ def test_enabled_bridge_default_super_connects_complete_pool(tmp_path, monkeypat
         execution_targets={"claude-pro": SimpleNamespace(channel="claude-official"),
                            "gpt": SimpleNamespace(channel="gateway")})
     monkeypatch.setattr(cli, "_load", lambda _: cfg)
-    monkeypatch.setattr(super_cli, "prepare_target_session", lambda *args: pytest.fail("不能只 exec 池首位"))
+    monkeypatch.setattr(super_cli, "prepare_target_session", lambda *args: pytest.fail("Do not exec only the first pool member"))
     assert cli.main(["super", "--cwd", str(tmp_path), "--gateway-url", "http://127.0.0.1:9", "--status"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["channel"] == "gateway" and result["requested_model"] == "agentos-superior"
@@ -227,8 +227,8 @@ def test_missing_client_and_bad_directory_are_actionable(tmp_path, monkeypatch, 
     monkeypatch.setenv("ORCHESTRA_HOME", str(tmp_path / "unregistered"))
     monkeypatch.setattr(super_cli.shutil, "which", lambda _: None)
     assert cli.main(["super", "--channel", "claude-official", "--cwd", str(tmp_path)]) == 2
-    assert "未找到官方 Claude Code" in capsys.readouterr().err
-    with pytest.raises(ValueError, match="项目目录"):
+    assert "Official Claude Code not found" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="project directory"):
         super_cli.prepare_session("gateway", str(tmp_path / "missing"))
 
 

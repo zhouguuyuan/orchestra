@@ -1,4 +1,4 @@
-"""发布只排除生产真实停用渠道；重新启用后旧排除证据必须失效。"""
+"""Release excludes only natively disabled production channels; reenablement invalidates old exclusion evidence."""
 import json
 
 import pytest

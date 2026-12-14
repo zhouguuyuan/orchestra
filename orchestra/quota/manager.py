@@ -1,14 +1,14 @@
-"""多窗口额度管理。
+"""Multi-window quota management.
 
-三条硬规则：
-  1. 一次请求要被放行，必须**每个窗口**都够（最紧约束决定健康度）。
-  2. 放行前先 reserve，拿到上游 usage 后 settle —— 并发下不超卖。
-  3. 读到的每个数都带 source/confidence；官方读数覆盖本地估计，但**不静默覆盖**。
-  4. 账本按**额度主体**记（`ProviderSpec.ledger_key`），⛔ 不按 provider id ——
-     同一个账号的多条协议腿（openai 腿 / anthropic 腿）共用**一份**上游额度，
-     分成两本账只会双双低估（见 pool.py 模块 docstring）。
-     ⚠️ 规则 3 的读写键也一并对齐，否则「官方精值」与「错误反推的封禁」会
-     各挂在一条腿上，另一条腿看不见。
+Hard rules:
+  1. Every window must have capacity before admitting a request; the tightest constraint determines health.
+  2. Reserve before admission, then settle with upstream usage, preventing concurrent overselling.
+  3. Every reading carries source/confidence; official readings override local estimates explicitly, never silently.
+  4. Ledger accounting follows the quota owner (`ProviderSpec.ledger_key`), never provider ID:
+     multiple protocol routes on one account share one upstream quota.
+     Separate ledgers would both underestimate usage (see pool.py module documentation).
+     Rule 3 uses the same owner keys for reads and writes; otherwise official values and
+     error-derived blocks attach to separate routes and become mutually invisible.
 """
 from __future__ import annotations
 
@@ -27,29 +27,29 @@ from .windows import window_bounds
 LEDGER_SOURCE = "local_ledger"
 OFFICIAL_SOURCE = "official_api"
 ERROR_SOURCE = "error_inference"
-# 声明了 `usage:` 的渠道，官方读数缺失/过期时的来源词。
-# ⛔ 此时**不退回本地账本**：实测本地「美元 ÷ 自填 limit」在两周窗上方向相反
-# （官方 weekly 29%/monthly 86% vs 本地 98.6%/49.3%），拿它当闸门正是本次事故的成因。
-# 该渠道按「无读数 ⇒ 不约束」处理，真耗尽由上游 429/402 兜住（见 can_reserve）。
+# Source label for channels declaring `usage:` when official readings are missing or stale.
+# Never fall back to local accounting here: observed local dollars/self-configured limit inverted two weekly/monthly windows
+# (official weekly 29%/monthly 86% versus local 98.6%/49.3%); using it as an admission gate caused the incident.
+# Missing readings do not constrain this channel; upstream 429/402 still handles real exhaustion (see can_reserve).
 UNKNOWN_SOURCE = "official_unavailable"
 
 
 def _unmetered_note(spec: ProviderSpec) -> str | None:
-    """没有额度窗口时，看板必须自报「为什么没有数」。有窗口 ⇒ None。
+    """Explain absent quota windows on the dashboard; return None when windows exist.
 
-    plan 与 payg 的理由不同，⛔ 不能共用一句话：plan 无窗口是**我们量不到**它的订阅额度
-    （Plus 按消息数计、报不出每 token 价），payg 无窗口是**它本来就没有额度窗**。
+    Plan and PAYG need different explanations: windowless Plan quota is unmeasured locally
+    (Plus may count messages without per-token prices); PAYG genuinely has no quota window.
     """
     if spec.windows:
         return None
     if spec.is_plan:
         return (
-            "未计量：该渠道不报额度读数 ⇒ 网关不保护它的额度"
-            "（headroom=1.0 是「没有读数」，⛔ 不是「额度充足」）"
+            "Unmetered: this channel supplies no quota readings, so the gateway does not protect its quota"
+            "(headroom=1.0 means no reading, not sufficient quota)"
         )
     if spec.is_free:
-        return "免费渠道：无额度窗口"
-    return "按量付费：无额度窗口，只有 control.payg 的钱闸"
+        return "Free channel: no quota windows"
+    return "Pay-as-you-go: no quota windows, only the control.payg spending gate"
 
 
 class QuotaManager:
@@ -61,25 +61,25 @@ class QuotaManager:
         stale_after_s: float = 1800.0,
     ) -> None:
         self.ledger = ledger
-        # 官方读数在场时，新会话准入的上限（percent）。见 can_reserve。
+        # New-session admission ceiling in percent when official readings exist; see can_reserve.
         self.admit_max_percent = admit_max_percent
         self.stale_after_s = stale_after_s
         self._specs: dict[str, ProviderSpec] = {}
-        # 账本键 -> 第一个认领它的 spec（只用来守口径，见 _claim_ledger）
+        # Ledger key -> first claiming spec, used only to enforce compatible accounting (see _claim_ledger)
         self._ledger_specs: dict[str, ProviderSpec] = {}
-        # (账本键, window) -> 官方精值覆盖
+        # (ledger key, window) -> official-value override
         self._official: dict[tuple[str, str], dict] = {}
         # Explicit CPA inventory/observation failures are not fake quota percentages.
         self._official_unavailable: dict[str, str] = {}
-        # (账本键, window) -> (until_ts, source)
-        # ⚠️ 是**账本键**不是 provider id：上游按账号封，不按协议入口封 ——
-        # 记在腿上会给另一条腿留一条通向已耗尽额度的路。
+        # (ledger key, window) -> (until_ts, source)
+        # Use ledger key, not provider ID: upstream blocks accounts rather than protocol endpoints.
+        # A route-local block would leave another route accessing the same exhausted quota.
         self._blocked: dict[tuple[str, str], tuple[float, str]] = {}
-        # provider -> 最近一次从响应头读到的 rate limit（与 plan 额度分开存）
-        # ⚠️ 这一份**按腿**（响应头是这条腿自己的 HTTP 响应给的），⛔ 不合并。
+        # provider -> Latest response-header rate limit, stored separately from Plan quota
+        # This value is per route because it comes from that route HTTP response; never merge it.
         self.rate_limits: dict[str, list[HeaderReading]] = {}
 
-    # ------------------------------------------------------------------ 注册
+    # ------------------------------------------------------------------ Registration
 
     def register(self, spec: ProviderSpec) -> None:
         self._specs[spec.id] = spec
@@ -88,13 +88,13 @@ class QuotaManager:
             self._official.setdefault((spec.ledger_key, w.name), {})
 
     def _claim_ledger(self, spec: ProviderSpec) -> None:
-        """认领账本键，并守住「一个账本键 = 一份额度、一套口径」。
+        """Claim a ledger key, enforcing one quota owner and accounting convention per key.
 
-        多条协议腿共用一本账，只在**同一份额度、同一套单位**下成立：
-          · `meter` 不同 ⇒ 两条腿记进去的数不同量纲，相加无意义；
-          · `windows` 不同 ⇒ 从窗口少的那条腿看过去，headroom 只按那几个窗口
-            算，账号显得比实际更健康。
-        两个都是**静默**错（不报错，只是数字偏大/偏小），所以在注册期拒掉。
+        Multiple protocol routes can share a ledger only for the same quota and units:
+          · `meter` differences make values dimensionally incompatible, so addition is meaningless;
+          · `windows` differences make routes with fewer windows calculate headroom over only those windows,
+            misrepresenting account health.
+        Both are silent numeric errors, so reject them at registration.
         """
         key = spec.ledger_key
         prev = self._ledger_specs.get(key)
@@ -102,11 +102,11 @@ class QuotaManager:
             self._ledger_specs[key] = spec
             return
         if prev.id == spec.id:
-            return  # 同一个 provider 被重复注册（如热重载）—— 与自己比，恒过
+            return  # Same provider registered again, e.g. reload; comparing it with itself always passes.
         if prev.meter != spec.meter or prev.windows != spec.windows:
             raise ValueError(
-                f"账本键 {key!r} 被 {prev.id!r} 与 {spec.id!r} 共用，但口径不同："
-                f"meter {prev.meter} vs {spec.meter}；"
+                f"Ledger key {key!r} is shared by {prev.id!r} and {spec.id!r} with incompatible accounting: "
+                f"meter {prev.meter} vs {spec.meter}; "
                 f"windows {[w.name for w in prev.windows]} vs "
                 f"{[w.name for w in spec.windows]}"
             )
@@ -114,7 +114,7 @@ class QuotaManager:
     def spec(self, provider_id: str) -> ProviderSpec:
         return self._specs[provider_id]
 
-    # ------------------------------------------------------------------ 读
+    # ------------------------------------------------------------------ Reading
 
     def snapshots(self, spec: ProviderSpec, now: float | None = None) -> list[QuotaSnapshot]:
         now = time.time() if now is None else now
@@ -125,17 +125,17 @@ class QuotaManager:
 
     def _snapshot(self, spec: ProviderSpec, w: WindowSpec, now: float) -> QuotaSnapshot:
         if spec.usage is not None:
-            # 声明了官方端点的渠道：这个窗口的读数**只由官方 percent 决定**，
-            # 本地账本不再参与（理由见 UNKNOWN_SOURCE 与 official.py 模块说明）。
+            # For declared official endpoints, only upstream percent determines this window reading;
+            # local accounting no longer participates (see UNKNOWN_SOURCE and official.py).
             return self._official_snapshot(spec, w, now)
 
         start, reset = window_bounds(w, now)
-        # 读写**一律**用账本键（同一个账号的多条协议腿共用一份额度，见模块 docstring 第 4 条）
+        # Always read/write the ledger key; protocol routes on one account share quota (rule 4 above).
         key = spec.ledger_key
         used = self.ledger.usage(key, start, max(reset, now), now)
         source, confidence = LEDGER_SOURCE, 0.6
 
-        # 官方精值覆盖（Anthropic/OpenAI 的 usage API 或供应商自报）
+        # Official-value override from Anthropic/OpenAI usage APIs or provider reports
         off = self._official.get((key, w.name)) or {}
         if off and off.get("reset_at", 0) > now:
             used = float(off["used"])
@@ -144,24 +144,24 @@ class QuotaManager:
                 off.get("confidence", 0.95)
             )
 
-        # 错误反推的封禁
+        # Error-derived block
         blocked = self._blocked.get((key, w.name))
         if blocked and blocked[0] > now:
             used = max(used, w.limit)
             reset = max(reset, blocked[0])
             source, confidence = blocked[1], 0.7
 
-        # 滚动窗：没有未来锚点，归零点只能由窗内最早那笔推出。
-        # 窗内一笔都没有 ⇒ 这个窗口**没有归零点**，记 None 而不是 now ——
-        # 记 now 会让看板印出 reset_in=0.0s，读起来像「马上要重置」。
+        # Rolling windows have no future anchor; derive reset only from the earliest entry still in the window.
+        # No entries means no reset time: store None rather than now,
+        # which would display reset_in=0.0s and misleadingly imply an imminent reset.
         reset_at: float | None = reset
         if w.mode == "rolling" and source == LEDGER_SOURCE:
             oldest = self.ledger.oldest_charge_ts(key, start, max(reset, now), now)
             reset_at = (oldest + w.seconds) if oldest is not None else None
 
         return QuotaSnapshot(
-            # ⚠️ 这里是**哪条腿**的读数（显示用），而 used/remaining 是那条腿所属
-            # **账号**的。同一个账号的两条腿会印出同一个用量 —— 那不是 bug。
+            # Reading identity is per route for display, but used/remaining belong to its account.
+            # Two routes on one account correctly show identical usage.
             provider=spec.id,
             window=w.name,
             limit=w.limit,
@@ -174,18 +174,18 @@ class QuotaManager:
     def _official_snapshot(
         self, spec: ProviderSpec, w: WindowSpec, now: float
     ) -> QuotaSnapshot:
-        """官方读数在场的窗口。三种情形：
+        """Windows with official readings have three cases:
 
-        · 读数在场（无论新旧）→ `used = percent/100 × limit`、`source=official_api`；
-          过期只在快照上标 `stale=True`，**不改变数值也不改变准入** —— 一份 30 分钟前
-          的官方 percent 仍是官方口径，比本地那本账更可信（刷新周期 5 分钟，
-          只有端点持续失败才会 stale）。
-        · 读数缺席 → `source=official_unavailable`、`used=0`（⇒ headroom=1.0 ⇒ 不约束）。
-          ⛔ 这里**故意不退回本地账本**：本地口径正是本次把 go2/go3 的「月窗还剩 86%」
-          判成 draining、把流量推去付费兜底的那一份。真耗尽由上游 429/402 兜住。
+        · Reading present, fresh or stale → `used = percent/100 × limit`、`source=official_api`;
+          mark staleness only on the snapshot `stale=True` without changing values or admission. A 30-minute-old
+          official percentage still uses upstream accounting and is more reliable than local estimates; refresh runs every five minutes,
+          so staleness requires continuing endpoint failure.
+        · Reading absent → `source=official_unavailable`、`used=0`(therefore headroom=1.0, without constraint).
+          Never fall back to local accounting: that accounting marked go2/go3 draining despite 86% monthly quota remaining,
+          pushing traffic to paid fallback. Real exhaustion remains enforced by upstream 429/402.
         """
         off = self._official.get((spec.ledger_key, w.name))
-        # register 的空占位没有任何观测，不能冒充官方已用 0%。
+        # Empty registration placeholders contain no observation and cannot claim official usage is 0%.
         if not off:
             return QuotaSnapshot(
                 provider=spec.id, window=w.name, limit=w.limit, used=0.0,
@@ -201,8 +201,8 @@ class QuotaManager:
         pct = max(0.0, min(100.0, float(off.get("percent") or 0.0)))
         reset_at = off.get("reset_at")
         if reset_at is not None and float(reset_at) <= now:
-            # 已经过去的归零点不是归零点（与滚动窗那条同一条纪律：宁可记 None，
-            # 也不要印一个 0s/负数出来让人读成「马上重置」）。
+            # A past reset time is no reset anchor; prefer None over zero/negative values
+            # that readers would interpret as an imminent reset.
             reset_at = None
         return QuotaSnapshot(
             provider=spec.id,
@@ -218,7 +218,7 @@ class QuotaManager:
         )
 
     def headroom(self, spec: ProviderSpec, now: float | None = None) -> float:
-        """最紧窗口的剩余比例 —— 5h 还剩 80% 但周额度只剩 10% 时，答案是 10%。"""
+        """Tightest-window remaining ratio: 80% in 5h but 10% weekly means 10%."""
         snaps = self.snapshots(spec, now)
         if not snaps:
             return 1.0
@@ -226,11 +226,11 @@ class QuotaManager:
 
     @staticmethod
     def _units(spec: ProviderSpec, estimate_tokens: float) -> float:
-        """预估 token ⇒ 额度单位。
+        """Estimated tokens → quota units.
 
-        **只此一处**换算。冻结、准入、无 usage 时的回退结算三条路径都必须
-        和 window.limit 同单位，分成两处写就会有一处漏掉 —— 实测漏掉的代价是
-        整个渠道静默不可用（见 MeterSpec.quote）。
+        Convert in this one place only. Reservations, admission and fallback settlement without usage
+        must all share window.limit units; duplicated conversion would omit a path,
+        silently making a channel unusable (see MeterSpec.quote).
         """
         return spec.meter.quote(estimate_tokens)
 
@@ -247,45 +247,45 @@ class QuotaManager:
         for w in spec.windows:
             snap = self._snapshot(spec, w, now)
             if spec.usage is not None:
-                # 官方口径的渠道：判据是**上游自己的 percent**，⛔ 不比 `need` ——
-                # `need` 是按本仓 meter 折算的美元估计，拿它和官方分母比大小，
-                # 等于把「单价取错一档」这类误差重新塞回闸门里（本次事故的成因之一）。
+                # Official channels use upstream percent, never compare `need` ——
+                # `need` because it is a local meter-derived dollar estimate, and comparing it with an official denominator
+                # reintroduces pricing-tier errors into admission (one cause of the incident).
                 if snap.source == UNKNOWN_SOURCE:
-                    continue          # 没有读数 ⇒ 不约束（见 _official_snapshot）
+                    continue          # Missing reading means unconstrained; see _official_snapshot.
                 if snap.official_percent is not None and (
                     snap.official_percent >= self.admit_max_percent
                 ):
                     return False, (
-                        f"window {w.name} 官方已用 {snap.official_percent:.0f}% "
-                        f"≥ 准入上限 {self.admit_max_percent:.0f}%"
+                        f"window {w.name} Official usage {snap.official_percent:.0f}% "
+                        f"≥ admission ceiling {self.admit_max_percent:.0f}%"
                         f" (source={snap.source}"
-                        + ("，stale" if snap.stale else "")
+                        + (",stale" if snap.stale else "")
                         + ")"
                     )
                 continue
             if snap.remaining < need:
                 return False, (
-                    f"window {w.name} 不足：remaining={snap.remaining:.4f} "
-                    f"< need={need:.4f}（预估 {amount:.0f} token）"
+                    f"window {w.name} insufficient: remaining={snap.remaining:.4f} "
+                    f"< need={need:.4f}(estimated {amount:.0f} token)"
                     f" (source={snap.source})"
                 )
         return True, "ok"
 
-    # ------------------------------------------------------------------ 写
+    # ------------------------------------------------------------------ Writing
 
     def reserve(self, spec: ProviderSpec, amount: float, ttl_s: float | None = None) -> str:
         self.ledger.purge_expired()
-        # 记在**账本键**上：settle 会从冻结行里把它读回来（见 Ledger.settle），
-        # 所以这里换了键，结算侧不用跟着改。
+        # Reserve under the ledger key; settle reads it from the reservation row (see Ledger.settle),
+        # so settlement needs no separate key change.
         return self.ledger.reserve(spec.ledger_key, self._units(spec, amount), ttl_s=ttl_s)
 
     def settle(
         self, rid: str, spec: ProviderSpec, usage: Usage | None, fallback_amount: float
     ) -> float:
-        """按实际 usage 结算；拿不到 usage 就用冻结时的估计值。
+        """Settle with actual usage; use the reservation estimate when usage is unavailable.
 
-        回退值也要过 `_units`：它和 amount() 一样落在额度单位上，
-        直接用原始 token 数会让「拿不到 usage」那一笔按 1e6 倍的量级入账。
+        Fallback estimates also pass through `_units` so they use the same quota units as amount();
+        raw token counts would otherwise overstate no-usage settlement by a factor of 1e6.
         """
         fallback = self._units(spec, fallback_amount)
         if usage is None or usage.total_tokens() == 0:
@@ -298,7 +298,7 @@ class QuotaManager:
     def release(self, rid: str) -> None:
         self.ledger.release(rid)
 
-    # ------------------------------------------------------------------ 外部读数注入
+    # ------------------------------------------------------------------ External readings
 
     def clear_official(self, ledger_key: str) -> None:
         """Replace a whole successful pool snapshot without retaining omitted windows."""
@@ -327,12 +327,12 @@ class QuotaManager:
         percent: float | None = None,
         fetched_at: float | None = None,
     ) -> None:
-        """注入官方精值。⛔ 第一个参数是**账本键**（`spec.ledger_key`），不是 provider id ——
-        上游的额度按账号给，从哪条腿问到的都是同一份额度。
+        """Inject official values. The first parameter is ledger key (`spec.ledger_key`), not provider ID:
+        upstream quota belongs to the account regardless of which route obtained it.
 
-        `percent` 是**上游原样给的百分比**（Optional Go 的 `/v1/usage` 只给这个）。
-        声明了 `usage:` 的渠道走 `_official_snapshot`，它只认 `percent`；
-        `limit/used` 那两个参数是给未声明 `usage:` 的旧式注入（测试夹具）用的。
+        `percent` is the upstream percentage as reported (Optional Go `/v1/usage` provides only this).
+        Channels declaring `usage:` use `_official_snapshot` which accepts only `percent`;
+        `limit/used` ; those two parameters are legacy injection for channels without `usage:` and their test fixtures.
         """
         self._official[(ledger_key, window)] = {
             "limit": limit,
@@ -348,7 +348,7 @@ class QuotaManager:
         self, ledger_key: str, window: str, until_ts: float,
         source: str = ERROR_SOURCE,
     ) -> None:
-        """把「这个窗口已耗尽」记到**账号**上（不是记到这条腿上）。"""
+        """Record exhausted windows against the account, not the protocol route."""
         cur = self._blocked.get((ledger_key, window))
         if cur is None or until_ts > cur[0]:
             self._blocked[(ledger_key, window)] = (until_ts, source)
@@ -357,10 +357,10 @@ class QuotaManager:
         self._blocked.pop((ledger_key, window), None)
 
     def apply_headers(self, spec: ProviderSpec, headers: dict[str, str]) -> list[HeaderReading]:
-        """记录**限流**读数。
+        """Record rate-limit readings.
 
-        ⚠️ 这些是 rate limit（每分钟/每分钟 token），**不是** plan 的 5h/周/月额度；
-        两者不可互相冒充，所以单独存在 rate_limits 里，不写进 plan 窗口。
+        These are per-minute request/token rate limits, not Plan 5h/weekly/monthly quotas;
+        keep them separate in rate_limits instead of writing them into Plan windows.
         """
         reads = parse_rate_limit_headers(headers)
         if reads:
@@ -368,13 +368,13 @@ class QuotaManager:
         return reads
 
     def dashboard(self, now: float | None = None) -> dict:
-        """机器现算的额度看板 —— 这是「额度初步检测」的读数出口。
+        """Machine-calculated quota dashboard, the readout endpoint for initial quota detection.
 
-        ⛔ 这几个金额字段**不在这里取整**。窗口的单位由渠道的 meter 决定，
-        配了真实单价时就是美元，而一次真实调用的花费是 1e-5~1e-3 量级：
-        在 `round(x, 3)` 下它们全部印成 `0.0`，剩余额度永远显示 100%，
-        直到某一步突然掉下去 —— 一个「一直满、然后突然不满」的看板
-        等于没有看板。取整属于**给人看的那一层**（CLI 打印），不属于机器读数。
+        Never round these monetary fields here. Window units follow the configured meter,
+        and real prices yield dollars with per-call costs around 1e-5–1e-3.
+        With `round(x, 3)` all values display as `0.0` and remaining quota stays at 100%,
+        until it suddenly drops. A dashboard permanently full until a sudden drop
+        is not useful. Human-facing CLI formatting may round; machine readings must not.
         """
         now = time.time() if now is None else now
         out: dict[str, dict] = {}
@@ -384,10 +384,10 @@ class QuotaManager:
                 "billing": spec.billing,
                 "cache_domain": spec.cache_domain,
                 "headroom": self.headroom(spec, now),
-                # ⚠️ `metered=False` 是**必须印出来**的：没有额度窗口的渠道
-                # （典型是 CPA/Plus —— 上游按消息数计、不报每 token 价，本仓建不出
-                # 窗口）headroom 恒为 1.0，与「额度充足」**逐字相同**。
-                # 不标出来，读的人会把「没有读数」当成「还有额度」。
+                # ⚠️ `metered=False` must be displayed: windowless channels
+                # (typically CPA/Plus, whose upstream counts messages without per-token prices, preventing local
+                # quota windows) always have headroom=1.0, numerically identical to sufficient quota.
+                # Without this marker, readers would mistake missing readings for available quota.
                 "metered": bool(spec.windows),
                 "note": _unmetered_note(spec),
                 "windows": [
@@ -397,15 +397,15 @@ class QuotaManager:
                         "used": s.used,
                         "remaining": s.remaining,
                         "headroom": s.headroom,
-                        # None = 此刻没有归零点（空滚动窗），⛔ 不是 0
+                        # None means no reset anchor now, e.g. an empty rolling window, never zero.
                         "reset_in_s": (
                             None if s.reset_at is None
                             else round(max(0.0, s.reset_at - now), 1)
                         ),
                         "source": s.source,
                         "confidence": s.confidence,
-                        # 官方原样的百分比（⛔ 不是 used/limit 回推的那个数）。
-                        # None 且 source=official_unavailable ⇒ 此刻没有官方读数。
+                        # Upstream percentage verbatim, never a percentage derived from used/limit.
+                        # None with source=official_unavailable means no official reading currently exists.
                         "official_percent": s.official_percent,
                         "fetched_at": s.fetched_at,
                         "fetched_age_s": (

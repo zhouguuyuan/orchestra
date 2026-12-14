@@ -1,7 +1,7 @@
-# 第三方与来源说明
+# Third-party and provenance notices
 
-本仓是从 PraxisMesh 公开源码拆分的可选插件；保留原 MIT 版权声明，不携带旧 Git 历史、部署凭据、会话、账号库或下载的第三方源码树。自有代码依根目录 LICENSE 使用 MIT 授权。
+This repository is an optional plugin split out of the public PraxisMesh source. It retains the original MIT copyright notice and carries no old Git history, deployment credentials, sessions, account databases, or downloaded third-party source trees. Owned code is licensed under MIT per the root LICENSE.
 
-FastAPI、Uvicorn、HTTPX、PyYAML、setuptools、pytest 和 Playwright 作为外部依赖安装，不由本仓 MIT 重新授权；其许可证以对应发行包为准。PraxisMesh 为可选宿主依赖。SeatMux、CPA 与官方客户端都是外部集成，不在本仓 vendoring；使用时另行遵守其许可证、服务条款、认证与权限要求。
+FastAPI, Uvicorn, HTTPX, PyYAML, setuptools, pytest, and Playwright are installed as external dependencies and are not relicensed under this repository's MIT license; their licenses are those of the corresponding distributions. PraxisMesh is an optional host dependency. SeatMux, CPA, and official clients are external integrations that are not vendored here; using them remains subject to their own licenses, terms of service, authentication, and permission requirements.
 
-协议与分层参考记录见 docs/magpie-refactor.md；参考设计不表示捆绑第三方实现。新增外部代码须保留实际版权与兼容许可证，不能把未知来源代码重新标为 MIT。
+Protocol and layering reference notes are recorded in docs/magpie-refactor.md; a reference design does not mean a third-party implementation is bundled. New external code must retain its actual copyright and a compatible license; code of unknown origin must never be relabeled as MIT.

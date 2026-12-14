@@ -1,4 +1,4 @@
-"""部署接线的唯一字段定义；只合并路由，不修改权限或原生登录文件。"""
+"""Single source of deployment-wiring fields; merge routing only, not permissions or native login files."""
 from __future__ import annotations
 
 import fcntl
@@ -32,7 +32,7 @@ def available_pools(cfg):
 
 def merged_settings(settings, state):
     if not isinstance(settings, dict) or not isinstance(settings.get("env", {}), dict):
-        raise ConfigError("Claude Code settings.json 及 env 必须是对象；保留原文件")
+        raise ConfigError("Claude Code settings.json and env must be objects; original file retained")
     binding = dict(_ROUTE_RESET)
     binding.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{state['port']}",
                    ANTHROPIC_API_KEY="", ANTHROPIC_AUTH_TOKEN="local-gateway",
@@ -46,14 +46,14 @@ def merged_settings(settings, state):
     for key in ("NO_PROXY", "no_proxy"):
         bypass = env.get(key, os.environ.get(key, ""))
         if not isinstance(bypass, str):
-            raise ConfigError(f"Claude Code env.{key} 必须是字符串；保留原文件")
+            raise ConfigError(f"Claude Code env.{key} must be a string; original file retained")
         env[key] = ",".join(dict.fromkeys(
             ["127.0.0.1", "localhost", "::1"] + [item.strip() for item in bypass.split(",") if item.strip()]))
     return {**settings, "env": env, "apiKeyHelper": "", "customHeadersHelper": ""}
 
 
 def inspect_claude_settings(cfg, state):
-    """只读诊断仅返回键名，不返回认证值或用户配置正文。"""
+    """Read-only diagnostics return key names, never authentication values or configuration contents."""
     from .service import _regular
 
     mode = client_mode(state)
@@ -106,7 +106,7 @@ def sync_claude_settings(home, state):
             backup = backups / ("claude-settings-" + uuid.uuid4().hex + ".json")
             _atomic_write(backup, original)
         if (path.read_text() if path.exists() else None) != original:
-            raise ConfigError("Claude Code settings.json 已并发修改；保留当前文件，请重新执行部署命令")
+            raise ConfigError("Claude Code settings.json changed concurrently; current file retained, rerun deployment explicitly")
         _atomic_write(path, json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
         if backup is not None:
             result["backup"] = str(backup)

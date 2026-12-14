@@ -1,4 +1,4 @@
-"""配置账户 -> 官方额度 -> selector -> 实际 wire model，全部使用假 CPA。"""
+"""Configured account -> Official quota -> selector -> Actual wire model; fake CPA only."""
 import asyncio
 import json
 import time
@@ -61,7 +61,7 @@ class Cpa:
                     }}})
             return httpx.Response(200, json={"files": files})
         if req.url.path.endswith("api-call"):
-            pytest.fail("健康且新鲜的被动读数不应触发额外账户探测")
+            pytest.fail("Fresh healthy passive readings must not trigger another account probe")
         model = json.loads(req.content)["model"]
         self.calls.append(model)
         if self.fail_alpha and model.startswith("alpha/"):
@@ -84,7 +84,7 @@ def test_exhausted_binding_moves_to_healthy_account_and_stays(tmp_path, monkeypa
         async with httpx.AsyncClient(transport=httpx.MockTransport(fake)) as client:
             gw = Gateway(cfg, tmp_path / "ledger.db", client=client, retry_backoff_s=0)
             try:
-                # 用真实请求建立旧绑定，再注入最新官方耗尽观测。
+                # Establish the old binding with an actual request, then inject the latest official exhaustion reading.
                 initial = await gw.handle("anthropic", body(), {"x-session-id": "old-session"})
                 assert initial.status == 200
                 assert fake.calls == ["alpha/gpt-test"]

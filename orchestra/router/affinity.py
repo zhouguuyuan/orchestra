@@ -1,8 +1,8 @@
-"""会话粘滞：一个 agent session 尽量一直落在同一个 cache domain。
+"""Session affinity: retain one cache domain for an Agent session when possible.
 
-为什么不是 request-level 负载均衡：
-一个长 session 的 prefix 可能有 100k token 已在缓存里，切一次账号就是一次
-cache miss。因此健康的首选绑定保持粘滞；有序池的降级绑定允许在首选恢复后回切。
+Unlike request-level balancing,
+a long session may cache a 100k-token prefix; changing accounts forces
+cache misses. Preserve healthy preferred bindings; ordered-pool fallback may return after preferred recovery.
 """
 from __future__ import annotations
 
@@ -17,15 +17,15 @@ class Binding:
     cache_domain: str
     model: str
     bound_at: float
-    # 绑定时落在有序池非首位；恢复后可回切。不因重排修改已有绑定的标记。
+    # Bound to a nonfirst ordered-pool target; allow recovery without rewriting this marker on pool reorder.
     degraded: bool = False
-    # 降级链的开始时刻（epoch 秒）；恢复成非降级时清空。降级链继续降级时沿用，
-    # 留作链审计；本级驻留时钟已改用 bound_at。
+    # Fallback-chain start epoch; clear on preferred recovery, retain across further fallback
+    # for chain provenance. Per-tier dwell now uses bound_at.
     degraded_since: float | None = None
-    # 上次执行 recovery 检查的时刻（epoch 秒）。首次满 dwell 立即允许检查（None）；
-    # 检查失败后按 recovery_check_interval_s 节流。
+    # Last recovery-check epoch; None permits the first check immediately after dwell,
+    # then failed checks are throttled by recovery_check_interval_s.
     last_recovery_check_at: float | None = None
-    # 真实调用失败后不再享有粘滞/驻留；保留原绑定以追踪换腿，而非删除审计链。
+    # Actual call failure removes affinity/dwell privilege but retains binding for transition provenance.
     failed: bool = False
 
     @property
@@ -39,9 +39,9 @@ _SEP = "\x00"
 
 
 def scope_key(session_id: str, alias: str | None = None) -> str:
-    """按会话 × 入口别名隔离绑定，防止相同 session 的不同池互相覆盖。
+    """Scope bindings by session*entry alias so different pools do not overwrite one another.
 
-    不假定 Super/Sub 必然共用 session；不传 alias 时保留旧的裸键调用。
+    Super/Sub need not share sessions; omitted aliases retain legacy bare keys.
     """
     if not alias:
         return session_id
@@ -72,7 +72,7 @@ class AffinityStore:
              *, degraded: bool = False,
              degraded_since: float | None = None,
              last_recovery_check_at: float | None = None) -> Binding:
-        """落绑。`degraded_since` 由路由按降级链计算；非降级绑定应传 None。"""
+        """Bind. `degraded_since` is computed by routing from the fallback chain; preferred bindings pass None."""
         b = Binding(
             session_id=session_id,
             provider_id=provider_id,
@@ -88,17 +88,17 @@ class AffinityStore:
 
     def rebind(self, session_id: str, provider_id: str, cache_domain: str,
                model: str, now: float | None = None) -> Binding:
-        """切换 provider —— 这是一次「付 cache miss 的代价」，要点名记录下来。"""
+        """Record provider transitions explicitly because they incur cache-miss costs."""
         return self.bind(session_id, provider_id, cache_domain, model, now)
 
     def invalidate_provider(self, provider_id: str) -> None:
-        """与 provider 级故障作用域一致：所有相关绑定转入重新择路状态。"""
+        """Match provider-level failure scope, returning all affected bindings to route selection."""
         for binding in self._binds.values():
             if binding.provider_id == provider_id:
                 binding.failed = True
 
     def _purge_expired(self, now: float) -> None:
-        # 复用择路查询的 TTL 判定；观测不续期，也不丢弃尚未过期的失败链。
+        # Reuse selection-query TTL logic; observation neither renews nor discards unexpired failure chains.
         for key in list(self._binds):
             self.get(key, now)
 
@@ -115,8 +115,8 @@ class AffinityStore:
         self._purge_expired(now)
         return [
             {
-                # 键里带着入口别名（`<alias>\x00<session>`）；对外的 session_id
-                # 仍只报会话本身，别名单独一列，⛔ 不把内部键当成会话 id 暴露。
+                # Internal keys contain entry aliases (`<alias>\x00<session>`); public session_id
+                # still identifies only the session, with alias separate; never expose internal keys as session IDs.
                 "session_id": _display(b.session_id),
                 "alias": (
                     b.session_id.rsplit(_SEP, 1)[0]

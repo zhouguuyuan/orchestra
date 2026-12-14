@@ -1,4 +1,4 @@
-"""Gemini CLI 原生接线：合成进程、真实CLI分派与候选API，无真实认证/模型请求。"""
+"""Native Gemini CLI wiring: synthetic processes, real CLI dispatch and candidate API; no real auth/models."""
 import asyncio
 import io
 import json
@@ -54,7 +54,7 @@ def test_session_and_super_preserve_native_configuration_without_claiming_auth(t
     assert gemini_arguments(session, prompt='--unsafe-looking text') == ['--prompt-interactive=--unsafe-looking text']
     assert gemini_arguments(session, print_mode=True, prompt='hello', resume='latest') == [
         '--resume=latest', '--output-format', 'json', '--prompt=hello']
-    with pytest.raises(ValueError, match='认证'):
+    with pytest.raises(ValueError, match='authentication'):
         gemini_arguments(session, login=True)
     with pytest.raises(ValueError, match='resume'):
         gemini_arguments(session, resume='x\n--yolo')
@@ -71,7 +71,7 @@ def test_session_and_super_preserve_native_configuration_without_claiming_auth(t
 
 def test_direct_task_uses_stdin_default_model_and_native_json_without_gateway(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('ORCHESTRA_HOME', str(tmp_path / 'unregistered'))
-    monkeypatch.setattr('orchestra.service.gateway_url', lambda *a: pytest.fail('原生任务不能解析 HTTP 网关'))
+    monkeypatch.setattr('orchestra.service.gateway_url', lambda *a: pytest.fail('Native tasks must not resolve an HTTP gateway'))
     monkeypatch.setenv('GEMINI_MODEL', 'configured-model')
     monkeypatch.setenv('CLAUDECODE', '1')
     fake_gemini(tmp_path, monkeypatch, '''import json,os,sys

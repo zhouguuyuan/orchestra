@@ -1,7 +1,7 @@
-"""测试夹具：起真实进程的假上游。
+"""Test fixtures: fake upstreams running as real processes.
 
-E2E 必须打**真的 HTTP**，不能把上游 mock 在内存里 —— 否则「首包之前能切」
-「429 头解析」「SSE usage 结算」这些真正会出问题的地方全都测不到。
+E2E must use real HTTP rather than in-memory upstream mocks; otherwise pre-first-byte failover,
+429 header parsing and SSE usage settlement are not exercised where they can actually fail.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def registered_service(tmp_path, monkeypatch):
-    """默认端点测试只消费本次登记，不读取宿主服务或旧网关。"""
+    """Default endpoint tests consume only this test’s registration, never host services or a legacy gateway."""
     import json
 
     home = tmp_path / "orchestra-instance"
@@ -67,7 +67,7 @@ class MockUpstream:
             return json.loads(r.read())
 
     def set_fail_mode(self, mode: str = "none") -> None:
-        """运行期改判词 —— 「上游先坏、后来好了」只能靠这个入口摆出来。"""
+        """Change the runtime verdict: this entrypoint models an upstream failing and later recovering."""
         req = urllib.request.Request(
             f"{self.base_url}/_mock/fail?mode={mode}", method="POST", data=b""
         )
@@ -115,19 +115,19 @@ def _wait_ready(mu: MockUpstream, timeout_s: float = 30.0) -> None:
     while time.time() < deadline:
         if mu.proc.poll() is not None:
             err = mu.proc.stderr.read().decode("utf-8", "replace") if mu.proc.stderr else ""
-            raise RuntimeError(f"假上游 {mu.name} 启动即退出：\n{err[-2000:]}")
+            raise RuntimeError(f"Fake upstream {mu.name} exited during startup:\n {err[-2000:]}")
         try:
             urllib.request.urlopen(f"{mu.base_url}/_mock/stats", timeout=1).read()
             return
         except Exception as exc:  # noqa: BLE001
             last = exc
             time.sleep(0.15)
-    raise RuntimeError(f"假上游 {mu.name} 未在 {timeout_s}s 内就绪：{last}")
+    raise RuntimeError(f"Fake upstream {mu.name} was not ready within {timeout_s} seconds: {last}")
 
 
 @pytest.fixture(scope="session", autouse=True)
 def mock_keys():
-    """假上游不校验 key，但网关侧必须有一个非空值才会发请求。"""
+    """The fake upstream ignores keys, but the Gateway requires a nonempty value before sending."""
     for name in ("MOCK_KEY_PLAN_A", "MOCK_KEY_PLAN_B", "MOCK_KEY_PLAN_C",
                  "MOCK_KEY_PAYG", "MOCK_KEY_A", "MOCK_KEY_B"):
         os.environ.setdefault(name, "sk-mock-test")

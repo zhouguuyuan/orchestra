@@ -1,4 +1,4 @@
-"""非有限官方读数不得变成满额账号；只解析合成材料。"""
+"""Nonfinite official readings must not become full-quota accounts; synthetic parsing only."""
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +46,7 @@ def test_bad_account_cannot_outvote_a_real_low_balance_account(bad):
 
 @pytest.mark.parametrize("bad", _NUMERIC_BAD)
 def test_shared_expiration_parser_rejects_nonfinite_epoch(bad):
-    with pytest.raises(ValueError, match="有限"):
+    with pytest.raises(ValueError, match="finite"):
         parse_moment(bad)
 
 

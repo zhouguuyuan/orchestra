@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# 只读 CPA Codex 5h / 周 quota 信号探针。
+# Read-only CPA Codex five-hour/weekly quota signal probe.
 #
-# CPA Management API 已在本机启用；它的 GET /v0/management/auth-files 返回缓存的
-# Codex OAuth quota signals。此 GET 不发推理请求，不会启动「首次调用才开始计时」的窗口。
+# Requires a local CPA Management API; GET /v0/management/auth-files returns cached
+# Codex OAuth quota signals without inference or starting first-call-triggered quota windows.
 #
 #   bash scripts/cpa_quota_probe.sh
 #
-# 输出严格限制为 observed_at、primary/secondary 已用百分比、窗口分钟数与 reset 时刻；
-# ⛔ 不打印或落盘完整 auth-files 响应（其中可能含凭据）。
+# Limit output to observed_at, primary/secondary usage percentages, window minutes and reset times.
+# Never print or persist complete auth-files responses, which may contain credentials.
 set -euo pipefail
 
 KEYFILE="${KEYFILE:-$HOME/.cli-proxy-api/.management-key}"
 BASE="${BASE:-http://127.0.0.1:8317}"
 
-[ -s "$KEYFILE" ] || { printf '找不到 Management API key 文件：%s\n' "$KEYFILE" >&2; exit 2; }
+[ -s "$KEYFILE" ] || { printf 'Management API key file not found: %s\n' "$KEYFILE" >&2; exit 2; }
 KEY="$(<"$KEYFILE")"
 
 curl -fsS -m 10 --noproxy '*' \
@@ -24,7 +24,7 @@ import json, sys
 payload = json.load(sys.stdin)
 files = payload.get("files")
 if not isinstance(files, list):
-    raise SystemExit("CPA 响应缺少 files 列表")
+    raise SystemExit("CPA response requires a files list")
 found = 0
 seen = set()
 for file in files:
@@ -58,5 +58,5 @@ for file in files:
               "reset_at=", signals.get("X-Codex-Secondary-Reset-At"))
         found += 1
 if not found:
-    raise SystemExit("没有 Codex primary/secondary quota signals")
+    raise SystemExit("No Codex primary/secondary quota signals")
 '

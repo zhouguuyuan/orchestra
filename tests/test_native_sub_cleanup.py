@@ -1,4 +1,4 @@
-"""正常 CLI 退出后的自有进程组回归；只运行本地合成 Python 进程。"""
+"""Owned-group regression after normal CLI exit; local synthetic Python only."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from orchestra import sub_executor as sub
 from orchestra.targets import ExecutionTarget
 
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="检查本测试拥有的 /proc 状态")
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Inspect only this test’s owned /proc state")
 _TARGET = ExecutionTarget("synthetic", "claude_code", "cpa", "test-model", "auto", "provider",
                           "provider", ("messages",), "agentos-target-synthetic")
 _SUCCESS = {"result": "local artifact", "subtype": "success", "is_error": False,
@@ -73,16 +73,16 @@ def test_normal_exit_cleans_closed_stdio_descendants(tmp_path, monkeypatch, payl
     try:
         result, code, _ = sub.run_target(_TARGET, None, "local fixture", str(tmp_path), 5)
         pid = int((tmp_path / "child.ready").read_text())
-        assert code == 1, "组长退出零不能掩盖本次后台后代"
+        assert code == 1, "Zero leader exit must not hide this test’s background descendants"
         assert result["status"] == "error" and result["error"]["code"] == error
-        assert result["native_exit_code"] == 0, "保留真实组长退出码，不伪造进程失败码"
+        assert result["native_exit_code"] == 0, "Preserve actual leader exit rather than inventing a process error code"
         assert result["descendants_at_exit"] is True
         if error == "permission_denied":
             assert result["permission_denials"] == [{"tool_name": "Read"}]
         deadline = time.monotonic() + 2
         while _running(pid) and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert not _running(pid), "本测试的后台后代仍在运行"
+        assert not _running(pid), "This test’s background descendant is still running"
     finally:
         for process in owned:
             try:

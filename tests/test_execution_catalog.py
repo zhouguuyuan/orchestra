@@ -1,4 +1,4 @@
-"""公开目录必须与运行配置同源，发现不能冒充认证或实际执行。"""
+"""Public catalogs must share runtime-configuration provenance; discovery is not authentication/execution proof."""
 import asyncio
 import io
 import json
@@ -132,7 +132,7 @@ def test_selected_catalog_id_enters_exactly_one_executor_even_when_permission_de
                      '--gateway-url', 'http://127.0.0.1:8013']) == 1
     assert invoked == [(selected['id'], 'synthetic task', 'http://127.0.0.1:8013')]
     assert json.loads(capsys.readouterr().out)['error']['code'] == 'permission_denied'
-    # 原始模型名不是目标 ID，不默认为同模型的第一个目标。
+    # Raw model names are not target IDs; never default to the first same-model target.
     assert cli.main(['sub', '--config', str(path), '--model', selected['model'], '--cwd', str(tmp_path)]) == 2
     assert len(invoked) == 1
 

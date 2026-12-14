@@ -1,15 +1,15 @@
-"""IR 层的工具交换不变式（跨协议共用）。
+"""IR tool-exchange invariants shared across protocols.
 
-两条协议对「工具调用 ↔ 工具结果」的配对要求不同，但**语义**相同：
+Pairing requirements differ on the wire, but semantics are the same:
 
-1. 每个 `tool_call` 的 `id` 至多有一条 `tool_result` 与它配对；
-2. `tool_result` 的 `call_id` 必须指向**前面**出现过的 `tool_call`；
-3. 没有配对调用的结果（历史被裁剪、客户端重放）不能原样发出去 ——
-   OpenAI 会以 `Invalid parameter: tool_call_id` 拒绝，Anthropic 会 400。
-4. Anthropic 的工具 id 只接受 `[A-Za-z0-9_-]`；OpenAI 侧可能出现 `|`、`:`、`#`。
-   需要**可逆**编码：发出去时编码，收回来的同值还能解回原 id。
+1. Each `tool_call` with `id` pairs with at most one `tool_result` ;
+2. `tool_result` with `call_id` must reference a preceding `tool_call`;
+3. Never forward orphan results from trimmed history or client replay unchanged:
+   OpenAI rejects them with `Invalid parameter: tool_call_id` and Anthropic returns 400.
+4. Anthropic tool IDs accept only `[A-Za-z0-9_-]`; OpenAI may use `|`、`:`、`#`.
+   and therefore requires reversible encoding: encode outbound and recover the original on return.
 
-⛔ `repair()` 只在**翻译路径**上调用。同协议直通必须逐字节保留客户端的原请求。
+⛔ `repair()` Use only on translation paths. Same-protocol passthrough preserves client request bytes.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def is_safe_id(value: str) -> bool:
 
 
 def to_anthropic_id(value: str) -> str:
-    """OpenAI 风格的 id → Anthropic 可接受的 id（可逆）。"""
+    """OpenAI-style ID to a reversibly encoded Anthropic-compatible ID."""
     if not value or is_safe_id(value) and not value.startswith(_ENCODED_PREFIX):
         return value
     raw = base64.urlsafe_b64encode(value.encode("utf-8")).decode("ascii").rstrip("=")
@@ -36,7 +36,7 @@ def to_anthropic_id(value: str) -> str:
 
 
 def from_anthropic_id(value: str) -> str:
-    """`to_anthropic_id` 的逆操作；解不开就原样返回。"""
+    """`to_anthropic_id` inverse; retain the original if decoding fails."""
     if not value or not value.startswith(_ENCODED_PREFIX):
         return value
     body = value[len(_ENCODED_PREFIX):]
@@ -47,9 +47,9 @@ def from_anthropic_id(value: str) -> str:
 
 
 def repair(messages: list[Message]) -> tuple[list[Message], list[str]]:
-    """修正配对：丢弃孤儿/重复的 tool_result，返回 (新消息, 丢弃记录)。
+    """Repair pairing: discard orphan/duplicate tool_result blocks; return new messages and drop records.
 
-    不重建缺失的结果 —— 那是客户端的事；伪造一个「工具没返回」比 400 更糟。
+    Never synthesize missing results; the client owns them. Invented tool output is worse than 400.
     """
     calls: set[str] = set()
     seen_results: set[str] = set()
@@ -82,7 +82,7 @@ def repair(messages: list[Message]) -> tuple[list[Message], list[str]]:
 
 
 def sanitize_ids(messages: list[Message]) -> list[Message]:
-    """把工具 id 编码成 Anthropic 可接受的形式（只改 id，不改内容）。"""
+    """Encode tool IDs for Anthropic, changing IDs only, never content."""
     out: list[Message] = []
     for msg in messages:
         parts: list[Part] = []

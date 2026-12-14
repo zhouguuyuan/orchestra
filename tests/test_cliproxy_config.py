@@ -1,6 +1,6 @@
-"""可選 CPA 路由配置契約測試。
+"""Optional CPA routing configuration contract tests.
 
-只使用 fixture 假 key / 假檔名，不讀取任何生產或候選 YAML。
+Synthetic keys and filenames only; never read production or candidate YAML.
 """
 from __future__ import annotations
 
@@ -131,12 +131,12 @@ def test_cpa_antigravity_requires_management_credential_ref(tmp_path):
 
 
 def test_cpa_antigravity_requires_exactly_one_model(tmp_path):
-    """usage 账本按 provider ledger_key 记，不是模型维度。
+    """usage is recorded by provider ledger_key, not by model.
 
-    多模型时 refresh 只能采 next(iter(models))，另一个模型会静默复用错模型的
-    余量 ⇒ 载入期必须拒绝，并提示拆成同 group 的独立模型 provider。
+    With multiple models, refresh samples only next(iter(models)), and another model would silently
+    reuse its remaining quota. Reject this during loading and require separate single-model providers in the same group.
     """
-    with pytest.raises(ConfigError, match="恰好 1 个 model"):
+    with pytest.raises(ConfigError, match="exactly 1 model"):
         _load(
             tmp_path,
             {
@@ -150,10 +150,10 @@ def test_cpa_antigravity_requires_exactly_one_model(tmp_path):
 
 
 def test_multi_model_still_allowed_without_cpa_usage(tmp_path):
-    """无 CPA 官方读数的多模型配置不受限制。
+    """Multi-model configuration remains unrestricted without CPA official readings.
 
-    cpa_management 与 cpa_antigravity 一样按 provider 采一份读数，无法为同 provider
-    的第二个模型单独分账，因此同样要求拆成同组的独立模型 provider。
+    Like cpa_antigravity, cpa_management samples one reading per provider and cannot independently
+    account for its second model, so it too requires separate single-model providers in the same group.
     """
     cfg = _load(
         tmp_path,
@@ -166,7 +166,7 @@ def test_multi_model_still_allowed_without_cpa_usage(tmp_path):
     )
     assert set(cfg.providers["legacy"].models) == {"m1", "m2"}
 
-    with pytest.raises(ConfigError, match="恰好 1 个 model"):
+    with pytest.raises(ConfigError, match="exactly 1 model"):
         _load(
             tmp_path,
             {
@@ -196,7 +196,7 @@ def test_same_group_same_accounts_ok(tmp_path):
 
 
 def test_same_group_different_accounts_rejected(tmp_path):
-    with pytest.raises(ConfigError, match="不一致"):
+    with pytest.raises(ConfigError, match="differ"):
         _load(
             tmp_path,
             {
@@ -229,7 +229,7 @@ def test_different_group_same_accounts_ok(tmp_path):
 @pytest.mark.parametrize(
     ("cliproxy", "match"),
     [
-        (["not-a-mapping"], "必须是 mapping"),
+        (["not-a-mapping"], "must be a mapping"),
         ({"accounts": {"g1": "a.json"}}, "group"),
         ({"group": "", "accounts": {"g1": "a.json"}}, "group"),
         ({"group": 1, "accounts": {"g1": "a.json"}}, "group"),
@@ -238,21 +238,21 @@ def test_different_group_same_accounts_ok(tmp_path):
         ({"group": "google", "accounts": []}, "accounts"),
         (
             {"group": "google", "accounts": {"g1": "a.json"}, "extra": 1},
-            "未知键",
+            "unknown keys",
         ),
         ({"group": "google", "accounts": {"": "a.json"}}, "prefix"),
         ({"group": "google", "accounts": {"-bad": "a.json"}}, "prefix"),
         ({"group": "google", "accounts": {"a/b": "a.json"}}, "prefix"),
         ({"group": "google", "accounts": {"..": "a.json"}}, "prefix"),
-        ({"group": "google", "accounts": {"g1": ""}}, "非空"),
-        ({"group": "google", "accounts": {"g1": 1}}, "非空"),
+        ({"group": "google", "accounts": {"g1": ""}}, "nonempty"),
+        ({"group": "google", "accounts": {"g1": 1}}, "nonempty"),
         ({"group": "google", "accounts": {"g1": "dir/a.json"}}, "basename"),
         ({"group": "google", "accounts": {"g1": "dir\\a.json"}}, "basename"),
         ({"group": "google", "accounts": {"g1": "."}}, "basename"),
         ({"group": "google", "accounts": {"g1": ".."}}, "basename"),
         (
             {"group": "google", "accounts": {"g1": "same.json", "g2": "same.json"}},
-            "同一文件",
+            "same file",
         ),
     ],
 )

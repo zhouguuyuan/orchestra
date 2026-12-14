@@ -1,13 +1,13 @@
-"""CPA 逐账号逐模型额度采集器的契约测试（纯 MockTransport，不碰真实 CPA/上游）。
+"""CPA per-account/model quota contracts through MockTransport only, never live CPA/upstreams.
 
-钉住的都是「差一点就会静默错」的地方：
-  · 文件名按 name/id 精确匹配，⛔ 不拿 prefix 猜账号；
-  · 两个账号两个 model 不串，auth_index / project / `$TOKEN$` 占位逐项核对；
-  · bool / NaN / inf / 越界不能被当成合法 remainingFraction；
-  · 缺 fraction ≠ 100% 剩余，缺模型 ≠ 0%；
-  · 单个账号失败不污染其他账号；全失败必须抛，而不是返回空读数；
-  · observation/reset 来自真实 `now` 与真实 resetTime；
-  · 聚合只取有效账号的最高剩余量（不是池总额、不求和）。
+Protect boundaries where near-correct behavior would silently fail:
+  - Match filenames exactly by name/id; never infer accounts from prefixes;
+  - Keep accounts/models separate and verify auth_index/project/ `$TOKEN$` placeholders individually;
+  - Reject bool/NaN/inf/out-of-range remainingFraction;
+  - Missing fraction is not 100% remaining; missing model is not 0%;
+  - Account failures cannot contaminate peers; all-failed collection must raise, not return empty readings;
+  - observation/reset come from actual `now` and actual resetTime;
+  - Aggregate only the highest valid remaining fraction, not a pool sum.
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ RESET_GOOD = "2026-11-07T00:00:00Z"
 RESET_BEST = "2026-11-06T12:00:00Z"
 
 
-# --------------------------------------------------------------------------- 夹具
+# --------------------------------------------------------------------------- Fixtures
 
 def cred(
     name: str,
@@ -108,7 +108,7 @@ async def fetch(handler, *, accounts, model: str = MODEL, now: float = NOW,
 
 
 class Recorder:
-    """把 credentials 与 api-call 分开记录，便于断言「谁被调用、带了什么」。"""
+    """Record credentials and api-call separately to assert which account was called with which data."""
 
     def __init__(self, creds: dict, responder, *, cred_status: int = 200):
         self.creds = creds
@@ -134,7 +134,7 @@ class Recorder:
         return [str(p["auth_index"]) for p in self.calls]
 
 
-# --------------------------------------------------------------------------- 正常路径
+# --------------------------------------------------------------------------- Normal path
 
 def test_each_account_is_called_with_its_own_auth_index_project_and_token_placeholder():
     creds = credentials(
@@ -167,11 +167,11 @@ def test_each_account_is_called_with_its_own_auth_index_project_and_token_placeh
     assert set(read.accounts) == {"p1", "p2"}
     assert read.accounts["p1"].percent == pytest.approx(75.0)
     assert read.accounts["p2"].percent == pytest.approx(50.0)
-    # 指定 model 的读数没有被 decoy 模型串掉
+    # The selected model’s reading must not come from a decoy model.
     assert read.accounts["p2"].reset_at == pytest.approx(parse_moment(RESET_GOOD))
 
     assert set(read.windows) == {"quota"}
-    # 最高真实剩余 = 0.5 ⇒ 已用 50%，不是两账号相加
+    # Highest actual remaining=0.5 means 50% used, not two-account summation.
     assert read.windows["quota"].percent == pytest.approx(50.0)
     assert read.windows["quota"].observed_at == NOW
     assert read.windows["quota"].reset_at == pytest.approx(parse_moment(RESET_GOOD))
@@ -202,7 +202,7 @@ def test_project_id_absent_sends_empty_object():
     assert read.windows["quota"].percent == pytest.approx(0.0)
 
 
-# --------------------------------------------------------------------------- 凭据选择
+# --------------------------------------------------------------------------- Credential selection
 
 def test_missing_disabled_duplicate_and_non_antigravity_accounts_are_never_called():
     creds = credentials(
@@ -223,7 +223,7 @@ def test_missing_disabled_duplicate_and_non_antigravity_accounts_are_never_calle
         "ghost": "nope.json",
     }))
 
-    # 只有那张明确可用的 Antigravity 凭据被调用，⛔ 不能调用错账号
+    # Call only the explicitly valid Antigravity credential, never the wrong account.
     assert rec.auth_indices == ["ai-good"]
     assert set(read.accounts) == {"good"}
     assert read.accounts["good"].percent == pytest.approx(60.0)
@@ -232,14 +232,14 @@ def test_missing_disabled_duplicate_and_non_antigravity_accounts_are_never_calle
     assert "disabled" in read.errors["dead"]
     assert "disabled" in read.errors["off"]
     assert "Antigravity" in read.errors["other"]
-    assert "重复" in read.errors["dup"]
-    assert "缺失" in read.errors["ghost"]
-    # 显式无效的 prefix 全进 disabled，后续整合者不会再拿它们当可用账号
+    assert "Duplicate" in read.errors["dup"]
+    assert "missing" in read.errors["ghost"]
+    # Explicitly invalid prefixes enter disabled so consumers cannot treat them as available.
     assert read.disabled == {"dead", "off", "other", "dup", "ghost"}
 
 
 def test_exact_provider_or_type_both_enable_antigravity_matching():
-    """合法入口有两个：provider 精确命中，或 type 精确命中（允许空白/大小写规范化）。"""
+    """Either provider or type may match exactly, allowing whitespace/case normalization."""
     creds = credentials(
         cred("by-provider.json", provider="antigravity", type="oauth", auth_index="ai-provider"),
         cred("by-type.json", provider="codex", type="  AnTiGrAvItY  ", auth_index="ai-type"),
@@ -261,7 +261,7 @@ def test_exact_provider_or_type_both_enable_antigravity_matching():
     ],
 )
 def test_antigravity_substring_lookalikes_are_rejected_and_never_called(fake: dict):
-    """子串伪名不是 Antigravity：⛔ 不能用它的 auth_index 发 api-call。"""
+    """Substring lookalikes are not Antigravity; never issue api-call with their auth_index."""
     creds = credentials(
         cred("good.json", auth_index="ai-good"),
         cred("fake.json", auth_index="ai-fake", **fake),
@@ -278,7 +278,7 @@ def test_antigravity_substring_lookalikes_are_rejected_and_never_called(fake: di
 def test_prefix_is_not_used_as_a_filename_guess():
     creds = credentials(cred("real.json", auth_index="ai-real"))
     rec = Recorder(creds, lambda payload: outer(models_body(1.0)))
-    with pytest.raises(OfficialUsageError, match="所有账号"):
+    with pytest.raises(OfficialUsageError, match="No account"):
         run(fetch(rec, accounts={"real.json": "alias.json"}))
     assert rec.calls == []
 
@@ -291,19 +291,19 @@ def test_matching_works_by_id_too():
     assert rec.auth_indices == ["ai-real"]
 
 
-# --------------------------------------------------------------------------- fraction 合法性
+# --------------------------------------------------------------------------- Fraction validity
 
 @pytest.mark.parametrize(
     ("bad", "needle"),
     [
         (True, "bool"),
         (False, "bool"),
-        (float("nan"), "非有限"),
-        (float("inf"), "非有限"),
-        (-0.01, "越界"),
-        (1.01, "越界"),
-        ("0.5", "类型"),
-        (None, "类型"),
+        (float("nan"), "nonfinite"),
+        (float("inf"), "nonfinite"),
+        (-0.01, "out of range"),
+        (1.01, "out of range"),
+        ("0.5", "type"),
+        (None, "type"),
     ],
 )
 def test_invalid_remaining_fraction_is_an_error_not_a_reading(bad: object, needle: str):
@@ -323,9 +323,9 @@ def test_invalid_remaining_fraction_is_an_error_not_a_reading(bad: object, needl
     assert set(read.accounts) == {"good"}
     assert "bad" not in read.accounts
     assert needle in read.errors["bad"]
-    # 坏账号不能被当成 100% 剩余
+    # Invalid accounts cannot count as 100% remaining.
     assert read.windows["quota"].percent == pytest.approx(10.0)
-    # 有界：坏账号 daily→prod→sandbox 最多三次，不无限重试
+    # Bound invalid-account fallback to daily/prod/sandbox, never an infinite retry loop.
     assert rec.auth_indices.count("ai-bad") == 3
 
 
@@ -345,7 +345,7 @@ def test_missing_fraction_with_only_reset_time_stays_missing():
 
     assert set(read.accounts) == {"good"}
     assert "remainingFraction" in read.errors["nodata"]
-    # 只有 resetTime 也不能被解释成满额
+    # resetTime alone does not establish full remaining quota.
     assert read.windows["quota"].percent == pytest.approx(0.0)
 
 
@@ -366,13 +366,13 @@ def test_reset_time_is_really_parsed():
     assert read.windows["quota"].reset_at == pytest.approx(parse_moment(RESET_BEST))
 
 
-# --------------------------------------------------------------------------- 失败分流
+# --------------------------------------------------------------------------- Failure classification
 
 @pytest.mark.parametrize(
     ("body_or_outer", "needle"),
     [
-        ({"models": {DECOY: {"quotaInfo": {"remainingFraction": 1.0}}}}, "缺模型"),
-        ({"models": None}, "缺 models"),
+        ({"models": {DECOY: {"quotaInfo": {"remainingFraction": 1.0}}}}, "lacks model"),
+        ({"models": None}, "lacks models"),
         ({"models": {MODEL: {}}}, "quotaInfo"),
         ({"error": {"code": 401, "message": "unauthorized"}}, "401"),
         ({"error": {"code": 500, "message": "boom"}}, "500"),
@@ -402,11 +402,11 @@ def test_inner_failures_are_distinguished_and_do_not_pollute_other_accounts(
 @pytest.mark.parametrize(
     ("outer_body", "needle"),
     [
-        (outer({}, status_code=401), "外层 401"),
-        (outer({}, status_code=500), "外层 500"),
-        ({"status_code": 200, "body": "{not-json"}, "畸形"),
+        (outer({}, status_code=401), "outer 401"),
+        (outer({}, status_code=500), "outer 500"),
+        ({"status_code": 200, "body": "{not-json"}, "Malformed"),
         ({"body": "{}"}, "status_code"),
-        ("not-an-object", "外层不是对象"),
+        ("not-an-object", "outer response is not an object"),
     ],
 )
 def test_outer_failures_are_distinguished(outer_body: object, needle: str):
@@ -439,7 +439,7 @@ def test_outer_http_401_is_reported_before_body_parsing():
 
     rec = Recorder(creds, responder)
     read = run(fetch(rec, accounts={"good": "good.json", "bad": "bad.json"}))
-    assert "外层 HTTP 401" in read.errors["bad"] or "外层 401" in read.errors["bad"]
+    assert "outer HTTP 401" in read.errors["bad"] or "outer 401" in read.errors["bad"]
 
 
 def test_all_accounts_failing_raises_instead_of_returning_an_empty_reading():
@@ -448,11 +448,11 @@ def test_all_accounts_failing_raises_instead_of_returning_an_empty_reading():
     with pytest.raises(OfficialUsageError) as excinfo:
         run(fetch(rec, accounts={"a": "a.json", "b": "b.json"}))
     assert excinfo.value.kind == "unavailable"
-    # 每个账号最多三次有界兜底，不无限重试
+    # At most three bounded fallback endpoints per account, never indefinite retries.
     assert len(rec.calls) == 6
 
 
-# --------------------------------------------------------------------------- 有界兜底
+# --------------------------------------------------------------------------- Bounded fallback
 
 def test_daily_failure_falls_back_to_prod_then_returns_without_sandbox():
     creds = credentials(cred("a.json", auth_index="ai-a"))
@@ -490,7 +490,7 @@ def test_prod_failure_falls_back_to_sandbox():
     assert read.windows["quota"].percent == pytest.approx(90.0)
 
 
-# --------------------------------------------------------------------------- 聚合/部分成功
+# --------------------------------------------------------------------------- Aggregation / partial success
 
 def test_partial_success_aggregates_the_highest_real_remaining_fraction_not_the_pool_sum():
     creds = credentials(
@@ -502,7 +502,7 @@ def test_partial_success_aggregates_the_highest_real_remaining_fraction_not_the_
     def responder(payload: dict) -> dict:
         frac = {
             "ai-a": 0.15,  # 85% used
-            "ai-b": 0.80,  # 20% used ← 最高真实剩余
+            "ai-b": 0.80,  # 20% used; highest actual remaining fraction.
             "ai-c": 0.40,
         }[payload["auth_index"]]
         reset = "2026-11-08T00:00:00Z" if payload["auth_index"] == "ai-b" else RESET_GOOD
@@ -515,7 +515,7 @@ def test_partial_success_aggregates_the_highest_real_remaining_fraction_not_the_
     assert read.accounts["b"].percent == pytest.approx(20.0)
     assert read.accounts["c"].percent == pytest.approx(60.0)
     assert read.windows["quota"].percent == pytest.approx(20.0)
-    # reset 跟着真正取到最高剩余量的那个账号，而不是随便挑一个
+    # Reset follows the actual account with maximum remaining, not an arbitrary account.
     assert read.windows["quota"].reset_at == pytest.approx(parse_moment("2026-11-08T00:00:00Z"))
     assert read.windows["quota"].observed_at == NOW
     assert read.fetched_at == NOW
@@ -539,7 +539,7 @@ def test_one_account_failing_does_not_change_aggregation_of_the_others():
     assert read.errors.keys() == {"b"}
 
 
-# --------------------------------------------------------------------------- 前置校验
+# --------------------------------------------------------------------------- Preflight validation
 
 def test_empty_management_key_is_rejected_before_any_request():
     called = False

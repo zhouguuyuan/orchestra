@@ -1,4 +1,4 @@
-"""CliWeave 模型桥插件适配；池、费用和工具执行权限仍归 Orchestra/前端。"""
+"""CliWeave model bridge adapter; Orchestra/client retain pools, costs and tool-execution authority."""
 import json
 import logging
 
@@ -10,8 +10,8 @@ log = logging.getLogger(__name__)
 # system instructions, MCP catalog and response when importing large histories.
 NATIVE_PROMPT_BUDGET = 768 * 1024
 HISTORICAL_TOOL_TEXT_LIMIT = 16 * 1024
-_OMITTED_TOOL_TEXT = "\n[旧工具输出过长，原始全文仍在前端历史中；此处保留首尾。]\n"
-_OMITTED_IMAGE = "[旧工具结果中的图像保留在前端历史中，当前模型只能看到这条说明。]"
+_OMITTED_TOOL_TEXT = "\n[Earlier tool output exceeded the limit; full text remains in client history. Head and tail retained here.]\n"
+_OMITTED_IMAGE = "[Images from earlier tool results remain in client history; this model sees only this note.]"
 
 try:
     _plugin = module("orchestra")

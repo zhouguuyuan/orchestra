@@ -120,7 +120,7 @@ function writeResponse(config) {
     ...config,
     saved: true,
     published: false,
-    notice: '候选已保存，运行中未变',
+    notice: 'Candidate saved, running config unchanged',
   });
 }
 
@@ -310,7 +310,7 @@ function buttonTag(html, pool, action, index) {
   return match[0];
 }
 
-// --------------------------------------------------------------------------- 结构
+// --------------------------------------------------------------------------- Structure
 
 test('dashboard script and markup expose both ordered role pools', () => {
   assert.ok(dashboardHtml.includes('id="model-pool-list"'));
@@ -318,7 +318,7 @@ test('dashboard script and markup expose both ordered role pools', () => {
   assert.ok(dashboardScript.includes("'/admin/model-config/pools'"));
   assert.ok(dashboardScript.includes('agentos-superior'));
   assert.ok(dashboardScript.includes('agentos-subordinate'));
-  // 顶部池卡片改为数据驱动：只保留容器，不写死任何模型名。
+  // Top pool cards are data-driven containers; no hard-coded model names.
   assert.ok(dashboardHtml.includes('id="top-pool-superior"'));
   assert.ok(dashboardHtml.includes('id="top-pool-subordinate"'));
   assert.ok(dashboardHtml.includes('id="top-pool-note-superior"'));
@@ -326,7 +326,7 @@ test('dashboard script and markup expose both ordered role pools', () => {
   assert.ok(!dashboardHtml.includes('gpt-6.1-terra'));
 });
 
-// --------------------------------------------------------------------------- 顶部池卡片（运行中真实配置）
+// --------------------------------------------------------------------------- Top pool cards (actual running configuration)
 
 const RUNNING_SUPERIOR = [
   ['cliproxy_codex_anthropic', 'gpt-6.1-sol'],
@@ -363,22 +363,22 @@ test('top cards render the full ordered running members (sol/opus/ds)', async ()
 
   assertPoolOrder(superior, RUNNING_SUPERIOR);
   assertPoolOrder(subordinate, RUNNING_SUBORDINATE);
-  // 保留编号与顺序。
+  // Retain numbering and order.
   assert.ok(superior.includes('1. cliproxy_codex_anthropic / gpt-6.1-sol'));
   assert.ok(superior.includes('2. antigravity_opus / claude-opus-4-6-thinking'));
   assert.ok(superior.includes('3. deepseek_anthropic / deepseek-flash'));
-  // 保留 .model-row 视觉结构：首条 primary，其余 secondary。
+  // Keep the .model-row visual structure: first row primary, the others secondary.
   assert.match(superior, /class="model-row primary"/);
   assert.match(superior, /class="model-row secondary"/);
   assert.equal((superior.match(/class="model-row /g) || []).length, RUNNING_SUPERIOR.length);
-  // 一致时不出现不一致提示。
-  assert.match(app.elements.get('top-pool-note-superior').innerText, /候选与运行中一致/);
-  assert.doesNotMatch(app.elements.get('top-pool-note-superior').innerText, /不一致/);
+  // Matching configurations show no mismatch notice.
+  assert.match(app.elements.get('top-pool-note-superior').innerText, /The candidate matches running/);
+  assert.doesNotMatch(app.elements.get('top-pool-note-superior').innerText, /differs/);
   assert.ok(!dashboardHtml.includes('gpt-6.1-terra'));
 });
 
 test('top cards keep showing running members when candidate differs', async () => {
-  // 候选少一条且顺序不同；顶部卡片必须继续展示运行中的完整三条。
+  // The candidate has one fewer member and a different order; top cards must still show all three running members.
   const app = boot({
     modelConfig: makeConfig({
       superior: [RUNNING_SUPERIOR[2], RUNNING_SUPERIOR[0]],
@@ -394,11 +394,11 @@ test('top cards keep showing running members when candidate differs', async () =
   assert.equal((superior.match(/class="model-row /g) || []).length, RUNNING_SUPERIOR.length);
   assert.match(
     app.elements.get('top-pool-note-superior').innerText,
-    /候选与运行中不一致，发布后生效/,
+    /The candidate differs from running and takes effect after publish/,
   );
   assert.match(
     app.elements.get('top-pool-note-subordinate').innerText,
-    /候选与运行中不一致，发布后生效/,
+    /The candidate differs from running and takes effect after publish/,
   );
 });
 
@@ -426,12 +426,12 @@ test('canonical top card reports execution target attribute changes', async () =
 
   const subordinate = app.elements.get('top-pool-subordinate').innerHTML;
   assert.match(subordinate, /wk-target/);
-  assert.match(subordinate, /account 选择策略/);
+  assert.match(subordinate, /account selection policy/);
   assert.match(
     app.elements.get('top-pool-note-subordinate').innerText,
-    /候选 diff：execution_targets：wk-target \[gateway, account\]/,
+    /Candidate diff: execution_targets: wk-target \[gateway, account\]/,
   );
-  assert.match(subordinate, /实际选中账号：任务结果未知/);
+  assert.match(subordinate, /actual selected account: task result unknown/);
 });
 
 test('top cards escape provider/model names from running config', async () => {
@@ -458,7 +458,7 @@ test('top cards show a loading placeholder before config arrives', async () => {
   const app = boot({ modelConfigHandler: () => pending });
   await flush();
 
-  assert.match(app.elements.get('top-pool-superior').innerHTML, /正在加载/);
+  assert.match(app.elements.get('top-pool-superior').innerHTML, /Loading/);
 
   resolveConfig(response(200, makeConfig({
     superior: RUNNING_SUPERIOR,
@@ -469,14 +469,14 @@ test('top cards show a loading placeholder before config arrives', async () => {
 });
 
 test('top cards show an explicit notice when running config is missing', async () => {
-  // running 缺失（候选读取失败路径）：不能渲染空卡片，也不能拿候选冒充运行中。
+  // Missing running data on candidate-read failure must neither render empty cards nor substitute candidate data for running state.
   const app = boot({
     modelConfig: {
       revision: REVISION,
       running: null,
       candidate: side(RUNNING_SUPERIOR, RUNNING_SUBORDINATE),
       diff: null,
-      candidate_error: '候选配置 YAML 无法解析',
+      candidate_error: 'Candidate YAML cannot be parsed',
       candidate_initialized_from_live: false,
     },
   });
@@ -484,19 +484,19 @@ test('top cards show an explicit notice when running config is missing', async (
 
   const superior = app.elements.get('top-pool-superior').innerHTML;
   assert.ok(superior.length > 0);
-  assert.match(superior, /运行中模型配置缺失或尚未加载/);
+  assert.match(superior, /The running model configuration is missing or not loaded yet/);
   assert.doesNotMatch(superior, /cliproxy_codex_anthropic/);
 });
 
-// --------------------------------------------------------------------------- 只读渲染
+// --------------------------------------------------------------------------- Read-only rendering
 
 test('both pools render ordered members and disable top/bottom boundaries', async () => {
   const app = boot();
   await flush();
 
   const html = app.list.innerHTML;
-  assert.match(html, /Super（agentos-superior）/);
-  assert.match(html, /Sub（agentos-subordinate）/);
+  assert.match(html, /Super \(agentos-superior\)/);
+  assert.match(html, /Sub \(agentos-subordinate\)/);
   assert.match(html, /1\. alpha \/ a1/);
   assert.match(html, /2\. alpha \/ a2/);
   assert.match(html, /1\. beta \/ b1/);
@@ -506,7 +506,7 @@ test('both pools render ordered members and disable top/bottom boundaries', asyn
   assert.match(buttonTag(html, 'agentos-superior', 'down', 1), /disabled/);
   assert.match(buttonTag(html, 'agentos-superior', 'bottom', 1), /disabled/);
   assert.doesNotMatch(buttonTag(html, 'agentos-superior', 'remove', 0), /disabled/);
-  // 单成员池：最后一个成员不可删。
+  // Single-member pool: its last member cannot be removed.
   assert.match(buttonTag(html, 'agentos-subordinate', 'remove', 0), /disabled/);
 
   assert.match(html, /data-pool-add-select="agentos-superior"/);
@@ -521,13 +521,13 @@ test('candidate error disables the pool area and never writes', async () => {
     running: side([['alpha', 'a1']], [['beta', 'b1']]),
     candidate: null,
     diff: null,
-    candidate_error: '候选配置 YAML 无法解析',
+    candidate_error: 'Candidate YAML cannot be parsed',
     candidate_initialized_from_live: false,
   };
   const app = boot({ modelConfig: broken });
   await flush();
 
-  assert.match(app.status.innerText, /YAML 无法解析/);
+  assert.match(app.status.innerText, /YAML cannot be parsed/);
   assert.equal(app.list.innerHTML, '');
   selectPoolTarget(app, 'agentos-superior', 'alpha', 'a1');
   clickPoolAdd(app, 'agentos-superior');
@@ -535,7 +535,7 @@ test('candidate error disables the pool area and never writes', async () => {
   assert.equal(app.writeCalls().length, 0);
 });
 
-// --------------------------------------------------------------------------- 添加
+// --------------------------------------------------------------------------- Addition
 
 test('adding a model PUTs the full ordered sequence with revision', async () => {
   let writeCall;
@@ -569,7 +569,7 @@ test('adding a model PUTs the full ordered sequence with revision', async () => 
     revision: REVISION,
   });
   assert.match(app.list.innerHTML, /3\. beta \/ b1/);
-  assert.equal(app.toast.innerText, '候选已保存，运行中未变，验收发布后生效');
+  assert.equal(app.toast.innerText, 'Candidate saved, running config unchanged, takes effect after acceptance and publish');
   assert.equal(app.toast.classList.contains('error'), false);
 });
 
@@ -615,11 +615,11 @@ test('duplicate member is rejected locally without a write', async () => {
   await flush();
 
   assert.equal(app.writeCalls().length, 0);
-  assert.match(app.toast.innerText, /已在模型池中/);
+  assert.match(app.toast.innerText, /already in the model pool/);
   assert.equal(app.toast.classList.contains('error'), true);
 });
 
-// --------------------------------------------------------------------------- 移除 / 排序
+// --------------------------------------------------------------------------- Removal / ordering
 
 test('remove sends the remaining ordered sequence', async () => {
   let body;
@@ -670,7 +670,7 @@ test('last member cannot be removed locally', async () => {
   await flush();
 
   assert.equal(app.writeCalls().length, 0);
-  assert.match(app.toast.innerText, /至少保留一个成员/);
+  assert.match(app.toast.innerText, /keep at least one member/);
 });
 
 test('up sends the swapped full sequence', async () => {
@@ -786,18 +786,18 @@ test('bottom moves to the end and boundary actions do not write', async () => {
     { provider: 'alpha', model: 'a1' },
   ]);
 
-  // 新的一次操作：边界点击不应产生第二个写。
+  // New operation: a boundary click must not create a second write.
   clickPoolAction(app, 'agentos-superior', 'top', 0);
   clickPoolAction(app, 'agentos-superior', 'bottom', 1);
   await flush();
   assert.equal(app.writeCalls().length, 1);
 });
 
-// --------------------------------------------------------------------------- 失败 / 并发
+// --------------------------------------------------------------------------- Failure / concurrency
 
 test('non-2xx keeps the last confirmed order and never shows success', async () => {
   const app = boot({
-    writeHandler: () => response(422, { detail: 'targets 必须是非空有序列表' }),
+    writeHandler: () => response(422, { detail: 'targets must be a nonempty ordered list' }),
   });
   await flush();
   const before = app.list.innerHTML;
@@ -805,15 +805,15 @@ test('non-2xx keeps the last confirmed order and never shows success', async () 
   clickPoolAction(app, 'agentos-superior', 'remove', 1);
   await flush();
 
-  assert.match(app.toast.innerText, /targets 必须是非空有序列表/);
-  assert.doesNotMatch(app.toast.innerText, /候选已保存/);
+  assert.match(app.toast.innerText, /targets must be a nonempty ordered list/);
+  assert.doesNotMatch(app.toast.innerText, /Candidate saved/);
   assert.equal(app.toast.classList.contains('error'), true);
   assert.equal(app.list.innerHTML, before);
 });
 
 test('409 reloads candidates and never applies a false success', async () => {
   const app = boot({
-    writeHandler: () => response(409, { detail: '候选 revision 冲突：候选已被其他修改，请刷新后重试' }),
+    writeHandler: () => response(409, { detail: 'Candidate revision conflict: another writer changed the candidate; refresh and retry' }),
   });
   await flush();
   const getsBefore = app.modelGets().length;
@@ -821,9 +821,9 @@ test('409 reloads candidates and never applies a false success', async () => {
   clickPoolAction(app, 'agentos-superior', 'up', 1);
   await flush();
 
-  assert.match(app.toast.innerText, /revision 冲突/);
-  assert.doesNotMatch(app.toast.innerText, /候选已保存/);
-  assert.ok(app.modelGets().length > getsBefore, '409 后应重新加载候选');
+  assert.match(app.toast.innerText, /revision conflict/);
+  assert.doesNotMatch(app.toast.innerText, /Candidate saved/);
+  assert.ok(app.modelGets().length > getsBefore, 'Reload the candidate after HTTP 409');
 });
 
 test('pending write disables controls and blocks duplicate writes', async () => {
@@ -839,23 +839,23 @@ test('pending write disables controls and blocks duplicate writes', async () => 
   clickPoolAction(app, 'agentos-superior', 'up', 1);
   await flush();
   assert.equal(app.writeCalls().length, 1);
-  assert.match(app.status.innerText, /正在保存/);
+  assert.match(app.status.innerText, /Saving candidate/);
   assert.match(buttonTag(app.list.innerHTML, 'agentos-superior', 'up', 1), /disabled/);
 
   clickPoolAction(app, 'agentos-superior', 'remove', 0);
   await flush();
   assert.equal(app.writeCalls().length, 1);
-  assert.match(app.toast.innerText, /保存中/);
+  assert.match(app.toast.innerText, /Saving/);
 
   resolveWrite(writeResponse(after));
   await flush();
-  assert.doesNotMatch(app.status.innerText, /正在保存/);
+  assert.doesNotMatch(app.status.innerText, /Saving candidate/);
   assert.match(app.list.innerHTML, /1\. alpha \/ a2/);
 });
 
 test('malformed 2xx response is treated as failure and keeps confirmed state', async () => {
   const app = boot({
-    writeHandler: () => response(200, { saved: true, notice: '候选已保存，运行中未变' }),
+    writeHandler: () => response(200, { saved: true, notice: 'Candidate saved, running config unchanged' }),
   });
   await flush();
   const before = app.list.innerHTML;
@@ -863,12 +863,12 @@ test('malformed 2xx response is treated as failure and keeps confirmed state', a
   clickPoolAction(app, 'agentos-superior', 'up', 1);
   await flush();
 
-  assert.match(app.toast.innerText, /响应格式错误/);
-  assert.doesNotMatch(app.toast.innerText, /候选已保存/);
+  assert.match(app.toast.innerText, /Malformed save response/);
+  assert.doesNotMatch(app.toast.innerText, /Candidate saved/);
   assert.equal(app.list.innerHTML, before);
 });
 
-// --------------------------------------------------------------------------- 转义
+// --------------------------------------------------------------------------- Escaping
 
 test('provider and model names are HTML-escaped in pool rows and options', async () => {
   const evilProvider = 'evil"<img src=x onerror=alert(1)>';
@@ -877,7 +877,7 @@ test('provider and model names are HTML-escaped in pool rows and options', async
     superior: [[evilProvider, evilModel]],
     subordinate: [['beta', 'b1']],
   });
-  // 让候选 provider 列表也包含恶意名字，覆盖添加下拉框。
+  // Include a malicious name in the candidate provider list to exercise the add dropdown.
   evilConfig.candidate.providers = [
     { id: evilProvider, models: [evilModel] },
     { id: 'beta', models: ['b1'] },
@@ -889,7 +889,7 @@ test('provider and model names are HTML-escaped in pool rows and options', async
   assert.ok(html.includes('&lt;img src=x'));
   assert.ok(html.includes('&quot;&lt;b&gt;'));
   assert.ok(!html.includes('<img src=x'));
-  // 选项 value 里的 JSON 也被转义，不能把引号带出属性。
+  // JSON in option values is escaped too, so quotes cannot break out of attributes.
   assert.ok(html.includes('&quot;'));
   assert.equal(app.writeCalls().length, 0);
 });

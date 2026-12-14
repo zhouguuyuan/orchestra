@@ -1,42 +1,42 @@
 # CPA account routing
 
-## 同账号并发与额度方向（2026-11-23，撤销占位）
+## Same-Account Concurrency and Quota Direction (2026-11-23, Reservation Removed)
 
-账号不是单槽缓存。已删除账号归属占位、`flock` 调用互斥、30 秒等锁、共享降级和最近角色分离偏好；super/sub、不同会话及不同网关实例可以同时调用同一账号。不再因账号正在被使用而拒绝、排队或换号。
+An account is not a single-slot cache. The account-ownership reservation, the `flock` call mutex, the 30-second lock wait, the shared downgrade and the recent-role separation preference have all been removed; super/sub, different sessions and different gateway instances may call the same account at the same time. A request is no longer rejected, queued or moved to another account because the account is in use.
 
-请求路径：会话识别 → 既有路由与额度/费用准入 → CPA 选账号 → 实际 HTTP/SSE → 既有预算结算与流关闭。
+Request path: session identification → existing routing and quota/cost admission → CPA account selection → actual HTTP/SSE → existing budget settlement and stream close.
 
-- **会话粘滞保留**：绑定使用入口 alias × session；不同绑定可以指向同一个账号，不表示账号独占。健康绑定优先，不因角色变化搬家。
-- **额度方向保留**：新绑定或必要换号时，super/未指定角色取最高可用 5% 额度档，sub 取最低可用档；同档按活跃绑定数、最近使用时间及配置顺序选择。角色来自 `x-agentos-role`（支持 super/superior、sub/subordinate），缺失时从 superior/subordinate 别名后缀推断。额度未知仍是未知，不冒充满额。
-- **真实限制保留**：已耗尽、禁用、认证失败和真实冷却仍参与准入及换号；短冷却仍在请求截止内等待。上游 429、真实额度不足或费用预算限制不能被“允许并发”绕过。
-- **预算预留不是账号占位**：`QuotaManager` / `Ledger` 的 token/费用 reservation、取消释放、SSE 关闭结算继续生效。
+- **Session stickiness is kept**: a binding uses the entry alias × session; different bindings may point to the same account, which does not mean the account is exclusive. A healthy binding takes priority and does not move because of a role change.
+- **Quota direction is kept**: for a new binding or a necessary account change, super or an unspecified role takes the highest available 5% quota tier, and sub takes the lowest available tier; within the same tier, the choice is made by active binding count, last-used time and configuration order. The role comes from `x-agentos-role` (super/superior and sub/subordinate are supported); when it is missing it is inferred from the superior/subordinate alias suffix. Unknown quota stays unknown and is not passed off as full quota.
+- **Real limits are kept**: exhausted, disabled, authentication-failed and truly cooling-down accounts still take part in admission and account switching; a short cooldown is still waited out within the request deadline. An upstream 429, genuinely insufficient quota or a cost budget limit cannot be bypassed by "allowing concurrency".
+- **A budget reservation is not an account reservation**: the token/cost reservation in `QuotaManager` / `Ledger`, release on cancellation and settlement on SSE close remain in effect.
 
-### 缓存依据与责任纠正
+### Caching Basis and Correction of Responsibility
 
-[Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 和 [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) 均按匹配的 prompt 前缀复用缓存。同账号并发不等于缓存相互覆盖。Anthropic 冷缓存的首次写入需等首个响应开始才能被后续请求读取，不要求整条 SSE 结束后才允许下一次调用。第三方代理的额外路由行为需要独立实测，不能推导成账号独占要求。
+[Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) both reuse the cache by matching prompt prefix. Concurrent calls on the same account do not mean caches overwrite each other. For Anthropic, the first write to a cold cache can be read by later requests once the first response begins; the next call does not have to wait for the whole SSE to end. Extra routing behavior of third-party proxies needs independent measurement and cannot be turned into an account-exclusivity requirement.
 
-此前未核实“并发必然击穿缓存”的前提便实现占位，是设计错误；锁测试、HTTP 200、账号分离或空错误日志都不证明缓存收益。真实缓存命中应由上游 usage 的 cache-read 字段验证，本轮仅做无付费的并发与路由回归，不宣称真实缓存命中率提升。
+Implementing the reservation earlier without verifying the premise that "concurrency necessarily defeats the cache" was a design error. Lock tests, HTTP 200, account separation or an empty error log do not prove any cache benefit. A real cache hit should be verified with the cache-read field in the upstream usage; this round only ran free concurrency and routing regressions and does not claim an improved real cache hit rate.
 
-### 使用、发布与回退
+### Usage, Release and Rollback
 
-客户端无需取号、释放或占位 API。旧 `settings.account_reservations_path` 和 `LLM_GATEWAY_ACCOUNT_RESERVATIONS_PATH` 不再被运行代码消费；旧用户级占位库及锁文件不读取、不迁移、不删除，保留为历史证据。无需通过增加账号来解除本地串行限制。
+Clients need no API to acquire, release or reserve an account. The old `settings.account_reservations_path` and `LLM_GATEWAY_ACCOUNT_RESERVATIONS_PATH` are no longer consumed by running code; the old user-level reservation database and lock files are not read, migrated or deleted, and are kept as historical evidence. There is no need to add accounts to lift the local serialization limit.
 
-本地验证入口（每批最多三个测试文件）：
+Local verification entry points (at most three test files per batch):
 
 ```bash
 .venv/bin/python -m pytest -o addopts='' -q tests/test_account_concurrency.py tests/test_cliproxy_gateway.py tests/test_codex_account_gateway.py
 .venv/bin/python -m pytest -o addopts='' -q tests/test_cliproxy_affinity.py tests/test_affinity_scope.py tests/test_stream_response_close.py
 ```
 
-并发测试使用假凭据与 MockTransport，通过屏障证明两条同账号请求同时进入上游，并证明第一条 SSE 未关闭时第二条请求能完成；另验证 super/sub 额度方向、真实冷却拒绝和旧占位文件不变。测试不验证真实供应商缓存。
+The concurrency tests use fake credentials and a MockTransport. A barrier proves that two same-account requests enter the upstream at the same time, and that the second request can complete while the first SSE is not closed; they also verify the super/sub quota direction, real-cooldown rejection and that the old reservation files stay unchanged. The tests do not verify real vendor caching.
 
-本轮仅修改及验证本地代码，不自动重启生产或发真实推理。发布需本轮明确授权后使用 `./gw.sh restart --gateway-only`，确认健康、PID、CPA 与配置未变。回退时排空请求并恢复匹配的此前源码；不要通过删除旧状态或恢复数据库/token 快照回退。恢复含占位的旧源码会重新引入错误限制，不建议作为常规方案。
+This round only modified and verified local code; it does not automatically restart production or send real inference. Release requires explicit authorization in the round, then use `./gw.sh restart --gateway-only` and confirm that health, PID, CPA and configuration are unchanged. To roll back, drain requests and restore the matching earlier source; do not roll back by deleting old state or restoring a database/token snapshot. Restoring old source that contains the reservation would reintroduce the wrong limit and is not recommended as a routine option.
 
-### 历史证据（非现行保证）
+### Historical Evidence (Not a Current Guarantee)
 
-2026-11-22 首版以 6 小时归属硬闸门引入了 `account_occupied` 拒绝；历史观察窗口有 401 个 HTTP 429，但其中并非每条都能归因于本地占位。之后的“硬锁 + 偏好 + 超时共享”仍基于错误前提，本次一并删除。
+On 2026-11-22 the first version introduced `account_occupied` rejection with a 6-hour ownership hard gate; the historical observation window had 401 HTTP 429s, but not every one of them can be attributed to the local reservation. The later "hard lock + preference + timeout sharing" was still built on the wrong premise and has been removed together in this change.
 
-原始日志保留于 `tmp/account-reservations/prod-after-restart.log`；`acceptance.json` 与 `acceptance-v2.json` 已标记 `SUPERSEDED_INVALID_CACHE_PREMISE`，仅记录当时的机械测试与操作，不代表缓存收益或当前生产状态。本轮证据见 `tmp/account-reservations/removal-20261123/progress.json`。
+The original log is kept at `tmp/account-reservations/prod-after-restart.log`; `acceptance.json` and `acceptance-v2.json` are marked `SUPERSEDED_INVALID_CACHE_PREMISE` and only record the mechanical tests and operations of that time; they do not represent cache benefit or the current production state. This round's evidence is in `tmp/account-reservations/removal-20261123/progress.json`.
 
 ## Decision (2026-11-11)
 
@@ -93,4 +93,4 @@ Production application on 2026-11-12, with explicit user approval: the managed C
 
 Two earlier apply attempts were rejected and automatically restored the legacy runtime; production configuration was not modified by either. The first used a nonexistent `gpt` verification alias. The second exposed a verification-start race: the isolated probe reached CPA before its model registry was warm, producing Google `unknown provider for model` errors. Pre-warming the registry before verification made the real check pass. The historical promotion receipt `promotion-20261112-202425.txt` carries the `--approved-degraded` label even though its referenced verify result is `PASS`; a later normal promote succeeded, and this note keeps the label from being misread as a failed verification.
 
-One Codex account (`c-8dcd27ff571db6b4`) has no quota observation after the CPA restart. It is displayed as `额度未知`, never as full quota; selection prefers the known healthy account. The gateway learns that account's real state on first use or refresh and then isolates it if exhausted.
+One Codex account (`c-8dcd27ff571db6b4`) has no quota observation after the CPA restart. It is displayed as `Quota unknown`, never as full quota; selection prefers the known healthy account. The gateway learns that account's real state on first use or refresh and then isolates it if exhausted.

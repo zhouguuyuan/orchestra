@@ -1,11 +1,11 @@
-"""测试原生搜索能力（web_search_*）准入与路由。
+"""Admission and routing for native web_search_* capabilities.
 
-验证契约：
-1. 参数化两种 typed web_search 版本（web_search_20250305, web_search_20260209）：
-   调用 handle 应 400 unsupported_server_tool，且 MockTransport 调用次数 0、active 空、冻结 0；
-2. 普通自定义 function 名为 web_search 不误判为原生搜索能力，正常 MockTransport 成功；
-3. 两个候选仅第二个声明 web_search 时，路由只能到第二个；
-4. HTTP /v1/messages 验证返回明确的 400 JSON 错误，且不是上游 refusal。
+Contract:
+1. Parameterize web_search_20250305 and web_search_20260209:
+   handle returns400 unsupported_server_tool with zero MockTransport calls, empty active state and zero reservations.
+2. A custom function named web_search is not a native search capability and succeeds through MockTransport.
+3. With only the second candidate declaring web_search, route exclusively to it.
+4. HTTP /v1/messages returns explicit400 JSON diagnostics, not an upstream refusal.
 """
 from __future__ import annotations
 
@@ -127,13 +127,13 @@ def test_unsupported_server_tool_parameterized(tmp_path, monkeypatch, web_search
 
     assert exc_info.value.status == 400
     assert exc_info.value.code == "unsupported_server_tool"
-    assert "当前模型别名没有声明 web_search 原生搜索能力" in exc_info.value.message
-    # 核心契约：MockTransport 调用次数 0
+    assert "The current model alias does not declare native web_search capability" in exc_info.value.message
+    # Core contract: zero MockTransport calls.
     assert call_count == 0
-    # active 状态为空
+    # Active state remains empty.
     assert len(gw._active_calls) == 0
     assert gw.stats()["active"] == []
-    # 预占与冻结为 0
+    # Zero reservations and frozen quota.
     assert gw.ledger.stats()["open_reservations"] == 0
     for st in gw.breaker.health().values():
         assert st["reopen_in_s"] == 0.0
@@ -158,7 +158,7 @@ def test_custom_function_named_web_search_not_misidentified(tmp_path, monkeypatc
     body = _anthropic_body(stream=False)
     body["tools"] = [custom_tool]
 
-    # inspect 检验：必须包含 tool_calling，绝不能误判为 web_search
+    # inspect must include tool_calling without incorrectly adding web_search.
     caps, _ = Gateway.inspect(body, "anthropic")
     assert "tool_calling" in caps
     assert "web_search" not in caps
@@ -196,7 +196,7 @@ def test_routing_to_candidate_with_web_search_capability(tmp_path, monkeypatch):
 
     result = asyncio.run(go())
     assert result.status == 200
-    # 必须路由到声明了 web_search 的 p2 / m2
+    # Route to p2 / m2, which declares web_search.
     assert result.provider_id == "p2"
     assert result.model == "m2"
     assert len(requested_urls) == 1
@@ -232,10 +232,10 @@ def test_http_endpoint_returns_400_error_not_refusal(tmp_path, monkeypatch):
     assert call_count == 0
 
     payload = resp.json()
-    # 明确验证是 400 诊断错误，不是来自上游的 refusal 回复
+    # Verify explicit400 diagnostics rather than an upstream refusal response.
     assert payload.get("type") == "error"
     error = payload.get("error", {})
     assert error.get("type") == "unsupported_server_tool"
-    assert "当前模型别名没有声明 web_search 原生搜索能力" in error.get("message", "")
+    assert "The current model alias does not declare native web_search capability" in error.get("message", "")
     assert "refusal" not in payload
     assert "content" not in payload

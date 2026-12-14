@@ -1,4 +1,4 @@
-"""路由组：解析、展开、顺序语义。"""
+"""Routing groups: parsing, expansion and ordering semantics."""
 from __future__ import annotations
 
 import pytest
@@ -53,12 +53,12 @@ def test_group_expands_nested_and_dedupes(tmp_path):
 
 
 def test_group_rejects_unknown_key(tmp_path):
-    """拼错的键（routin）不能让策略静默退回 smart。"""
+    """Misspelled routin must not silently revert policy to smart."""
     raw = dict(BASE)
     raw["groups"] = {"g": {"members": ["a/m"], "routin": "order"}}
     with pytest.raises(ConfigError) as exc:
         _load(tmp_path, raw)
-    assert "未知键" in str(exc.value)
+    assert "unknown keys" in str(exc.value)
 
 
 def test_middleware_unknown_name_is_rejected(tmp_path):
@@ -66,7 +66,7 @@ def test_middleware_unknown_name_is_rejected(tmp_path):
     raw["middleware"] = [{"name": "typo_not_builtin"}]
     with pytest.raises(ConfigError) as exc:
         _load(tmp_path, raw)
-    assert "middleware 未知" in str(exc.value)
+    assert "Unknown middleware" in str(exc.value)
 
 
 def test_group_rejects_cycle(tmp_path):
@@ -74,7 +74,7 @@ def test_group_rejects_cycle(tmp_path):
     raw["groups"] = {"x": {"members": ["group/y"]}, "y": {"members": ["group/x"]}}
     with pytest.raises(ConfigError) as exc:
         _load(tmp_path, raw)
-    assert "成环" in str(exc.value)
+    assert "cyclic nesting" in str(exc.value)
 
 
 def test_group_rejects_unknown_member(tmp_path):
@@ -82,7 +82,7 @@ def test_group_rejects_unknown_member(tmp_path):
     raw["groups"] = {"g": {"members": ["zzz/m"]}}
     with pytest.raises(ConfigError) as exc:
         _load(tmp_path, raw)
-    assert "未知 provider" in str(exc.value)
+    assert "unknown provider" in str(exc.value)
 
 
 def test_group_rejects_unsupported_routing(tmp_path):
@@ -98,7 +98,7 @@ def test_group_name_clashing_with_alias_is_refused(tmp_path):
     raw["groups"] = {"plain": {"members": ["a/m"]}}
     with pytest.raises(ConfigError) as exc:
         _load(tmp_path, raw)
-    assert "重名" in str(exc.value)
+    assert "conflict" in str(exc.value)
 
 
 def test_ordered_group_tries_first_member_first(tmp_path):
@@ -119,7 +119,7 @@ def test_ordered_group_tries_first_member_first(tmp_path):
 
 
 def test_translated_leg_rejects_structured_output_to_anthropic(tmp_path):
-    """翻译不能悄悄丢掉 json_schema 约束。"""
+    """Translation must not silently discard json_schema constraints."""
     spec = ProviderSpec(
         id="p", adapter="anthropic", base_url="http://p", api_key_env="K",
         cache_domain="p", translate=True,
@@ -140,11 +140,11 @@ def test_translated_leg_rejects_structured_output_to_anthropic(tmp_path):
                 required_capabilities=frozenset({"structured_output"}),
             )
         )
-    assert "翻译不支持" in str(exc.value)
+    assert "Unsupported translation" in str(exc.value)
 
 
 def test_exact_protocol_beats_translated_candidate(tmp_path):
-    """翻译腿不许仅凭 priority/score 抢走本来可以字节直通的请求。"""
+    """Translated routes must not displace byte-preserving routes through priority/score alone."""
     native = ProviderSpec(
         id="native", adapter="anthropic", base_url="http://n", api_key_env="K",
         cache_domain="n", priority=0,
@@ -157,7 +157,7 @@ def test_exact_protocol_beats_translated_candidate(tmp_path):
     )
     cfg = GatewayConfig(
         providers={"native": native, "translated": translated},
-        # 翻译腿写在前面、priority 也更高，仍应让位
+        # The translated route appears first with higher priority, but must still yield.
         aliases={"mix": AliasSpec("mix", (("translated", "m"), ("native", "m")))},
     )
     qm = QuotaManager(Ledger(tmp_path / "l.db"))

@@ -1,4 +1,4 @@
-"""SeatMux 外部 Sub 的发布范围检查；不接触 CPA，不负责写生产或重启。"""
+"""Release scope check for the SeatMux external Sub; does not touch CPA and does not write production or restart."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,7 @@ import yaml
 
 from orchestra.external_sub import MODEL, native_task_completed, parse_external_sub, run_external_sub
 
-PROMPT = "这是原生无头 Sub 连通验收。不要使用工具，不要读取或修改文件。只回复 SEATMUX_EXTERNAL_SUB_OK，不要附加其他内容。"
+PROMPT = "This is the native headless Sub connectivity acceptance. Do not use tools and do not read or modify files. Reply only with SEATMUX_EXTERNAL_SUB_OK and add nothing else."
 MARKER = "SEATMUX_EXTERNAL_SUB_OK"
 
 
@@ -18,31 +18,31 @@ def check_scope(candidate: Path, live: Path):
     candidate_data = yaml.safe_load(Path(candidate).read_text())
     live_data = yaml.safe_load(Path(live).read_text())
     if not isinstance(candidate_data, dict) or not isinstance(live_data, dict):
-        raise ValueError("候选与生产必须为YAML对象")
+        raise ValueError("candidate and production must be YAML objects")
     if {k: v for k, v in candidate_data.items() if k != "external_sub"} != {
         k: v for k, v in live_data.items() if k != "external_sub"
     }:
-        raise ValueError("external-sub范围不得改变HTTP provider、aliases、settings或其他配置")
+        raise ValueError("the external-sub scope must not change the HTTP provider, aliases, settings or any other configuration")
     spec = parse_external_sub(candidate_data.get("external_sub"))
     if spec is None:
-        raise ValueError("候选必须配置external_sub")
+        raise ValueError("the candidate must configure external_sub")
     return spec
 
 
 def _check_result(result):
     if not isinstance(result, dict):
-        raise ValueError("外部Sub证据缺少任务结果")
+        raise ValueError("external Sub evidence lacks a task result")
     expected = {
         "status": "success", "agent": "antigravity", "model": MODEL,
         "requested_model": MODEL, "channel": "seatmux", "native_cli": "agy",
     }
     if any(result.get(k) != v for k, v in expected.items()):
-        raise ValueError("外部Sub结果失败或模型/执行通道不匹配")
+        raise ValueError("external Sub result failed or the model/execution channel does not match")
     if (not native_task_completed(result)
             or type(result.get("seatmux_exit_code")) is not int or result["seatmux_exit_code"] != 0):
-        raise ValueError("外部Sub协议/进程未成功完成或未证实受控回收")
+        raise ValueError("external Sub protocol/process did not complete successfully or controlled reclamation is not confirmed")
     if not isinstance(result.get("response"), str) or result["response"].strip() != MARKER:
-        raise ValueError("外部Sub响应未满足本次连通验收要求")
+        raise ValueError("external Sub response does not meet this connectivity acceptance requirement")
 
 
 def verify(candidate, live, evidence, candidate_sha, code_sha):
@@ -57,7 +57,7 @@ def verify(candidate, live, evidence, candidate_sha, code_sha):
         "code_sha256": code_sha, "result": result,
     }, ensure_ascii=False, indent=2) + "\n")
     if code != 0:
-        raise ValueError("SeatMux实际任务失败；证据保留，不自动重放")
+        raise ValueError("the actual SeatMux task failed; evidence is preserved and is not replayed automatically")
     _check_result(result)
     return result
 
@@ -66,9 +66,9 @@ def check_evidence(candidate, live, evidence, candidate_sha, code_sha):
     check_scope(candidate, live)
     data = json.loads(Path(evidence).read_text())
     if not isinstance(data, dict) or data.get("scope") != "external-sub":
-        raise ValueError("外部Sub证据scope不匹配")
+        raise ValueError("external Sub evidence scope does not match")
     if data.get("candidate_sha256") != candidate_sha or data.get("code_sha256") != code_sha:
-        raise ValueError("外部Sub证据不属于当前候选/代码")
+        raise ValueError("external Sub evidence does not belong to the current candidate/code")
     _check_result(data.get("result"))
 
 
@@ -85,9 +85,9 @@ def main(argv=None):
         action = verify if args.action == "verify" else check_evidence
         action(args.candidate, args.live, args.evidence, args.candidate_sha, args.code_sha)
     except (ValueError, OSError, yaml.YAMLError) as exc:
-        print(f"外部Sub发布校验失败：{exc}", file=sys.stderr)
+        print(f"external Sub release validation failed: {exc}", file=sys.stderr)
         return 1
-    print("external-sub=PASS；HTTP/CPA配置保持不变")
+    print("external-sub=PASS; HTTP/CPA configuration unchanged")
     return 0
 
 

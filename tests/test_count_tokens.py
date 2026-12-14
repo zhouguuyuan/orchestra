@@ -1,4 +1,4 @@
-"""本地 token 预估 HTTP 契约；不加载实例配置、不启动刷新或模型请求。"""
+"""Local token-estimation HTTP contract; no instance configuration, refresh or model requests."""
 
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ def _post(tmp_path, monkeypatch, body=None, *, raw=None):
         gateway = app.state.gateway
 
         async def no_generation(*args, **kwargs):
-            pytest.fail("本地 token 预估不能派发模型请求")
+            pytest.fail("Local token estimation must not dispatch model requests")
 
         monkeypatch.setattr(gateway, "handle", no_generation)
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         try:
-            # 不进入应用 lifespan，避免启动周期额度刷新和控制线程。
+            # Skip application lifespan to avoid periodic quota refresh/control threads.
             async with httpx.AsyncClient(transport=transport, base_url="http://local.test") as client:
                 if raw is None:
                     response = await client.post("/v1/messages/count_tokens", json=body)

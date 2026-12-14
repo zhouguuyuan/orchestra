@@ -1,4 +1,4 @@
-"""OpenAI Chat Completions codec 的单测：纯 JSON 进、纯 JSON 出。"""
+"""OpenAI Chat Completions codec unit tests: JSON input/output only."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ codec = OpenAICodec()
 
 
 def sse_payloads(chunks) -> list[str]:
-    """把 render_stream 的字节流拆成 data 载荷（含 [DONE]）。"""
+    """Split render_stream bytes into data payloads, including [DONE]."""
     raw = b"".join(chunks).decode("utf-8")
     out = []
     for frame in raw.split("\n\n"):
@@ -195,7 +195,7 @@ def test_build_full_shape():
             {"id": "call_9", "type": "function", "function": {"name": "do", "arguments": '{"a": 1}'}}
         ],
     }
-    assert "reasoning_content" not in assistant  # thinking 不是请求字段
+    assert "reasoning_content" not in assistant  # Thinking is not a request field.
 
     assert body["messages"][3] == {"role": "tool", "tool_call_id": "call_9", "content": "done"}
     assert body["messages"][4] == {"role": "tool", "tool_call_id": "call_10", "content": "done2"}
@@ -523,7 +523,7 @@ def test_render_stream_tool_call_reassembles_arguments():
 def test_stream_renderer_feeds_incrementally():
     r = OpenAIStreamRenderer("gpt-inc")
 
-    # 每条事件到达就立刻产出自己的帧，不等整段流结束
+    # Emit each event’s frame immediately, without waiting for the entire stream.
     first = r.feed(Event("start", id="chatcmpl-i", model="gpt-inc"))
     assert len(first) == 1
     obj = json.loads(sse_payloads(first)[0])
@@ -537,7 +537,7 @@ def test_stream_renderer_feeds_incrementally():
     third = r.feed(Event("text", text="B"))
     assert json.loads(sse_payloads(third)[0])["choices"][0]["delta"] == {"content": "B"}
 
-    # usage 事件本身不产帧，留到 finish 统一发
+    # Usage events emit no frame until finish.
     assert r.feed(Event("usage", usage=Usage(input=4, output=2))) == []
 
     finish_chunk = r.feed(Event("stop", stop="end_turn"))
@@ -551,7 +551,7 @@ def test_stream_renderer_feeds_incrementally():
     assert usage_obj["usage"]["prompt_tokens"] == 4
     assert usage_obj["usage"]["completion_tokens"] == 2
 
-    # 关流之后不再产出任何字节
+    # Emit no more bytes after close.
     assert r.feed(Event("text", text="late")) == []
     assert r.finish() == []
 
@@ -564,7 +564,7 @@ def test_render_stream_error_frame():
     assert err["type"] == "upstream"
 
 
-# ------------------------------------------------------------------ 回路
+# ------------------------------------------------------------------ Round trip
 
 
 def test_round_trip_render_stream_decode_sse_collector():

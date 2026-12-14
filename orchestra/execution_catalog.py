@@ -1,4 +1,4 @@
-"""运行中执行目录的公开投影；发现不启动客户端、不查询认证或额度。"""
+"""Public runtime execution catalog; discovery starts no clients and queries no authentication/quota."""
 from __future__ import annotations
 
 import os
@@ -18,7 +18,7 @@ def _installed(executable: str | None) -> bool:
 
 
 def execution_catalog(cfg=None, *, source: str = "configuration") -> dict:
-    """只读取 canonical 配置与本机可执行文件；available 不是运行健康证明。"""
+    """Read canonical configuration/local executables only; available is not runtime-health proof."""
     clients = {name: _installed(shutil.which(name)) for name in ("claude", "codex", "gemini")}
     pools = cfg.model_pools if cfg is not None else {}
     targets = []
@@ -27,16 +27,16 @@ def execution_catalog(cfg=None, *, source: str = "configuration") -> dict:
         method = "seatmux_acp" if target.agent == "agy" else "headless_cli" if supported else None
         code = reason = None
         if not supported:
-            code, reason = "executor_unavailable", "Codex Sub 结果解析仍阻塞；仅开放 Super 会话"
+            code, reason = "executor_unavailable", "Codex Sub terminal-result parsing remains blocked; Super sessions only"
         elif target.agent == "agy":
             if not seatmux_enabled(cfg):
-                code, reason = "backend_plugin_disabled", "SeatMux 后端已停用；不会启动任务"
+                code, reason = "backend_plugin_disabled", "SeatMux backend disabled; no task will start"
             elif cfg.external_sub is None:
-                code, reason = "backend_unconfigured", "尚未配置独立 SeatMux 后端"
+                code, reason = "backend_unconfigured", "Independent SeatMux backend not configured"
             elif not _installed(cfg.external_sub.executable):
-                code, reason = "cli_unavailable", "未发现配置的 SeatMux 可执行文件"
+                code, reason = "cli_unavailable", "Configured SeatMux executable not found"
         elif not clients["gemini" if target.agent == "gemini_cli" else "claude"]:
-            code, reason = "cli_unavailable", "未在服务进程 PATH 中发现对应的原生 CLI 可执行文件"
+            code, reason = "cli_unavailable", "Native CLI executable not found in the service process PATH"
         targets.append({
             "id": target.id, "agent": target.agent, "model": target.model,
             "channel": target.channel, "capabilities": list(target.capabilities),

@@ -1,5 +1,5 @@
-# 原生 Codex-only 目录；不包含凭据，不需要 HTTP provider 或 Gateway。
-# 使用前将模型占位标识替换为你账号可用的精确模型 ID；本例不保证模型资格。
+# Native Codex-only catalog; contains no credentials and needs no HTTP provider or gateway.
+# Before use, replace the model placeholder with an exact model ID your account can use; this example does not guarantee model entitlement.
 settings:
   env_file: null
 providers: {}
@@ -12,4 +12,4 @@ execution_targets:
     provider: null
 model_pools:
   agentos-superior: [codex-personal]
-# Codex Sub 解析仍因原生权限阻塞，不能把仅 native_session 的目标放入 Sub 池。
+# Codex Sub resolution is still blocked by native permissions; do not put native_session-only targets in a Sub pool.

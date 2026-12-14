@@ -12,13 +12,13 @@ const pkg = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
 if (pkg.name !== 'antigravity-claude-proxy' || pkg.version !== '2.9.1') throw Error('Unsupported proxy version; revalidate patch before upgrading');
 const edits = new Map();
 function patch(path, oldText, newText) {
-    // cpSync 保留链接；随后 writeFileSync 会沿副本中的链接改到原包或目录外。
-    // 在创建副本前检查文件及父目录，不通过自动解引用扩大复制范围。
+    // cpSync preserves links; later writes could follow copied links into the original package or outside the directory.
+    // Check files and parents before copying; never expand copy scope through automatic dereferencing.
     let current = source;
     for (const part of path.split('/')) {
         current = join(current, part);
         if (lstatSync(current).isSymbolicLink()) {
-            throw Error(`拒绝 symbolic link 补丁路径：${path}；请使用路径内无符号链接的稳定源码副本`);
+            throw Error(`Symbolic link patch path rejected: ${path}; use a stable source copy without links in its path`);
         }
     }
     const text = edits.get(path) ?? readFileSync(join(source, path), 'utf8');

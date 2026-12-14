@@ -51,6 +51,6 @@ See [local deployment](docs/local-entry.md), [resource admission](docs/resource-
 
 ## Submit a focused pull request
 
-Describe the user outcome, the changed contract, the exact tests and results, and any unverified live behavior. Include regression coverage when behavior changes. Keep the [English overview](README.md) and [Chinese overview](README.zh-CN.md) aligned; maintain detailed configuration and migration instructions in the [operations guide](docs/usage.zh-CN.md). Keep generated credentials, real ledgers, and private configurations out of commits.
+Describe the user outcome, the changed contract, the exact tests and results, and any unverified live behavior. Include regression coverage when behavior changes. Project documentation is maintained in English: keep the [overview](README.md) current and maintain detailed configuration and migration instructions in the [usage guide](docs/usage.md). `README.zh-CN.md` and `docs/usage.zh-CN.md` are compatibility pointers only. Keep generated credentials, real ledgers, and private configurations out of commits.
 
 Contributions use the [MIT license](LICENSE); preserve [third-party notices](THIRD_PARTY_NOTICES.md).

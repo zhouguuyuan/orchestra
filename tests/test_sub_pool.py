@@ -1,4 +1,4 @@
-"""完整任务池：选择先于执行；未知状态和已启动任务不能被静默降级。"""
+"""Full task pool: select before execution; unknown state/started tasks cannot silently degrade."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -28,26 +28,26 @@ def install(monkeypatch, cfg, *, wk=False, native=None):
     monkeypatch.setattr(sub_pool, "fetch_admission", lambda *a: {
         "pool": list(cfg.model_pools["agentos-subordinate"]),
         "targets": {key: {"target": target.to_dict(), "eligible": wk if key == "wk-hy4" else True,
-                           "reason": "ok" if key != "wk-hy4" or wk else "熔断恢复中"}
+                           "reason": "ok" if key != "wk-hy4" or wk else "Breaker recovering"}
                     for key, target in cfg.execution_targets.items() if target.provider is not None},
     })
     def run(target, *args):
         calls.append(target.id)
         if target.agent == "agy" and native is not None:
             return native
-        return {"status": "success", "target_id": target.id, "response": "真实任务结果"}, 0, ""
+        return {"status": "success", "target_id": target.id, "response": "Actual task result"}, 0, ""
     monkeypatch.setattr(sub_pool, "run_target", run)
-    monkeypatch.setattr("orchestra.external_sub.external_status", lambda _: pytest.fail("回退不得依赖配额快照"))
+    monkeypatch.setattr("orchestra.external_sub.external_status", lambda _: pytest.fail("Fallback must not depend on quota snapshots"))
     return calls
 
 
 def dispatch(cfg, tmp_path):
-    return sub_pool.run_pool(cfg, "只读分析项目", str(tmp_path), 30)
+    return sub_pool.run_pool(cfg, "Read-only project analysis", str(tmp_path), 30)
 
 
 def no_eligible():
     return ({"status": "error", "seatmux_exit_code": 1, "native_exit_code": None,
-             "selected_account": None, "error": {"code": "no_eligible_account", "message": "无可用账号"}}, 1, "原始诊断")
+             "selected_account": None, "error": {"code": "no_eligible_account", "message": "no eligible accounts"}}, 1, "Original diagnostic")
 
 
 def test_unavailable_first_executes_gemini_not_luna(cfg, tmp_path, monkeypatch):
@@ -66,11 +66,11 @@ def test_recovered_first_is_selected_for_new_task(cfg, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("error", ["permission_denied", "timeout", "invalid_result", "auth_failed"])
 def test_started_or_unproven_failure_never_replays(cfg, tmp_path, monkeypatch, error):
-    failure = ({"status": "error", "error": {"code": error}, "response": "部分结果"}, 1, "失败证据")
+    failure = ({"status": "error", "error": {"code": error}, "response": "Partial result"}, 1, "Failure evidence")
     calls = install(monkeypatch, cfg, native=failure)
     result, code, diagnostic = dispatch(cfg, tmp_path)
     assert code == 1 and calls == ["hydrogen4"]
-    assert result["error"]["code"] == error and diagnostic == "失败证据"
+    assert result["error"]["code"] == error and diagnostic == "Failure evidence"
 
 
 def test_prestart_no_account_advances_without_reading_quota(cfg, tmp_path, monkeypatch):
@@ -78,23 +78,23 @@ def test_prestart_no_account_advances_without_reading_quota(cfg, tmp_path, monke
     result, code, diagnostic = dispatch(cfg, tmp_path)
     assert code == 0 and calls == ["hydrogen4", "cpa-luna"]
     skipped = result["selection"]["skipped"][1]
-    assert skipped["reason"] == "no_eligible_account"  # 不把未知/过期/忙碌伪称为耗尽。
+    assert skipped["reason"] == "no_eligible_account"  # Never label unknown/expired/busy as exhausted.
     assert skipped["error"] == no_eligible()[0]["error"] and skipped["seatmux_exit_code"] == 1
-    assert "原始诊断" in diagnostic
+    assert "Original diagnostic" in diagnostic
 
 
 @pytest.mark.parametrize("error", ["seatmux_unavailable", "not_configured", "no_available_account", "agent_not_installed"])
 def test_explicit_prestart_unavailability_advances(cfg, tmp_path, monkeypatch, error):
-    failure = ({"status": "error", "native_started": False, "error": {"code": error}}, 1, "启动前失败")
+    failure = ({"status": "error", "native_started": False, "error": {"code": error}}, 1, "Pre-start failure")
     calls = install(monkeypatch, cfg, native=failure)
     result, code, diagnostic = dispatch(cfg, tmp_path)
     assert code == 0 and calls == ["hydrogen4", "cpa-luna"]
-    assert result["selection"]["skipped"][1]["reason"] == error and diagnostic == "启动前失败"
+    assert result["selection"]["skipped"][1]["reason"] == error and diagnostic == "Pre-start failure"
 
 
 @pytest.mark.parametrize("change", [
     {"native_started": True}, {"native_started": 0}, {"native_exit_code": 1},
-    {"selected_account": "chosen"}, {"response": "部分结果"}, {"permission_denials": ["Write"]},
+    {"selected_account": "chosen"}, {"response": "Partial result"}, {"permission_denials": ["Write"]},
     {"seatmux_exit_code": 0}, {"seatmux_exit_code": None},
     {"native_started": False, "error": {"code": "permission_denied"}},
     {"native_started": False, "error": {"code": "timeout"}},
@@ -139,7 +139,7 @@ def test_real_seatmux_receipt_flows_to_next_executor(cfg, tmp_path, monkeypatch,
 
     def execute(self, task, target):
         calls.append(target.id)
-        return SubResult(target, {"status": "success", "response": "已完成"}, 0)
+        return SubResult(target, {"status": "success", "response": "Completed"}, 0)
 
     monkeypatch.setattr(NativeAgentExecutor, "execute", execute)
     workspace = tmp_path / "project"
@@ -160,7 +160,7 @@ def test_live_configuration_mismatch_starts_nothing(cfg, tmp_path, monkeypatch):
 def test_unreadable_admission_does_not_jump_to_another_executor(cfg, tmp_path, monkeypatch):
     calls = install(monkeypatch, cfg)
     def unavailable(*args):
-        raise ValueError("网关准入读取失败")
+        raise ValueError("Gateway admission read failed")
     monkeypatch.setattr(sub_pool, "fetch_admission", unavailable)
     result, code, _ = dispatch(cfg, tmp_path)
     assert code != 0 and calls == []

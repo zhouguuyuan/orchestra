@@ -1,8 +1,8 @@
-"""Super/Sub 角色池：有序成员的候选改写 + 路由消费。
+"""Super/Sub role pools: ordered candidate edits and actual routing consumption.
 
-⛔ 不触碰真实 `staging/` / `config/`：每个用例都在 `tmp_path` 造小型假配置，
-把候选路径注入 `create_app`。测试只证明候选被安全改写、其他池/alias/生产配置
-不变，以及运行路由只对两个角色 alias 消费顺序。
+Never touch real `staging/` / `config/`: every case uses `tmp_path` a small synthetic configuration,
+injecting candidate paths into `create_app`. Tests prove safe candidate edits with other pools/aliases/production
+unchanged, and ordered routing only for the two role aliases.
 """
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ model_aliases:
 
 
 class PoolHarness:
-    """临时 live 配置 + 临时候选 + 注入路径的 app。"""
+    """Temporary live/candidate configurations and path-injected app."""
 
     def __init__(
         self,
@@ -188,7 +188,7 @@ def targets(*pairs: tuple[str, str]) -> list[dict]:
     return [{"provider": provider, "model": model} for provider, model in pairs]
 
 
-# --------------------------------------------------------------------------- 写接口
+# --------------------------------------------------------------------------- Write API
 
 
 def test_two_role_pools_can_add_remove_and_reorder_independently(tmp_path):
@@ -199,7 +199,7 @@ def test_two_role_pools_can_add_remove_and_reorder_independently(tmp_path):
         pid: set(spec.models) for pid, spec in h.cfg.providers.items()
     }
 
-    # Super：加入 ant_b/b1，并把两个原有成员换序。
+    # Super adds ant_b/b1 and reverses the original members.
     res = run(
         h.request(
             "PUT",
@@ -214,7 +214,7 @@ def test_two_role_pools_can_add_remove_and_reorder_independently(tmp_path):
     data = res.json()
     assert data["saved"] is True
     assert data["published"] is False
-    assert data["notice"] == "候选已保存，运行中未变"
+    assert data["notice"] == "Candidate saved; runtime unchanged"
 
     candidate_cfg = GatewayConfig.load(h.candidate)
     assert candidate_cfg.aliases["agentos-superior"].targets == (
@@ -222,18 +222,18 @@ def test_two_role_pools_can_add_remove_and_reorder_independently(tmp_path):
         ("ant_a", "a1"),
         ("ant_a", "a2"),
     )
-    # 另一个池与其它 alias 一个都不许动。
+    # Never change the other pool or unrelated aliases.
     assert candidate_cfg.aliases["agentos-subordinate"].targets == (
         ("ant_b", "b1"),
         ("ant_a", "shared"),
     )
     assert candidate_cfg.aliases["other"].targets == (("ant_a", "a1"),)
-    # 池编辑不是模型注册表：provider/models 完全不变。
+    # Pool editing is not model registration: providers/models remain unchanged.
     assert {pid: set(spec.models) for pid, spec in candidate_cfg.providers.items()} == before_models
     assert h.live_bytes == before_live
     assert running_snapshot(h.cfg) == before_running
 
-    # Sub：先用新 revision 换序（shared 提前），再删掉 shared；Super 保持上一步结果。
+    # Sub uses the new revision to move shared first, then removes it; Super retains its previous result.
     res = run(
         h.request(
             "PUT",
@@ -310,7 +310,7 @@ def test_pure_reorder_makes_diff_changed_and_reports_before_after(tmp_path):
         {"provider": "ant_a", "model": "a2"},
         {"provider": "ant_a", "model": "a1"},
     ]
-    # 差异视图不能借 provider/model 之外的内容泄密。
+    # Diff views must not leak content beyond provider/model identities.
     text = res.text
     assert "ANT_A_KEY" not in text
     assert "base_url" not in text
@@ -342,7 +342,7 @@ def test_shared_alias_anchor_is_copy_on_write(tmp_path):
         ("ant_b", "b1"),
         ("ant_a", "a1"),
     )
-    # 锚点共享的另外两个 alias 必须保持原顺序/原值。
+    # The two other aliases sharing anchors must retain original order/values.
     assert candidate_cfg.aliases["agentos-subordinate"].targets == (
         ("ant_a", "a1"),
         ("ant_b", "b1"),
@@ -359,23 +359,23 @@ def test_shared_alias_anchor_is_copy_on_write(tmp_path):
 @pytest.mark.parametrize(
     ("pool", "pool_targets", "status", "needle"),
     [
-        ("agentos-superior", [], 422, "非空"),
+        ("agentos-superior", [], 422, "nonempty"),
         (
             "agentos-superior",
             targets(("ant_a", "a1"), ("ant_a", "a1")),
             422,
-            "重复",
+            "duplicate",
         ),
-        ("agentos-superior", targets(("nope", "a1")), 404, "未知 provider"),
-        ("agentos-superior", targets(("ant_a", "nope")), 404, "模型不存在"),
+        ("agentos-superior", targets(("nope", "a1")), 404, "Unknown provider"),
+        ("agentos-superior", targets(("ant_a", "nope")), 404, "Model does not exist"),
         ("agentos-superior", targets(("openai_x", "o1")), 422, "Anthropic"),
-        ("not-a-pool", targets(("ant_a", "a1")), 404, "未知模型池"),
+        ("not-a-pool", targets(("ant_a", "a1")), 404, "Unknown model pool"),
         ("", targets(("ant_a", "a1")), 422, "pool"),
         (
             "agentos-superior",
             [{"provider": "ant_a", "model": "a1", "extra": 1}],
             422,
-            "恰好包含",
+            "contain exactly",
         ),
     ],
     ids=[
@@ -454,7 +454,7 @@ def test_stale_revision_is_409_and_never_overwrites(tmp_path):
     )
 
     assert res.status_code == 409
-    assert "revision 冲突" in res.json()["detail"]
+    assert "revision conflict" in res.json()["detail"]
     assert h.candidate_bytes == after_other
     assert h.live_bytes == before_live
 
@@ -467,7 +467,7 @@ def test_cross_origin_and_non_json_pool_writes_are_rejected(tmp_path):
         h.request("PUT", body=body, headers={"Origin": "http://evil.example"})
     )
     assert res.status_code == 403
-    assert "跨源" in res.json()["detail"]
+    assert "Cross-origin write rejected" in res.json()["detail"]
 
     res = run(
         h.request(
@@ -479,14 +479,14 @@ def test_cross_origin_and_non_json_pool_writes_are_rejected(tmp_path):
     assert res.status_code == 415
     assert "application/json" in res.json()["detail"]
 
-    # 同源正常放行，证明上面的 403 不是「有 Origin 就拒」。
+    # Allow same-origin requests, proving the preceding 403 does not reject every Origin header.
     res = run(
         h.request("PUT", body=body, headers={"Origin": "http://testserver"})
     )
     assert res.status_code == 200, res.text
 
 
-# --------------------------------------------------------------------------- 路由消费
+# --------------------------------------------------------------------------- Routing consumption
 
 
 W5H = WindowSpec("5h", 18000, 1000.0, "rolling")
@@ -550,7 +550,7 @@ def request(alias: str, session: str = "s1", est: float = 1.0) -> GatewayRequest
 
 def test_role_alias_uses_pool_order_while_normal_alias_keeps_tier(tmp_path):
     assert set(ROLE_POOL_ALIASES) == {"agentos-superior", "agentos-subordinate"}
-    # 列表顺序 = first, second；tier 顺序恰好相反（second 更优先）。
+    # List order is first, second; tier priority is deliberately opposite.
     first = provider("first", tier=2)
     second = provider("second", tier=1)
     cfg, router, _ledger = build_router(
@@ -583,7 +583,7 @@ def test_healthy_sticky_session_is_not_moved_by_pool_reorder(tmp_path):
     assert d1.provider.id == "first"
     assert d1.stuck_to_session is False
 
-    # 改顺序后，新会话按新顺序；已绑定且健康的会话仍粘在原渠道。
+    # New sessions follow edited order; healthy bound sessions retain their original channel.
     cfg.aliases["agentos-superior"] = AliasSpec(
         "agentos-superior", (("second", "m"), ("first", "m"))
     )
@@ -641,11 +641,11 @@ def test_multiple_payg_members_follow_pool_order_only_after_legal_fallback(tmp_p
             ]
         },
     )
-    # Plan 仍有额度：PAYG 一步都不能上（即使 pay2 的 tier 更优）。
+    # Plan quota remains: do not reach PAYG even if pay2 has better tier priority.
     fresh = router.select(request("agentos-superior", "fresh"), now=time.time())
     assert fresh.provider.id == "plan", fresh.reason
 
-    # Plan 额度耗尽后，兜底合法触发；角色池按列表顺序取 pay1，而不是 tier 更优的 pay2。
+    # After plan exhaustion, legal fallback follows role-pool order pay1, not pay2’s better tier.
     ledger.record("plan", 100.0)
     fallback = router.select(request("agentos-superior", "fallback", est=5.0), now=time.time())
     assert fallback.provider.id == "pay1", fallback.reason
@@ -653,7 +653,7 @@ def test_multiple_payg_members_follow_pool_order_only_after_legal_fallback(tmp_p
 
 
 def test_super_and_sub_do_not_overwrite_each_others_binding(tmp_path):
-    """相同 session 分别调用两个角色入口，不能互相覆盖绑定或误记 rebind。"""
+    """The same session can call both roles without overwriting bindings or miscounting rebinds."""
     gpt = provider("gpt", tier=1)
     backup = provider("backup", tier=2)
     hy4 = provider("hy4", tier=1)
@@ -675,20 +675,20 @@ def test_super_and_sub_do_not_overwrite_each_others_binding(tmp_path):
     d2 = router.select(request("agentos-subordinate", shared_session), now=now + 1)
     assert d2.provider.id == "hy4", d2.reason
     assert not d2.reason.startswith("rebind-from"), (
-        f"sub 换的是自己的绑定，不该记成 super 的 rebind：{d2.reason}"
+        f"Sub changed its own binding and must not count as a Super rebind: {d2.reason}"
     )
 
     rebinds_before = router.rebinds
     d3 = router.select(request("agentos-superior", shared_session), now=now + 2)
     assert d3.provider.id == "gpt", (
-        f"super 的粘滞被 sub 覆盖了：{d3.reason}"
+        f"Sub overwrote Super affinity: {d3.reason}"
     )
     assert d3.stuck_to_session is True, d3.reason
-    assert router.rebinds == rebinds_before, "super 没换渠道，不该记 rebind"
+    assert router.rebinds == rebinds_before, "Super did not switch channels and must not count a rebind"
 
 
 def test_degraded_session_returns_to_the_preferred_pool_member(tmp_path):
-    """首选停用时降级，解除停用且过了最小粘滞后同一会话回切。"""
+    """Disable preferred, degrade, then recover the same session after reenablement and minimum dwell."""
     first = provider("first", tier=1)
     second = provider("second", tier=2)
     cfg, router, ledger = build_router(
@@ -698,7 +698,7 @@ def test_degraded_session_returns_to_the_preferred_pool_member(tmp_path):
     )
     now = time.time()
 
-    # ① 首选不可准入（人工停用）⇒ 会话降级到 second，并记下降级标记与起点。
+    # 1. Manual disablement makes preferred inadmissible; bind second and record degradation/start.
     ledger.set_provider_disabled("first", True)
     d1 = router.select(request("agentos-superior", "sess-1"), now=now)
     assert d1.provider.id == "second", d1.reason
@@ -706,17 +706,17 @@ def test_degraded_session_returns_to_the_preferred_pool_member(tmp_path):
     assert router.affinity.get(key, now).degraded is True
     assert router.affinity.get(key, now).degraded_since == pytest.approx(now)
 
-    # ② 首选恢复但仍在 dwell 内 ⇒ 继续粘滞，不考察更靠前的成员。
+    # 2. Preferred recovers during dwell; retain sticky without considering earlier members.
     ledger.set_provider_disabled("first", False)
     d2 = router.select(request("agentos-superior", "sess-1"), now=now + 299)
     assert d2.provider.id == "second", d2.reason
     assert "recovery-dwell remaining=1.0s" in d2.reason
     assert router.affinity.get(key, now + 299).degraded_since == pytest.approx(now)
 
-    # ③ 超过 dwell ⇒ 这条会话回池，并清空降级状态。
+    # 3. After dwell, return this session to the pool and clear degradation.
     d3 = router.select(request("agentos-superior", "sess-1"), now=now + 301)
     assert d3.provider.id == "first", (
-        f"首选已恢复，降级会话仍粘在低档（会一直不花 gpt 额度）：{d3.reason}"
+        f"Preferred recovered but degraded session still sticks below it, indefinitely avoiding its quota: {d3.reason}"
     )
     recovered = router.affinity.get(key, now + 301)
     assert recovered.degraded is False
@@ -724,7 +724,7 @@ def test_degraded_session_returns_to_the_preferred_pool_member(tmp_path):
 
 
 def test_sticky_on_the_preferred_member_is_never_displaced(tmp_path):
-    """负控：本来就在首选上的会话，不会被「让位」逻辑搬走。"""
+    """Negative control: an already-preferred session must not be displaced by yielding logic."""
     first = provider("first", tier=1)
     second = provider("second", tier=2)
     cfg, router, _ledger = build_router(
@@ -778,8 +778,8 @@ def test_recovery_uses_quantum_gate_before_displacing_a_healthy_binding(tmp_path
         {"agentos-superior": [("first", "m"), ("second", "m")]},
         recovery_min_dwell_s=0,
     )
-    # 额度准入与量化门槛分开验证，不让生命周期提前挡住 first；
-    # dwell=0 让本例只考察量化门槛。
+    # Separate quota admission from quantum threshold so lifecycle does not preemptively block first;
+    # dwell=0 isolates quantum behavior in this case.
     cfg.control = replace(cfg.control, drain_headroom=0, recover_headroom=0)
     router = Router(cfg, router.quota, router.affinity, router.breaker)
     now = time.time()
@@ -834,11 +834,11 @@ def test_recovery_distinguishes_models_within_one_provider(tmp_path):
     assert router.rebinds == 1
 
 
-# ------------------------------------------------------- 降级回切的最小粘滞时长
+# ------------------------------------------------------- Minimum degraded dwell
 
 
 def degraded_router(tmp_path, *, recovery_min_dwell_s: float) -> tuple[Router, Ledger, float]:
-    """首选暂时停用 ⇒ 同一会话降级到 second；返回时首选已恢复。"""
+    """Temporarily disable preferred; bind the same session to second, then recover preferred before return."""
     first, second = provider("first"), provider("second")
     _cfg, router, ledger = build_router(
         tmp_path, [first, second],
@@ -865,7 +865,7 @@ def test_degraded_session_keeps_sticky_immediately_after_recovery(tmp_path):
 
 def test_degraded_session_recovers_after_minimum_dwell(tmp_path):
     router, _ledger, now = degraded_router(tmp_path, recovery_min_dwell_s=300.0)
-    # 边界前仍粘滞；刚好到 dwell 才考察更靠前且已可准入的首选。
+    # Remain sticky before the boundary; consider recovered preferred exactly at dwell.
     before = router.select(request("agentos-superior"), now=now + 299.9)
     assert before.provider.id == "second", before.reason
 

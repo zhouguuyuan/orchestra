@@ -1,4 +1,4 @@
-"""额度子包。"""
+"""Quota package."""
 from .ledger import Ledger
 from .manager import QuotaManager
 

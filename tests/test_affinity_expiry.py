@@ -1,4 +1,4 @@
-"""观测出口与实际择路共用 TTL，不展示或保留闲置的过期绑定。"""
+"""Observation and routing share TTL; neither displays nor retains idle expired bindings."""
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +27,7 @@ def test_observation_removes_expired_without_prior_lookup(reader, state):
         assert [row["session_id"] for row in result] == ["live"]
     else:
         assert result == {"live-domain": 1}
-    assert set(store._binds) == {"live"}, "闲置过期项也应回收，而非仅隐藏"
+    assert set(store._binds) == {"live"}, "Reclaim idle expired entries rather than merely hiding them"
 
 
 def test_snapshot_preserves_exact_ttl_and_does_not_refresh_dwell():
@@ -67,7 +67,7 @@ def test_admin_health_does_not_report_expired_sessions(tmp_path, monkeypatch):
         store.bind(scope_key("shared", "pool-b"), "new", "live-domain", "m", now=NOW - 1)
         monkeypatch.setattr(affinity_module.time, "time", lambda: NOW)
         try:
-            # 不进入 lifespan，不刷新额度、启动控制线程或发出模型请求。
+            # Skip lifespan: no quota refresh, control threads or model requests.
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://local.test") as client:
                 response = await client.get("/admin/health")

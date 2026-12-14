@@ -91,7 +91,7 @@ def test_policy_denied_before_cli_discovery_or_task_read(tmp_path, monkeypatch, 
     monkeypatch.setattr('orchestra.super_session.shutil.which', lambda _: pytest.fail('policy must be checked first'))
     assert invoke(tmp_path, monkeypatch, ['--policy', str(policy)]) == 2
     result = json.loads(capsys.readouterr().out)
-    assert result['executed'] is False and 'execution policy' in result['error']['message']
+    assert result['executed'] is False and 'Execution policy forbids channel claude-native' in result['error']['message']
 
 
 @pytest.mark.parametrize('prompt', ['', ' ', 'é' * (1024 * 1024 + 1), 'x' * (2 * 1024 * 1024 + 20)])

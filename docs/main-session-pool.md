@@ -32,6 +32,10 @@ settings:
 
 官方 CLI 明确返回限流或额度拒绝，且当前模型回合尚未交出文字或工具时，网关冷却该目标并继续 canonical 池。调用方已执行的工具及结果作为历史交给后继。已有 CC 从 HTTP 后端接入时，也可导入完整配对的外部工具历史。缺少重置时间时冷却 60 秒。连续 HTTP 后继沿用有序路由、用量和付费门禁。
 
+**后继按会话粘滞，不自动回切首位。** 一档明确限流后，同一入口 alias × 会话落到健康二档，后续用户回合、工具轮结束、首位冷却到期或额度恢复都不触发回切。新会话仍按 canonical 顺序选路；当前绑定失效、目标被移除或被额度/停用等准入拒绝时才重新选择。原生执行进程的回收不清空路由绑定；绑定沿用网关既有内存存储与 6 小时 TTL，不承诺跨服务重启保留。HTTP-only 池的旧恢复调度和 PAYG 回 Plan 的费用保护不变。
+
+原生入口和 HTTP 后继复用同一个会话身份及 affinity store；缺少显式会话身份时，以首条用户消息派生，不把可变 system/tools 纳入该入口的身份。工具续接仍须唯一匹配活动执行的完整待处理 ID 集合，不能用路由粘滞替代执行互斥或工具归属。
+
 普通工具结果继续按会话及完整 ID 集合交回活动进程。原生进程过期或因网关重启退出后，若历史中最后一批 Claude 工具调用与回传结果完整配对，且没有活动进程持有这些调用，网关可用这些历史启动一次文本回复。Claude 明确限流时，可用已配置且通过准入检查的 Plan HTTP 目标完成回复。恢复回合关闭工具，下一条用户消息恢复正常工具选择。旧工具结果中的图片由文字占位，原始图片保存在前端历史中。
 
 认证失败、权限拒绝、超时、协议损坏、未知启动状态，以及已交出文字或工具后的错误，不跨目标重放。错误保留为 HTTP 错误或 SSE error，不补成功终态。
@@ -68,7 +72,7 @@ settings:
 
 ```bash
 python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py
-python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py
+python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py tests/test_native_stickiness.py
 python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
 python -m pytest -o addopts= -q tests/test_btw_isolation.py tests/test_native_only_config.py
 python -m pytest -o addopts= -q tests/test_stream_terminal.py tests/test_gateway_translation.py tests/test_request_error_diagnostics.py
@@ -80,6 +84,8 @@ python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/tes
 合成测试覆盖流式文字、同一前端工具往返、完整历史传给 HTTP 后继、首位明确限流、冷却、权限/认证/半途失败不重放，以及断连清理。合成 CLI 不证明真实订阅或所有前端功能；真实验收还须使用已登录的原生 CLI，通过实际 HTTP/SSE 入口完成工具往返，并分别标注真实模型与受控故障注入证据。
 
 ## 参考与选择
+
+跨回合后继粘滞调研了 [LiteLLM 的 session repinning](https://github.com/BerriAI/litellm/blob/main/litellm/router.py) 与[失败 pin 重试修复](https://github.com/BerriAI/litellm/pull/48134)。其 deployment pin 与冷却分离的思路匹配本问题，但引入另一套路由器不能解决现有原生入口跳过 affinity 的缺陷，且该项目含不同许可范围，不能把全仓当作统一 MIT 源码复制。本修复不引入其依赖或源码，直接复用本仓 MIT 的 `AffinityStore`、稳定会话身份和 HTTP 准入；不增加第二套会话 pin。回退使用上一版本代码，费用/权限门禁不变。
 
 侧问格式参考公开的 [Claude Code 侧问说明](https://github.com/anthropics/claude-code/issues/114856) 与 [Agents-Anywhere 的 side_question 接入](https://github.com/anywhere-labs/Agents-Anywhere/pull/916)，并通过未修改的官方 CLI 2.1.346 连接本机合成上游实测确认。复用现有会话隔离，不引入另一套并发框架或复制第三方实现；后者的新进程适配面向其连接器，不能代替本入口对 Messages 请求的分类。
 

@@ -218,7 +218,8 @@ class Router:
                 #    以当前 provider/model 绑定 bound_at 计算驻留时间（换到另一个
                 #    provider/model 重新起算，旧 degraded_since 保留链审计）。
                 #    满 dwell 后按 recovery_check_interval_s 节流检查所有更靠前级。
-                if binding.degraded:
+                if binding.degraded and not self.cfg.uses_native_backend(req.model_alias):
+                    # 完整原生池由会话粘滞持有后继；旧 HTTP-only 池的恢复调度不变。
                     dwell = max(0.0, self.cfg.control.recovery_min_dwell_s)
                     elapsed = max(0.0, now - binding.bound_at)
                     remaining = dwell - elapsed

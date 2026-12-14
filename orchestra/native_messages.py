@@ -14,6 +14,7 @@ from .core.ir import Collector, Event, Usage
 from .core.protocols.anthropic import AnthropicCodec
 from .core.sessions import derive
 from .external_sub import native_task_completed
+from .router.affinity import scope_key
 from .server_search import SearchError, relay_tool, search_web, validate_search
 
 _CLAUDE_TOOL_ID = re.compile(r"toolu_cw_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
@@ -373,6 +374,21 @@ class NativeMessages:
         handle = asyncio.get_running_loop().call_later(delay, fire)
         session.timer = handle
 
+    def _bind_native(self, key, target):
+        # 执行进程随回合回收；路由绑定复用网关的同一 affinity，不随 remove 清空。
+        affinity_key = scope_key(key[1], key[0])
+        binding = self.gateway.affinity.get(affinity_key)
+        if (binding is None or binding.failed
+                or (binding.provider_id, binding.model) != (target.id, target.model)):
+            self.gateway.affinity.bind(affinity_key, target.id, "native:" + target.id, target.model)
+
+    def _bind_http(self, key, result):
+        # 固定 HTTP 目标/历史恢复使用目标 alias，但后续用户回合仍从完整池进入。
+        spec = self.gateway.cfg.providers.get(result.provider_id)
+        if spec is not None and result.model in spec.models:
+            self.gateway.affinity.bind(scope_key(key[1], key[0]), spec.id,
+                                       spec.cache_domain, result.model)
+
     async def _continue_tool_search(self, key, previous, body):
         from .claude_bridge import ClaudeBridgeSession
         from .engine import GatewayError
@@ -403,7 +419,7 @@ class NativeMessages:
         return session, first
 
     async def http_target(self, key, session, protocol, body, headers, query, request_id, request_context):
-        """HTTP后继也固定到工具轮结束，不能下一轮重新切回SeatMux。"""
+        """HTTP 后继复用会话级路由绑定；执行对象仍只保留到工具轮结束。"""
         from .core.stream import SSESplitter
         from .engine import GatewayError
 
@@ -417,8 +433,12 @@ class NativeMessages:
         try:
             http_pool = getattr(session, "http_pool", False)
             kwargs = {"_http_pool": True} if http_pool else {}
-            result = await self.gateway.handle(protocol, {**body, "model": body["model"] if http_pool else session.target.alias}, headers, query,
+            # 与原生入口共用稳定身份，不能再用可变 system/tools 重新派生 HTTP 绑定。
+            routing_headers = {**headers, "x-session-id": key[1]}
+            result = await self.gateway.handle(protocol, {**body, "model": body["model"] if http_pool else session.target.alias}, routing_headers, query,
                 request_id=request_id, request_context=request_context, **kwargs)
+            if not http_pool:
+                self._bind_http(key, result)
         except BaseException:
             session.lock.release()
             await self.remove(key, session)
@@ -501,7 +521,7 @@ class NativeMessages:
         result.stream = NativeResponseStream(stream(), abort)
         return result
 
-    async def recover_on_plan(self, target, body, headers, query, request_id, request_context):
+    async def recover_on_plan(self, key, target, body, headers, query, request_id, request_context):
         from .claude_bridge import completed_tool_http_prompt
         from .engine import GatewayError
 
@@ -510,11 +530,12 @@ class NativeMessages:
         recovery = {key: body[key] for key in ("system", "max_tokens", "metadata") if key in body}
         recovery.update(model=target.alias, stream=False,
                         messages=[{"role": "user", "content": completed_tool_http_prompt(body)}])
-        result = await self.gateway.handle("anthropic", recovery, headers, query,
+        result = await self.gateway.handle("anthropic", recovery, {**headers, "x-session-id": key[1]}, query,
             request_id=request_id, request_context=request_context)
         reply = self.codec.read_response(result.body or {})
         if not reply.text().strip() or reply.tool_calls() or reply.stop_raw == "tool_use":
             raise GatewayError(502, "native_recovery_invalid_response", "Plan 后继未完成纯文本工具续接")
+        self._bind_http(key, result)
         reply.parts = [part for part in reply.parts if part.kind == "text"]
         result.decision_reason = "canonical-plan-history:" + target.id
         if not body.get("stream"):
@@ -649,8 +670,17 @@ class NativeMessages:
             return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
         if session is None:
             order = self.gateway.cfg.model_pools[body["model"]]
+            binding = self.gateway.affinity.get(scope_key(scope[1], scope[0]))
+            pinned = None
+            if binding is not None and not binding.failed:
+                pinned = next((item for item in order
+                               if ((self.gateway.cfg.execution_targets[item].provider or item,
+                                    self.gateway.cfg.execution_targets[item].model)
+                                   == (binding.provider_id, binding.model))), None)
+            # 首位恢复不抢回健康后继；绑定失效/被移除时才重新消费 canonical 顺序。
+            selection_order = [pinned, *(item for item in order if item != pinned)] if pinned else order
             recovery_limit = None
-            for target_id in order:
+            for target_id in selection_order:
                 target = self.gateway.cfg.execution_targets[target_id]
                 from .claude_bridge import ClaudeBridgeSession, bridges
 
@@ -675,6 +705,7 @@ class NativeMessages:
                         await self.remove(key, session)
                         raise
                     if first.get("type") == "ready":
+                        self._bind_native(key, target)
                         logging.getLogger(__name__).info("native_bridge_selected request_id=%s target=%s requested_model=%s served_model=%s",
                             request_id, target.id, target.model, session.served_model)
                         break
@@ -692,7 +723,7 @@ class NativeMessages:
                     if spec is not None and spec.is_plan:
                         eligible, _ = self.gateway.router.task_admission(spec, spec.models[target.model], time.time())
                         if eligible:
-                            return await self.recover_on_plan(target, body, headers, query, request_id, request_context)
+                            return await self.recover_on_plan(key, target, body, headers, query, request_id, request_context)
                     continue
                 if target.native_session_only:
                     # 仅原生会话的可选渠道不冒充 ACP/HTTP，也不借用 SeatMux 认证。
@@ -702,8 +733,9 @@ class NativeMessages:
                         raise GatewayError(400, "unsupported_server_tool", "当前 HTTP 后继未提供服务端搜索桥接；未启动或重放任务")
                     spec = self.gateway.cfg.providers[target.provider]
                     eligible, _ = self.gateway.router.task_admission(spec, spec.models[target.model], time.time())
-                    if not eligible:
+                    if not eligible and target_id != pinned:
                         continue
+                    # 已绑定 HTTP 的继续准入由 Router 完整检查，不能用新会话门槛赶走。
                     session = NativeSession(self.gateway.cfg.external_sub, target)
                     # 原生首选之后连续的 HTTP 后继复用已有有序池、额度和付费门禁。
                     from .claude_bridge import bridge_enabled
@@ -729,6 +761,7 @@ class NativeMessages:
                     while first.get("type") == "alive" and time.monotonic() < deadline:
                         first = await session.event(deadline)
                     if first.get("type") == "ready":
+                        self._bind_native(key, target)
                         session.ready = True
                         session.account = first.get("account")
                     if first.get("type") != "ready":

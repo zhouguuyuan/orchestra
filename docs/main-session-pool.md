@@ -23,7 +23,7 @@ settings:
 2. 选中官方目标后，网关在私有临时目录启动官方 CLI。认证、刷新与模型请求留在 CLI；不读取或复制原生凭据，不改 HOME、登录、托管策略或嵌套保护。
 3. CLI 的 partial `stream-json` 文本事件转换为同一 HTTP 连接上的 SSE，前端增量显示，不等待完成后粘贴 `result`。
 4. CLI 仅拥有显式声明的 MCP 中继工具，没有内置业务工具。每个调用通过私有 Unix socket 交回网关，再以原始名称及新 `tool_use_id` 返回当前 CC。工具输入按调用方 JSON Schema 校验。
-5. 当前 CC 执行自己的权限流程和工具，把 `tool_result` 发回。网关按会话及完整待处理 ID 集合唯一匹配，唤醒原来的 MCP 调用；不重新提交业务任务。续接身份优先使用显式会话头或 `metadata.user_id`，缺失时使用首条用户消息，不把会变化的 system、缓存标记或工具目录放入执行匹配键。HTTP 后继可以更新工具目录；活动原生会话的工具定义仍须单独保持一致，真正变化返回 `tool_catalog_changed`，不冒充会话丢失。
+5. 当前 CC 执行自己的权限流程和工具，把 `tool_result` 发回。网关按会话及完整待处理 ID 集合唯一匹配并唤醒原来的 MCP 调用。续接身份优先使用显式会话头或 `metadata.user_id`，缺失时使用首条用户消息。HTTP 后继可以更新工具目录。Claude 的活动 `ToolSearch` 返回 `tool_reference` 时，网关允许添加这些引用的客户端工具，并让同一个 Claude 目标从已完成的调用及结果继续推理。原有工具定义保持一致，无关变更返回 `tool_catalog_changed`。工具执行仍由前端审批。
 6. 原生 CLI 的有效成功终态与退出码共同决定完成；HTTP 200、进程启动或文本本身不算成功。取消、断连、超时和服务关闭回收本次自有进程组、待处理调用和临时目录。
 
 只允许中继工具不等于批准业务工具：内部 MCP 回调不执行文件、Shell 或网络业务操作；真正授权仍在当前 CC。原生拒绝不能通过换目标绕过。
@@ -52,6 +52,8 @@ settings:
 
 ## 故障定位与升级
 
+- ToolSearch 引用的目录新增会在同一目标上从已完成结果继续；重建 CLI 的 I/O、内容格式或超时异常返回 `502 native_continuation_failed`，清理新旧会话，不重放工具、不换目标。取消仍保持取消语义。
+- 代码发布使用新的包版本，不覆盖同版本 wheel 后只凭安装器的“已安装”判定更新成功。先在隔离环境验证发布 wheel，再升级已有工具环境；`orchestra deploy --restart` 仍须通过活动会话检查。失败时保留原包用于代码回退，不覆盖账号、配置或账本。
 - 官方 CLI 的结构化错误保留类别：额度/限速为 `429 rate_limit`，认证为 `401 authentication_failed`，权限为 `403 permission_denied`，账单为 `402 billing_error`，过载为 `529 overloaded`；未知协议或内部错误才按 `502` 处理。日志 `native_bridge_failed` 带 request ID、target 和 code，不记录账号正文或凭据。分类不扩大顺流条件，已输出内容或工具后仍不自动重放。
 - HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。
 - 无效或非有限原生用量读数按未知处理，不把它变成实测零，也不让计数转换异常打断有效回复。
@@ -61,6 +63,7 @@ settings:
 
 ```bash
 python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py
+python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py
 python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
 python -m pytest -o addopts= -q tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py
 python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py

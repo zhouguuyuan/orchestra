@@ -292,24 +292,31 @@ def _matches_latest_tool_calls(messages, ids):
 
 def _readonly_snapshot(body, ids, tools, choice):
     """侧问的工具结果只是历史快照，不是交给主执行的续接命令。"""
-    if tools and choice.get("type") != "none":
-        return False
     messages = body["messages"]
-    last = messages[-1]
+    # 官方 hooks 可以在用户问题之后追加 system 消息；它不是新的用户轮。
+    last = next((message for message in reversed(messages) if message.get("role") != "system"), {})
     if last.get("role") != "user":
         return False
     content = last.get("content")
-    # 必须有新的独立问题。只有 tool_result 的请求仍须匹配原活动进程，
-    # 不能借只读模式导入丢失的原生调用、重启原任务。
+    texts = []
     if isinstance(content, str):
-        question = bool(content.strip())
+        texts = [content]
     elif isinstance(content, list):
-        question = (not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-                    and any(isinstance(b, dict) and b.get("type") == "text"
-                            and isinstance(b.get("text"), str) and b["text"].strip() for b in content))
-    else:
-        question = False
-    return question and _matches_latest_tool_calls(messages, ids)
+        texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text"
+                 and isinstance(b.get("text"), str)]
+    # 官方 CLI 为复用前缀缓存保留 tools/auto，并将侧问提醒与问题合并进
+    # 最后一条 user。只认顶层原生提醒，不把工具输出或旧历史当控制信号。
+    def side_reminder(text):
+        return (text.startswith("<system-reminder>This is a side question from the user.")
+                and "- You have NO tools available" in text)
+
+    native_side_question = any(side_reminder(text) for text in texts)
+    if tools and choice.get("type") != "none" and not native_side_question:
+        return False
+    # 必须有提醒之外的新问题。只有 tool_result 的请求仍匹配原活动进程，
+    # 不能借只读模式导入丢失的原生调用、重启原任务。
+    question = any(text.strip() and not side_reminder(text) for text in texts)
+    return question and (_matches_latest_tool_calls(messages, ids) if ids else native_side_question)
 
 
 def _usage(raw):
@@ -596,16 +603,20 @@ class NativeMessages:
         key = (*scope, uuid.uuid4().hex)
         session = None
         recover_completed_tools = False
+        result_ids = set()
         if results:
             ids = [result.get("tool_use_id") for result in results]
             if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
                     or len(set(ids)) != len(ids)):
                 raise GatewayError(400, "invalid_tool_result", "工具ID须为唯一的非空字符串")
             result_ids = set(ids)
-            if _readonly_snapshot(body, result_ids, tools, choice):
-                # /btw 等只读侧问复制了主历史，但拥有新的问题与独立生命周期。
-                # 不查找、唤醒、清空或删除主会话；完整历史仍原样交给侧问模型。
-                results = []
+        if _readonly_snapshot(body, result_ids, tools, choice):
+            # /btw 复制主历史，但拥有独立生命周期且不能获得业务工具。
+            # 不查找、唤醒、清空或删除主会话；调用方历史和目录不原地修改。
+            tools = []
+            choice = {"type": "none"}
+            body = {**body, "tools": tools, "tool_choice": choice}
+            results = []
         if results:
             matches = [(candidate_key, candidate) for candidate_key, candidate in self.sessions.items()
                        if candidate_key[:2] == scope and candidate.pending == result_ids]

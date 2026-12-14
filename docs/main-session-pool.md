@@ -46,7 +46,11 @@ settings:
 
 ## `/btw` 与只读侧问
 
-侧问可以复制主会话的历史，但不能消费主会话的待处理调用。客户端没有工具访问（工具目录为空或 `tool_choice: none`），历史中的最后一组工具调用和结果完整配对，且最后新增了一条独立用户问题时，网关将其作为新的只读推理执行，而不是主任务的工具续接。主会话正在推理或等待工具，都不影响这个隔离；侧问成功、取消或失败也不能清空主会话的 pending、唤醒原 MCP 调用或释放主会话锁。
+侧问可以复制主会话的历史，但不能消费主会话的待处理调用。客户端没有工具访问（工具目录为空或 `tool_choice: none`），历史中的最后一组工具调用和结果完整配对，且最后新增了一条独立用户问题时，网关将其作为新的只读推理执行，而不是主任务的工具续接。问题既可单独成条，也可与历史 `tool_result` 合并在同一条用户消息的顶层文本块中。
+
+官方 CLI 2.1.346 的 `/btw` 会保留工具目录、省略 `tool_choice`，并在最后用户消息中插入以 `This is a side question from the user.` 开头、声明 `You have NO tools available` 的原生 `system-reminder`。网关识别此顶层侧问格式后，向独立后端传入空工具目录和 `tool_choice: none`，不原地修改调用方消息与目录；即使历史中尚无工具结果，也保持只读。识别时跳过 hooks 尾随的 `system` 消息，但传给后端的完整消息顺序不变。工具输出内部或旧消息中的同名文本不作侧问信号，普通工具续接中的追加文本仍交回主会话。
+
+主会话正在推理或等待工具，都不影响这个隔离；侧问成功、取消或失败也不能清空主会话的 pending、唤醒原 MCP 调用或释放主会话锁。
 
 仅有 `tool_result`、没有新问题的请求仍必须匹配原活动会话；丢失的原生调用不能借只读模式重启。侧问历史和主任务均保留原始顺序，不删除已执行工具，不重放业务工具。
 
@@ -65,6 +69,7 @@ settings:
 python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py
 python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py
 python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
+python -m pytest -o addopts= -q tests/test_btw_isolation.py
 python -m pytest -o addopts= -q tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py
 python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py
 ```
@@ -72,6 +77,8 @@ python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/tes
 合成测试覆盖流式文字、同一前端工具往返、完整历史传给 HTTP 后继、首位明确限流、冷却、权限/认证/半途失败不重放，以及断连清理。合成 CLI 不证明真实订阅或所有前端功能；真实验收还须使用已登录的原生 CLI，通过实际 HTTP/SSE 入口完成工具往返，并分别标注真实模型与受控故障注入证据。
 
 ## 参考与选择
+
+侧问格式参考公开的 [Claude Code 侧问说明](https://github.com/anthropics/claude-code/issues/114856) 与 [Agents-Anywhere 的 side_question 接入](https://github.com/anywhere-labs/Agents-Anywhere/pull/916)，并通过未修改的官方 CLI 2.1.346 连接本机合成上游实测确认。复用现有会话隔离，不引入另一套并发框架或复制第三方实现；后者的新进程适配面向其连接器，不能代替本入口对 Messages 请求的分类。
 
 复用现有 `NativeMessages` 的工具续接、会话互斥及 HTTP 路由；保留未修改的官方 CLI。采用官方 [程序化 CLI 流](https://code.claude.com/docs/en/headless) 与 [MCP](https://modelcontextprotocol.io/specification/2025-06-18/basic) 的 stdio/Unix socket 中继，不引入另一套 OAuth 或完整 Agent SDK 依赖。
 

@@ -292,7 +292,7 @@ def _matches_latest_tool_calls(messages, ids):
 
 
 def _readonly_snapshot(body, ids, tools, choice):
-    """侧问的工具结果只是历史快照，不是交给主执行的续接命令。"""
+    """侧问和压缩的工具结果只是历史快照，不是主执行的续接命令。"""
     messages = body["messages"]
     # 官方 hooks 可以在用户问题之后追加 system 消息；它不是新的用户轮。
     last = next((message for message in reversed(messages) if message.get("role") != "system"), {})
@@ -312,12 +312,25 @@ def _readonly_snapshot(body, ids, tools, choice):
                 and "- You have NO tools available" in text)
 
     native_side_question = any(side_reminder(text) for text in texts)
-    if tools and choice.get("type") != "none" and not native_side_question:
+    # 官方自动压缩同样保留 tools/auto，摘要指令追加在末轮 user（可能与
+    # tool_result 合并）；PreCompact hook 还可在它前面插入固定的纯文本提醒。
+    # 只识别当前顶层文本，不扫描工具输出/旧历史，也不把普通“继续”当摘要。
+    summary_prefixes = (
+        "Your task is to create a detailed summary of the conversation so far,",
+        "Your task is to create a detailed summary of this conversation.",
+    )
+    hook_prefix = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
+    native_compaction = any(
+        text.startswith(summary_prefixes)
+        or (text.startswith(hook_prefix) and any("\n\n" + prefix in text for prefix in summary_prefixes))
+        for text in texts
+    )
+    if tools and choice.get("type") != "none" and not (native_side_question or native_compaction):
         return False
     # 必须有提醒之外的新问题。只有 tool_result 的请求仍匹配原活动进程，
     # 不能借只读模式导入丢失的原生调用、重启原任务。
     question = any(text.strip() and not side_reminder(text) for text in texts)
-    return question and (_matches_latest_tool_calls(messages, ids) if ids else native_side_question)
+    return question and (_matches_latest_tool_calls(messages, ids) if ids else native_side_question or native_compaction)
 
 
 def _usage(raw):

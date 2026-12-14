@@ -58,6 +58,12 @@ settings:
 
 仅有 `tool_result`、没有新问题的请求仍必须匹配原活动会话；丢失的原生调用不能借只读模式重启。侧问历史和主任务均保留原始顺序，不删除已执行工具，不重放业务工具。
 
+## 自动压缩
+
+官方 CLI 2.1.346 的自动压缩也会保留工具目录与 `auto`，并将以 `Your task is to create a detailed summary` 开头的摘要指令追加到最后用户消息，可能与已执行的 `tool_result` 合并；本机 PreCompact hook 还会追加固定的纯文本提醒。网关将当前顶层摘要请求作为独立只读历史快照，禁用业务工具，不消费、清空或移除主会话。工具 ID 仍须与最近 assistant 的调用完整配对；旧历史或工具输出内部出现摘要文字不能放宽续接校验。没有工具结果的摘要同样禁用工具。
+
+可运行 `python scripts/verify_compaction.py` 复现：脚本启动独立 loopback 实例，官方前端读取生成的 fixture 后，用合成用量触发真实自动压缩，验证摘要完成、继续回答及主进程/pending 保持不变。所有模型回复与用量均为合成，不证明真实模型用量或额度；不修改持久设置，不连接真实模型。失败日志保留在打印的私有目录，不能把摘要请求返回 HTTP 200 当作压缩验收。
+
 ## 故障定位与升级
 
 - ToolSearch 引用的目录新增会在同一目标上从已完成结果继续；重建 CLI 的 I/O、内容格式或超时异常返回 `502 native_continuation_failed`，清理新旧会话，不重放工具、不换目标。取消仍保持取消语义。
@@ -74,7 +80,7 @@ settings:
 python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py
 python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py tests/test_native_stickiness.py
 python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
-python -m pytest -o addopts= -q tests/test_btw_isolation.py tests/test_native_only_config.py
+python -m pytest -o addopts= -q tests/test_btw_isolation.py tests/test_compaction_isolation.py tests/test_native_only_config.py
 python -m pytest -o addopts= -q tests/test_stream_terminal.py tests/test_gateway_translation.py tests/test_request_error_diagnostics.py
 python scripts/verify_btw.py
 python -m pytest -o addopts= -q tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py
@@ -84,6 +90,8 @@ python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/tes
 合成测试覆盖流式文字、同一前端工具往返、完整历史传给 HTTP 后继、首位明确限流、冷却、权限/认证/半途失败不重放，以及断连清理。合成 CLI 不证明真实订阅或所有前端功能；真实验收还须使用已登录的原生 CLI，通过实际 HTTP/SSE 入口完成工具往返，并分别标注真实模型与受控故障注入证据。
 
 ## 参考与选择
+
+压缩场景参考 [Claude Code 的工具配对问题 #14416](https://github.com/anthropics/claude-code/issues/14416) 与 [官方自动压缩 cookbook](https://github.com/anthropics/claude-cookbooks/blob/main/tool_use/automatic-context-compaction.ipynb)。前者是上游配对缺陷记录，后者是 SDK 的压缩流程示例，都不能替代本入口区分历史快照和执行续接；直接复用本仓 MIT 的只读快照隔离，不复制外部源码或增加 SDK/压缩框架依赖。实际请求形状由未修改的官方 CLI 对本机合成后端验证，不通过删除工具结果或重放任务修复。
 
 跨回合后继粘滞调研了 [LiteLLM 的 session repinning](https://github.com/BerriAI/litellm/blob/main/litellm/router.py) 与[失败 pin 重试修复](https://github.com/BerriAI/litellm/pull/48134)。其 deployment pin 与冷却分离的思路匹配本问题，但引入另一套路由器不能解决现有原生入口跳过 affinity 的缺陷，且该项目含不同许可范围，不能把全仓当作统一 MIT 源码复制。本修复不引入其依赖或源码，直接复用本仓 MIT 的 `AffinityStore`、稳定会话身份和 HTTP 准入；不增加第二套会话 pin。回退使用上一版本代码，费用/权限门禁不变。
 

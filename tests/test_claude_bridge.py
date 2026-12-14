@@ -41,7 +41,7 @@ if mode=='bad_json':
 if mode=='permission':
  emit({'type':'system','subtype':'permission_denied'}); sys.exit(1)
 if mode=='empty': sys.exit(0)
-delta('Prepare'); delta('Read')
+delta('Preparing '); delta('to read')
 if mode!='text':
  cfg=json.loads(args[args.index('--mcp-config')+1])
  path=cfg['mcpServers']['cliweave']['args'][-1]
@@ -135,7 +135,7 @@ def test_native_history_omits_old_tool_images_before_cli_launch(tmp_path, monkey
             assert sent[1]['content'] == [old_call]
             block = sent[2]['content'][0]
             assert block['tool_use_id'] == old_call['id'] and block['is_error'] is False
-            assert block['content'][0]['type'] == 'text' and 'Image remains in frontend history' in block['content'][0]['text']
+            assert block['content'][0]['type'] == 'text' and 'Images from earlier tool results remain in client history' in block['content'][0]['text']
             assert block['content'][1] == old_result['content'][1]
             assert sent[-2:] == latest
         finally:
@@ -220,7 +220,7 @@ def test_text_stream_is_incremental_not_result_copy(tmp_path, monkeypatch):
                 async for chunk in result.stream:
                     frames.append(chunk.decode() if isinstance(chunk, bytes) else chunk)
             text = ''.join(frames)
-            assert 'text_delta' in text and 'Prepare' in text and 'Read' in text
+            assert 'text_delta' in text and 'Preparing ' in text and 'to read' in text
             assert 'tool_use' in text and 'Read' in text
             session = next(iter(gw.native_messages.sessions.values()))
             assert session.process.returncode is None, 'Caller has not returned the tool result; do not complete first and copy output afterward'

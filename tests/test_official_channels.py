@@ -156,7 +156,7 @@ def test_candidate_registration_pool_cas_and_auth_api_guards(tmp_path):
                 assert candidate.model_pools["agentos-subordinate"][0] == "official-second"
                 assert candidate.aliases["agentos-subordinate"].targets == (("cpa", "test-model"),)
                 page = await client.get("/channels")
-                assert page.status_code == 200 and "Open official login" in page.text
+                assert page.status_code == 200 and "Open official sign-in" in page.text
                 assert page.headers["X-Frame-Options"] == "DENY"
                 assert (await client.get("/")).text == page.text
                 assert "Channels and authentication" in (await client.get("/dashboard")).text

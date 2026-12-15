@@ -45,7 +45,7 @@ class OpenAICompatAdapter(ProviderAdapter):
                 raise ValueError("prompt_tokens_details 须为对象")
             cached = parse_token_count(details.get("cached_tokens"))
         if u.get("prompt_cache_hit_tokens") is not None:
-            cached = parse_token_count(u["prompt_cache_hit_tokens"])
+            cached = parse_token_count(u["prompt_cache_hit_tokens"]) or cached
         return Usage(
             input_tokens=parse_token_count(parse_token_count(u.get("prompt_tokens")) - cached),
             output_tokens=parse_token_count(u.get("completion_tokens")),
@@ -66,7 +66,7 @@ class OpenAICompatAdapter(ProviderAdapter):
                 raise ValueError("prompt_tokens_details 须为对象")
             cached = parse_token_count(details.get("cached_tokens"))
         if u.get("prompt_cache_hit_tokens") is not None:
-            cached = parse_token_count(u["prompt_cache_hit_tokens"])
+            cached = parse_token_count(u["prompt_cache_hit_tokens"]) or cached
         _merge_max(acc, "input_tokens", parse_token_count(u.get("prompt_tokens")) - cached)
         _merge_max(acc, "output_tokens", u.get("completion_tokens"))
         _merge_max(acc, "cache_read_tokens", cached)

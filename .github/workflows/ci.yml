@@ -44,7 +44,9 @@ jobs:
       - name: 验证 HTTP 后继的服务端搜索闭环
         run: python -m pytest tests/test_http_server_search.py tests/test_server_search_bridge.py tests/test_server_search_capability.py -q
       - name: 验证跨协议终态与未知用量边界
-        run: python -m pytest tests/test_stream_integrity.py tests/test_invalid_ir_usage.py tests/test_token_count_validation.py -q
+        run: python -m pytest tests/test_stream_integrity.py tests/test_invalid_ir_usage.py -q
+      - name: 验证 token 计数与既有缓存别名契约
+        run: python -m pytest tests/test_token_count_validation.py tests/test_openai_cache_accounting.py -q
       - name: Check native usage and stream cleanup boundaries
         run: python -m pytest tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py -q
       - name: Check bounded stream memory and incomplete-stream accounting

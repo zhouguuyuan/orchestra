@@ -31,11 +31,11 @@ def test_cache_cannot_exceed_total_or_disguise_bad_counters():
     assert collector.usage is None
 
 
-def test_explicit_zero_cache_is_not_replaced_with_another_field():
+def test_zero_cache_alias_preserves_existing_details_fallback():
     usage = {"prompt_tokens": 10, "completion_tokens": 1,
              "prompt_tokens_details": {"cached_tokens": 4}, "prompt_cache_hit_tokens": 0}
     result = OpenAICodec._read_usage(usage)
-    assert result.input == 10 and result.cache_read == 0
+    assert result.input == 6 and result.cache_read == 4
 
 
 @pytest.mark.parametrize("details", [False, True, [], "bad", 1])

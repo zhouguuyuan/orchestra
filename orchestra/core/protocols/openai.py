@@ -415,7 +415,7 @@ class OpenAICodec(Codec):
             prompt = parse_token_count(usage.get("prompt_tokens"))
             cached = parse_token_count(details.get("cached_tokens"))
             if usage.get("prompt_cache_hit_tokens") is not None:
-                cached = parse_token_count(usage["prompt_cache_hit_tokens"])
+                cached = parse_token_count(usage["prompt_cache_hit_tokens"]) or cached
             return Usage(
                 input=parse_token_count(prompt - cached),
                 output=parse_token_count(usage.get("completion_tokens")),

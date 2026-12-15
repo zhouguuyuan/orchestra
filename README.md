@@ -21,11 +21,11 @@ Orchestra helps developers run a primary agent session and delegate bounded work
 
 ## Console preview
 
-Switch between **Running** and **Candidate** to compare Super and Sub priorities without publishing changes. The quota table adds a meter for fresh official percentages.
+Read each staff from left to right, starting with the first-choice target. Select a target to highlight where it appears in both pools. Switch between **Running** and **Candidate** to compare Super and Sub priorities without publishing changes. The quota table adds a meter for fresh official percentages.
 
 ![Running Super and Sub pools with ordered targets and a separate candidate preview](docs/images/console.png)
 
-*Preview with synthetic data. [View the dark theme](docs/images/console-alternate.png) · [Mobile layout](docs/images/console-mobile.png)*
+*Preview with synthetic data. [View the light theme](docs/images/console-alternate.png) · [Mobile layout](docs/images/console-mobile.png)*
 
 <details>
 <summary>Terminal lettering</summary>
@@ -33,10 +33,13 @@ Switch between **Running** and **Candidate** to compare Super and Sub priorities
 Run `orchestra --help` in a wide UTF-8 terminal to see the wordmark. Redirected help stays plain.
 
 ```text
-▄▀▀▀▄ █▀▀▀▄ ▄▀▀▀▀ █   █ █▀▀▀▀ ▄▀▀▀▀ ▀▀█▀▀ █▀▀▀▄ ▄▀▀▀▄
-█   █ █▄▄▄▀ █     █▄▄▄█ █▄▄▄  ▀▄▄▄    █   █▄▄▄▀ █▄▄▄█
-█   █ █ ▀▄  █     █   █ █         █   █   █ ▀▄  █   █
- ▀▀▀  ▀   ▀  ▀▀▀▀ ▀   ▀ ▀▀▀▀▀ ▀▀▀▀    ▀   ▀   ▀ ▀   ▀
+       ╭╮                                     ╭───╮
+  ────╱─│──────────  O r c h e s t r a  ──────│───│────
+  ───╱──╯───────────────────────────────────●─╯───│────
+  ──(───╮───────────♪───────────────────────────●─╯────
+  ───╲╭─┼─╮──────────────────────♫──────────────────────
+  ────╰─┼─╯─────────────────────────────────────────────
+       ╰╯
 ```
 
 </details>

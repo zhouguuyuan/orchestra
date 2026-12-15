@@ -4,10 +4,13 @@ from __future__ import annotations
 import sys
 
 
-_WORDMARK = """▄▀▀▀▄ █▀▀▀▄ ▄▀▀▀▀ █   █ █▀▀▀▀ ▄▀▀▀▀ ▀▀█▀▀ █▀▀▀▄ ▄▀▀▀▄
-█   █ █▄▄▄▀ █     █▄▄▄█ █▄▄▄  ▀▄▄▄    █   █▄▄▄▀ █▄▄▄█
-█   █ █ ▀▄  █     █   █ █         █   █   █ ▀▄  █   █
- ▀▀▀  ▀   ▀  ▀▀▀▀ ▀   ▀ ▀▀▀▀▀ ▀▀▀▀    ▀   ▀   ▀ ▀   ▀"""
+_WORDMARK = r"""       ╭╮                                     ╭───╮
+  ────╱─│──────────  O r c h e s t r a  ──────│───│────
+  ───╱──╯───────────────────────────────────●─╯───│────
+  ──(───╮───────────♪───────────────────────────●─╯────
+  ───╲╭─┼─╮──────────────────────♫──────────────────────
+  ────╰─┼─╯─────────────────────────────────────────────
+       ╰╯"""
 
 
 def _show_wordmark():
@@ -15,7 +18,7 @@ def _show_wordmark():
     import os
     import shutil
 
-    if not sys.stdout.isatty() or shutil.get_terminal_size().columns < 54:
+    if not sys.stdout.isatty() or shutil.get_terminal_size().columns < 58:
         return
     try:
         _WORDMARK.encode(sys.stdout.encoding or "ascii")
@@ -23,7 +26,7 @@ def _show_wordmark():
         return
     term = os.environ.get("TERM", "")
     if "NO_COLOR" not in os.environ and "256color" in term:
-        print("\033[38;5;209m" + _WORDMARK + "\033[0m\n")
+        print("\033[38;5;222m" + _WORDMARK + "\033[0m\n")
     else:
         print(_WORDMARK + "\n")
 

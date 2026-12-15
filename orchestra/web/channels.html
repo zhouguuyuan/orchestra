@@ -69,13 +69,142 @@
   .deploy-actions,.actions{min-width:0;max-width:100%;flex-wrap:wrap}
 }
 @media(prefers-color-scheme:dark){
-  .sidebar .signal{background:#45302c}
+  .sidebar .signal{color:#f3d08b}
   .quota-used{accent-color:#ff956e}
 }
+
+/* Concert programme and priority score. */
+:root{
+  --display:"Baskerville","Iowan Old Style","Liberation Serif",Georgia,serif;
+  --page:#f8f0e8;--surface:#fffbf5;--surface-alt:#f6ece4;--ink:#361b29;--muted:#6f535e;
+  --line:#e2ccc4;--accent:#822449;--accent-hover:#601436;--accent-soft:#f7e5e6;--focus:#b82960;
+  --foil:#f4ce8e;--radius:5px
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --page:#210e1b;--surface:#301526;--surface-alt:#402235;--ink:#fff1dc;--muted:#d1b8bf;
+    --line:#5e3947;--accent:#f0c37e;--accent-hover:#ffdba1;--accent-ink:#38142a;--accent-soft:#56233a;--focus:#ffd994
+  }
+  a{color:var(--foil)}
+  .main{background:radial-gradient(ellipse 85% 630px at 45% 0,#5b1c39,transparent)}
+}
+.sidebar{
+  color:#ffeacc;background:linear-gradient(160deg,#651e39,#370f24 59%,#260f1d);
+  border-right:1px solid #ab7858;box-shadow:inset -5px 0 #3c1428,inset -6px 0 #c792593a
+}
+.brand{flex-direction:column;gap:4px;color:#ffdfac;padding:5px 0 21px;border-bottom:1px solid #e6b16f61}
+.brand .signal{background:none;color:var(--foil);width:50px;padding:0}
+.signal svg{width:100%}
+.brand .type-art{width:min(100%,185px)}
+.nav{counter-reset:programme;gap:0}
+.nav a{
+  counter-increment:programme;display:grid;grid-template-columns:21px 1fr;gap:4px;
+  color:#e4cad0;line-height:1.35;padding:10px 5px;border-radius:0
+}
+.nav a::before{content:counter(programme,decimal-leading-zero);color:#cf9d74;font:italic 14px/1.4 var(--display)}
+.nav a:hover,.nav a[aria-current]{background:none;color:var(--foil);box-shadow:none}
+.nav a[aria-current]::before{content:"◆";font-size:10px;line-height:1.8;color:var(--foil)}
+.sidebar-quota{border:1px solid #cd997456;border-radius:0;background:#23071545}
+.sidebar-quota h2{color:var(--foil);font:italic 18px var(--display);text-transform:none}
+.sidebar-quota p,.sidebar-note{color:#e3c9cd}
+.sidebar-note{line-height:1.6}
+.page-head{padding-top:8px;margin-bottom:26px}
+.page-head h1{font:italic clamp(34px,3.45vw,58px)/1.1 var(--display);letter-spacing:-.03em}
+.page-head .primary{border-radius:50px;padding:11px 23px;font-size:13px;font-weight:600}
+.overview-strip{gap:0;border-block:1px solid var(--line);padding-block:13px;margin-bottom:26px}
+.overview-card{background:none;border:0;border-radius:0;padding:3px 19px}
+.overview-card:first-child{padding-left:0}
+.overview-card+.overview-card{border-left:1px solid var(--line)}
+.overview-card h2{font-size:10px;letter-spacing:.14em;text-transform:uppercase}
+.routing{
+  position:relative;
+  background:linear-gradient(110deg,#f4dfbd,#fff3de 42%,#f6e4c8);
+  border-radius:3px;outline:1px solid #b3824966;outline-offset:-7px;
+  color:#481d2c;padding:25px 32px 22px;box-shadow:0 12px 35px #1c091525
+}
+.routing h2,.section-head h2{font:normal 30px/1.16 var(--display);letter-spacing:-.02em}
+.routing h2{display:flex;align-items:center;gap:13px}
+.routing h2::after{content:"✦";font-size:17px;color:#a87c40}
+.routing p,.routing .order-empty{color:#704c44}
+.source-picker{background:#e6ccaa;border-radius:24px}
+.source-picker button{color:#602337;border-radius:22px;font-weight:600}
+.source-picker button:hover:not(:disabled){color:#591432;background:#ffedcf}
+.source-picker button[aria-pressed="true"],.source-picker button[aria-pressed="true"]:hover:not(:disabled){background:#6c193a;color:#fff4dc}
+.routing button:focus-visible{outline:2px solid #892045;outline-offset:1px}
+.order-row,.order-row+.order-row{--route:#722742;align-items:flex-start;gap:16px;margin:13px 0 0}
+.order-row+.order-row{--route:#254454}
+.role-name{font:italic 23px/1.2 var(--display);margin-top:22px;text-align:right}
+.order-row ol{grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:10px 0}
+.order-row li,.order-row li:first-child{
+  position:relative;display:flex;align-items:stretch;border:0;padding:0;gap:0;border-radius:0;background:none
+}
+.order-row li::before{
+  content:"";pointer-events:none;position:absolute;top:19px;left:0;right:0;height:33px;
+  background:repeating-linear-gradient(to bottom,#794a3b62 0 1px,transparent 1px 8px)
+}
+.order-row li:first-child::before{border-left:3px double #683047}
+.order-row li:last-child::before{border-right:3px double #683047}
+.score-target{
+  flex:1;position:relative;min-width:0;color:var(--route);border:1px solid transparent;
+  background:none;border-radius:3px;white-space:normal;display:grid;
+  grid-template-columns:auto minmax(0,max-content);grid-template-rows:61px auto auto;
+  column-gap:11px;padding:0 10px 6px;text-align:left;justify-content:center;align-content:start
+}
+.score-target:hover:not(:disabled){background:#9141210b}
+.score-target[aria-pressed="true"],.score-target[aria-pressed="true"]:hover:not(:disabled){background:#d4963c36;border-color:var(--route)}
+.note{position:relative;grid-column:1/-1;display:block;width:24px;margin-inline:auto}
+.note::before,.note::after{content:"";position:absolute;top:calc(12px + 4px * var(--step));background:currentColor}
+.note::before{width:19px;height:13px;transform:rotate(-24deg);border-radius:55% 45%}
+.note::after{width:2px;height:26px;transform:translate(0,7px)}
+.order-row li:nth-child(n+4) .note::after{transform:translate(17px,-21px)}
+.order-row .position{grid-row:2/4;align-self:center;justify-self:end;font:italic 25px/1 var(--display)}
+.order-row li strong,.order-row li small{font:600 14px/1.4 system-ui,sans-serif}
+.order-row li small{color:#72544b;font-size:12px;font-weight:400}
+#score-key{text-align:center;margin-top:13px;font:italic 15px/1.2 var(--display)}
+.panel{margin-top:26px}
+@media(min-width:1151px){
+  .app{grid-template-columns:248px minmax(0,1fr)}
+  .sidebar{padding:24px;gap:18px}
+  .nav a{font-size:14px;padding-block:11px}
+}
+@media(max-width:850px){
+  .sidebar{padding:15px 18px 12px}
+  .brand{flex-direction:row;justify-content:center;gap:5px;padding:0;border:0}
+  .brand .type-art{width:147px}
+  .brand .signal{width:33px}
+  .nav a{padding:6px;grid-template-columns:17px auto;align-items:center}
+  .sidebar-quota{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;padding:6px 10px}
+  .sidebar-quota h2{font-size:16px}
+  .sidebar-quota p{font-size:11px}
+  .main{padding-top:13px}
+  .page-head{margin-bottom:15px}
+  .overview-strip{margin-bottom:18px;padding:0}
+  .overview-card,.overview-card:first-child{padding:8px 0}
+  .overview-card+.overview-card{border:none;border-top:1px solid var(--line)}
+  .overview-card h2{margin-bottom:2px}
+  .routing{padding:18px}
+  .order-row,.order-row+.order-row{gap:2px;align-items:stretch}
+  .role-name{margin-top:0;text-align:left}
+  .order-row ol{grid-template-columns:repeat(auto-fit,minmax(min(95px,100%),1fr))}
+  .order-row li strong,.order-row li small{font-size:12px;text-align:center;line-height:1.35}
+  .score-target{display:flex;flex-direction:column;align-items:center;gap:2px;padding:0 4px 4px}
+  .score-target>*{max-width:100%}
+  .order-row .position{font-size:18px}
+  .note{height:60px}
+}
+
 </style>
 </head>
 <body>
-<div class="app"><aside class="sidebar"><div class="brand"><span class="signal"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14V19M9.5 8V24M16 3V29M22.5 10V22M29 13V19"/></svg></span><svg class="type-art" viewBox="0 0 105.9 13.2" aria-hidden="true"><g transform="translate(1.6 1.6)" fill="none" stroke="currentColor" stroke-width="1.98" stroke-linejoin="round" stroke-linecap="square"><path transform="translate(0 0)" d="M4.25 0Q0 0 0 4.2V5.8Q0 10 4.25 10T8.5 5.8V4.2Q8.5 0 4.25 0Z"/><path transform="translate(12.3 0)" d="M0 10V0H4.6Q7.7 0 7.7 3T4.6 6H0M4.5 6 8 10"/><path transform="translate(24.1 0)" d="M8 2.8Q7.4 0 4 0Q0 0 0 4V6Q0 10 4 10Q7.4 10 8 7.2"/><path transform="translate(35.9 0)" d="M0 0V10M8 0V10M0 5H8"/><path transform="translate(47.7 0)" d="M7 0H0V10H7M0 5H5.5"/><path transform="translate(58.5 0)" d="M7.4 2.4C7.4-.9 0-1 0 2.6S7.8 3.6 7.8 7.3C7.8 10.9 0 11 0 7.5"/><path transform="translate(70.1 0)" d="M0 0H8M4 0V10"/><path transform="translate(81.9 0)" d="M0 10V0H4.6Q7.7 0 7.7 3T4.6 6H0M4.5 6 8 10"/><path transform="translate(93.7 0)" d="M0 10 4 0H5L9 10M2 6.5H7"/></g></svg><span class="visually-hidden">Orchestra</span></div><nav class="nav" aria-label="Gateway navigation"><a href="#console-overview" aria-current="location">Overview</a><a href="#deployment">Deployment</a><a href="#quota">Quota and status</a><a href="#connections">Connections and authentication</a><a href="#launcher">Launch entry points</a><a href="#delegation">Task delegation</a><a href="#policies">Execution policies</a><a href="#backends">Optional backends</a><a href="/dashboard">Gateway runtime dashboard</a></nav><section class="sidebar-quota" id="sidebar-quota" aria-label="Quota overview"><h2>Quota overview</h2><p id="sidebar-quota-summary">Reading quota, read-only...</p><p id="sidebar-quota-running" class="subtle">Running first choice: unknown</p></section><p class="sidebar-note">Native clients own authentication.<br>The candidate catalog owns configuration.<br>Each runtime retains its permissions.</p></aside>
+<div class="app"><aside class="sidebar"><div class="brand"><span class="signal"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5" d="M20 32C10 24 33 14 34 28C35 41 9 40 12 26C13 18 32 11 26 2Q19 8 23 22L27 39C28 47 18 47 18 41"/><circle fill="currentColor" cx="19" cy="41" r="3"/></svg></span><svg class="type-art" viewBox="-6 -346 1692 360" aria-hidden="true"><path fill="currentColor" d="M244 -296C202 -296 149 -274 114 -245C74 -210 52 -154 52 -92C52 -28 82 6 137 6C183 6 232 -15 270 -51C306 -86 326 -138 326 -198C326 -262 297 -296 244 -296ZM215 -276C259 -276 285 -242 285 -183C285 -144 275 -102 258 -74C237 -36 203 -14 166 -14C120 -14 93 -50 93 -111C93 -204 146 -276 215 -276Z
+M339 5 378 -10 415 -152C432 -165 444 -170 457 -170C468 -170 474 -166 484 -154L498 -202C490 -204 485 -206 480 -206C470 -206 460 -201 447 -192C440 -186 434 -182 427 -177C424 -174 420 -172 418 -170L424 -200C424 -203 420 -206 417 -206C410 -206 366 -184 336 -166L334 -152C364 -166 364 -167 370 -167C377 -167 380 -164 380 -156C380 -150 375 -126 369 -104Z
+M630 -64C592 -36 564 -22 548 -22C530 -22 520 -36 520 -60C520 -84 526 -116 536 -140C546 -166 558 -180 573 -180C585 -180 592 -170 594 -148L623 -165C624 -168 624 -170 624 -171C624 -192 612 -206 595 -206C586 -206 581 -204 562 -192C525 -168 517 -160 506 -140C492 -113 482 -70 482 -40C482 -10 494 6 518 6C542 6 582 -13 628 -48Z
+M640 4 675 -10 704 -126C710 -130 714 -132 716 -134C730 -142 738 -148 740 -149C774 -167 774 -167 778 -167C781 -167 784 -164 784 -160C784 -152 782 -143 774 -116C760 -60 753 -28 753 -14C753 -8 755 -2 760 8C788 -6 824 -30 852 -50L855 -64C814 -40 806 -36 799 -36C794 -36 792 -40 792 -48C792 -62 794 -72 814 -146C827 -194 827 -194 827 -197C827 -202 823 -206 816 -206C806 -206 773 -188 709 -146L726 -213C738 -262 743 -278 750 -290C756 -304 767 -310 780 -310C787 -310 791 -310 810 -306L832 -336C823 -338 819 -339 811 -339C784 -339 770 -332 733 -300C707 -276 703 -268 688 -202Z
+M1006 -68C966 -34 944 -22 926 -22C912 -22 902 -30 899 -44C897 -52 896 -57 896 -72C920 -86 934 -96 963 -118C990 -138 1000 -155 1000 -178C1000 -195 990 -206 972 -206C961 -206 954 -203 942 -196C922 -186 906 -172 896 -160C876 -137 860 -82 860 -42C860 -12 875 6 900 6C930 6 968 -16 1006 -54ZM898 -90C906 -144 929 -184 951 -184C959 -184 964 -176 964 -164C964 -139 950 -123 898 -90Z
+M1002 -42C1001 -37 1000 -33 1000 -30C1000 -8 1016 6 1038 6C1054 6 1074 0 1090 -9C1120 -26 1138 -52 1138 -76C1138 -95 1135 -99 1106 -116C1090 -128 1082 -137 1082 -150C1082 -167 1097 -182 1114 -182C1126 -182 1134 -176 1145 -162C1162 -179 1162 -179 1168 -188C1158 -200 1149 -206 1135 -206C1098 -206 1052 -162 1052 -129C1052 -114 1060 -102 1078 -88C1104 -70 1107 -66 1107 -54C1107 -36 1084 -14 1064 -14C1054 -14 1045 -20 1040 -32C1036 -39 1036 -46 1035 -64C1030 -60 1026 -57 1024 -56C1020 -53 1015 -50 1010 -48C1010 -48 1006 -44 1002 -42Z
+M1316 -63C1278 -40 1262 -32 1254 -32C1248 -32 1240 -44 1240 -56C1240 -62 1240 -64 1252 -112C1254 -120 1256 -130 1258 -140C1258 -141 1260 -149 1262 -154C1278 -154 1294 -155 1311 -156L1330 -170H1266C1268 -182 1270 -186 1271 -193C1272 -198 1276 -212 1283 -238L1286 -252L1278 -247C1274 -246 1270 -244 1265 -242C1262 -240 1258 -238 1254 -236C1252 -235 1250 -234 1246 -233L1242 -212L1236 -188L1232 -170C1228 -170 1225 -170 1224 -170H1212C1210 -170 1208 -170 1204 -170C1202 -168 1200 -166 1199 -166C1198 -166 1194 -163 1190 -159C1188 -158 1186 -156 1182 -154H1194H1217H1228L1223 -132C1202 -43 1202 -43 1202 -27C1202 -11 1212 6 1222 6C1232 6 1266 -14 1314 -50Z
+M1333 5 1372 -10 1409 -152C1426 -165 1438 -170 1451 -170C1462 -170 1468 -166 1478 -154L1492 -202C1484 -204 1479 -206 1474 -206C1464 -206 1454 -201 1441 -192C1434 -186 1428 -182 1421 -177C1418 -174 1414 -172 1412 -170L1418 -200C1418 -203 1414 -206 1411 -206C1404 -206 1360 -184 1330 -166L1328 -152C1358 -166 1358 -167 1364 -167C1371 -167 1374 -164 1374 -156C1374 -150 1369 -126 1363 -104Z
+M1678 -66C1642 -40 1633 -36 1628 -36C1624 -36 1622 -40 1622 -46C1622 -59 1634 -112 1652 -180C1658 -188 1658 -189 1666 -198C1642 -204 1626 -206 1604 -206C1583 -206 1573 -204 1560 -196C1542 -185 1522 -170 1515 -162C1496 -142 1476 -74 1476 -34C1476 -10 1484 6 1496 6C1507 6 1524 -4 1586 -48C1580 -23 1578 -10 1578 -4C1578 3 1582 6 1586 6C1593 6 1597 4 1632 -19C1650 -30 1659 -37 1678 -50ZM1590 -69C1572 -56 1564 -50 1563 -49C1546 -38 1534 -32 1527 -32C1518 -32 1514 -41 1514 -57C1514 -82 1522 -116 1534 -144C1546 -172 1558 -182 1574 -182C1584 -182 1600 -180 1617 -176C1607 -140 1604 -126 1603 -124C1600 -112 1598 -99 1594 -86C1594 -84 1592 -78 1590 -69Z"/></svg><span class="visually-hidden">Orchestra</span></div><nav class="nav" aria-label="Gateway navigation"><a href="#console-overview" aria-current="location">Overview</a><a href="#deployment">Deployment</a><a href="#quota">Quota and status</a><a href="#connections">Connections and authentication</a><a href="#launcher">Launch entry points</a><a href="#delegation">Task delegation</a><a href="#policies">Execution policies</a><a href="#backends">Optional backends</a><a href="/dashboard">Gateway runtime dashboard</a></nav><section class="sidebar-quota" id="sidebar-quota" aria-label="Quota overview"><h2>Quota overview</h2><p id="sidebar-quota-summary">Reading quota, read-only...</p><p id="sidebar-quota-running" class="subtle">Running first choice: unknown</p></section><p class="sidebar-note">Native clients own authentication.<br>The candidate catalog owns configuration.<br>Each runtime retains its permissions.</p></aside>
 <main class="main"><header class="page-head"><div><h1>Connections and execution</h1><p>Inspect routing order, deployment health and provider quotas.</p></div><button id="refresh" class="primary" type="button">Refresh catalog</button></header><div id="feedback" class="notice" role="status" aria-live="polite"></div>
 <section class="overview-strip" id="console-overview" aria-label="Runtime and endpoint overview"><div class="overview-card"><h2>Actual endpoint</h2><p id="endpoint-origin" class="kbd"></p></div><div class="overview-card"><h2>Running first-choice target</h2><p id="running-preferred">Reading the running catalog...</p></div><div class="overview-card" id="candidate-status-card"><h2>Candidate and publication state</h2><p id="candidate-status">Checking configuration state...</p></div></section>
 <section class="routing" aria-labelledby="order-title">
@@ -88,6 +217,7 @@
   </div>
   <p id="order-description"></p>
   <div id="order-lanes"></div>
+  <p id="score-key" hidden>Select a target to highlight it across both pools.</p>
 </section>
 <section class="panel" id="deployment" aria-label="Deployment and integration"><div class="section-head"><h2>Deployment and integration</h2><button id="retry-deployment" type="button">Check deployment status</button></div><p>Deploying a service, publishing configuration, and connecting clients are separate steps. This page reads actual state and generates commands; it never restarts, signs in, or calls models automatically.</p><div id="deployment-error" class="notice error" role="alert" hidden></div><div class="deploy-workspace"><div class="deploy-scenario"><label>Deployment scenario<select id="deployment-scenario"><option value="local">Local use</option><option value="remote">Remote server / service only</option><option value="sidecar">Multiple instances / sidecar</option></select></label><p id="deployment-scenario-help"></p><ol class="deploy-checks" aria-label="Actual deployment checks"><li><strong>Service</strong><span id="deployment-service">Unknown, checking</span></li><li><strong>Running configuration</strong><span id="deployment-configuration">Unknown</span></li><li><strong>Claude Code</strong><span id="deployment-client">Unknown</span></li><li><strong>Generation verification</strong><span id="deployment-generation">Unverified; no automatic model calls</span></li></ol></div><div><label>Run in a terminal on the service host<textarea id="deployment-command" class="deploy-command" readonly spellcheck="false" aria-describedby="deployment-command-help"></textarea></label><p id="deployment-command-help" class="subtle">Commands come from the selected instance, never guessed ports. Copying is not execution.</p><div class="deploy-actions"><button id="copy-deployment" type="button" disabled>Copy deployment commands</button></div><dl class="deploy-details" id="deployment-details"></dl></div></div><div id="deployment-warnings" class="deploy-alert" role="status" hidden></div><hr class="section-rule"><h3>Include official Claude in the main-session pool</h3><p>Save only a candidate native-bridge switch. First install CliWeave, register the official target, and create role pools, then deploy in a terminal. This page never signs in, installs plugins, or submits model tasks.</p><div class="deploy-actions"><button id="enable-native-bridge" type="button">Save candidate with native bridge enabled</button><button id="disable-native-bridge" type="button">Save candidate with native bridge disabled</button></div><p id="native-bridge-state" class="subtle">Switch state unknown</p></section>
 <section class="panel quota-panel" id="quota" aria-label="Quota and reset status"><div class="quota-head"><div><h2>Quota and reset status</h2><p>Read known quota and reset times only, without upstream refresh, sign-in, or model calls. Order comes from the running catalog.</p><div id="quota-meta" class="quota-meta">Official refresh status: unknown</div></div><button id="refresh-quota" type="button">Refresh quota view</button></div><div id="quota-error" class="notice error quota-error-row" role="alert" hidden><span id="quota-error-text"></span><button id="retry-quota" type="button">Retry</button></div><div class="quota-table-wrap"><table class="quota-table" aria-label="Provider and native-target quota table"><thead><tr><th scope="col">Target / provider</th><th scope="col">Billing and channel</th><th scope="col">Windows and readings</th><th scope="col">Source and freshness</th><th scope="col">Reset time</th></tr></thead><tbody id="quota-tbody"><tr><td colspan="5">Reading quota data...</td></tr></tbody></table></div></section>
@@ -286,6 +416,8 @@ let orderSource='running';
 function renderPoolOrder(){
   const host=$('order-lanes');
   host.replaceChildren();
+  const keyHint=$('score-key');
+  keyHint.hidden=true;
   const catalog=configuration?.[orderSource];
   $('order-description').textContent=orderSource==='running'
     ? 'Running configuration, in priority order. Availability is checked at dispatch.'
@@ -310,9 +442,20 @@ function renderPoolOrder(){
         const item=document.createElement('li');
         const position=textElement('span',String(index+1).padStart(2,'0'),'position');
         position.setAttribute('aria-hidden','true');
-        const info=document.createElement('div');
+        const info=document.createElement('button');
+        info.className='score-target';
+        info.type='button';
+        info.dataset.target=id;
+        info.setAttribute('aria-pressed','false');
+        info.setAttribute('aria-label',role+' priority '+(index+1)+', '+id+', '+(target?.model||'Model unavailable'));
+        const note=document.createElement('span');
+        note.className='note';
+        note.style.setProperty('--step',String(Math.min(index,8)));
+        note.setAttribute('aria-hidden','true');
+        info.append(note,position);
         info.append(textElement('strong',id),textElement('small',target?.model||'Model unavailable'));
-        item.append(position,info);
+        item.append(info);
+        keyHint.hidden=false;
         list.append(item);
       });
       row.append(list);
@@ -320,6 +463,15 @@ function renderPoolOrder(){
     host.append(row);
   }
 }
+// Selection is local to the displayed score. No target order is changed.
+$('order-lanes').addEventListener('click',event=>{
+  const button=event.target.closest('.score-target');
+  if(!button)return;
+  const selected=button.getAttribute('aria-pressed')!=='true';
+  for(const entry of $('order-lanes').querySelectorAll('.score-target')){
+    entry.setAttribute('aria-pressed',String(selected && entry.dataset.target===button.dataset.target));
+  }
+});
 const catalogButtons=document.querySelectorAll('[data-catalog]');
 for(const button of catalogButtons)button.addEventListener('click',()=>{
   orderSource=button.dataset.catalog;

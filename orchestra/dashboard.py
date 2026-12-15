@@ -19,14 +19,14 @@ def get_dashboard_html() -> str:
   <title>LLM Gateway Dashboard · Quota and routing</title>
   <style>
     :root {
-      --bg: #151419;
-      --card-bg: rgba(32, 31, 37, 0.94);
+      --bg: #1d0f1a;
+      --card-bg: rgba(47, 25, 39, 0.94);
       --card-border: rgba(255, 255, 255, 0.08);
       --card-hover: rgba(255, 255, 255, 0.12);
-      --text-main: #f3f4f6;
-      --text-muted: #9ca3af;
-      --primary: #a74020;
-      --primary-light: #ffac85;
+      --text-main: #fff3df;
+      --text-muted: #cbb9bf;
+      --primary: #9b3356;
+      --primary-light: #f1c482;
       --accent: #38bdf8;
       --green: #10b981;
       --yellow: #f59e0b;
@@ -36,7 +36,7 @@ def get_dashboard_html() -> str:
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background: radial-gradient(circle at 50% 0%, #3a272a 0%, var(--bg) 60%);
+      background: radial-gradient(circle at 50% 0%, #581735 0%, var(--bg) 60%);
       color: var(--text-main);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       min-height: 100vh;
@@ -56,15 +56,15 @@ def get_dashboard_html() -> str:
     }
     .brand { display: flex; align-items: center; gap: 14px; }
     .logo-badge {
-      background: #442e28;
+      background: transparent;
       width: 44px; height: 44px; border-radius: 12px;
       display: flex; align-items: center; justify-content: center;
-      flex: none; color: #ffab84;
+      flex: none; color: #edc380;
     }
     .brand h1 { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-    .brand .type-art { width: 155px; }
+    .brand .type-art { width: min(190px, 60vw); color: #ffdfa5; }
     .brand h1 span { color: var(--text-muted); font-size: 16px; font-weight: 500; }
-    .logo-badge svg { width: 28px; }
+    .logo-badge svg { width: 40px; }
     .brand p { font-size: 13px; color: var(--text-muted); }
     .header-actions { display: flex; align-items: center; gap: 12px; }
     .status-pill {
@@ -288,9 +288,17 @@ def get_dashboard_html() -> str:
   <div class="container">
     <header>
       <div class="brand">
-        <div class="logo-badge"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14V19M9.5 8V24M16 3V29M22.5 10V22M29 13V19"/></svg></div>
+        <div class="logo-badge"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5" d="M20 32C10 24 33 14 34 28C35 41 9 40 12 26C13 18 32 11 26 2Q19 8 23 22L27 39C28 47 18 47 18 41"/><circle fill="currentColor" cx="19" cy="41" r="3"/></svg></div>
         <div>
-          <h1 aria-label="Orchestra gateway dashboard"><svg class="type-art" viewBox="0 0 105.9 13.2" aria-hidden="true"><g transform="translate(1.6 1.6)" fill="none" stroke="currentColor" stroke-width="1.98" stroke-linejoin="round" stroke-linecap="square"><path transform="translate(0 0)" d="M4.25 0Q0 0 0 4.2V5.8Q0 10 4.25 10T8.5 5.8V4.2Q8.5 0 4.25 0Z"/><path transform="translate(12.3 0)" d="M0 10V0H4.6Q7.7 0 7.7 3T4.6 6H0M4.5 6 8 10"/><path transform="translate(24.1 0)" d="M8 2.8Q7.4 0 4 0Q0 0 0 4V6Q0 10 4 10Q7.4 10 8 7.2"/><path transform="translate(35.9 0)" d="M0 0V10M8 0V10M0 5H8"/><path transform="translate(47.7 0)" d="M7 0H0V10H7M0 5H5.5"/><path transform="translate(58.5 0)" d="M7.4 2.4C7.4-.9 0-1 0 2.6S7.8 3.6 7.8 7.3C7.8 10.9 0 11 0 7.5"/><path transform="translate(70.1 0)" d="M0 0H8M4 0V10"/><path transform="translate(81.9 0)" d="M0 10V0H4.6Q7.7 0 7.7 3T4.6 6H0M4.5 6 8 10"/><path transform="translate(93.7 0)" d="M0 10 4 0H5L9 10M2 6.5H7"/></g></svg><span>Gateway dashboard</span></h1>
+          <h1 aria-label="Orchestra gateway dashboard"><svg class="type-art" viewBox="-6 -346 1692 360" aria-hidden="true"><path fill="currentColor" d="M244 -296C202 -296 149 -274 114 -245C74 -210 52 -154 52 -92C52 -28 82 6 137 6C183 6 232 -15 270 -51C306 -86 326 -138 326 -198C326 -262 297 -296 244 -296ZM215 -276C259 -276 285 -242 285 -183C285 -144 275 -102 258 -74C237 -36 203 -14 166 -14C120 -14 93 -50 93 -111C93 -204 146 -276 215 -276Z
+M339 5 378 -10 415 -152C432 -165 444 -170 457 -170C468 -170 474 -166 484 -154L498 -202C490 -204 485 -206 480 -206C470 -206 460 -201 447 -192C440 -186 434 -182 427 -177C424 -174 420 -172 418 -170L424 -200C424 -203 420 -206 417 -206C410 -206 366 -184 336 -166L334 -152C364 -166 364 -167 370 -167C377 -167 380 -164 380 -156C380 -150 375 -126 369 -104Z
+M630 -64C592 -36 564 -22 548 -22C530 -22 520 -36 520 -60C520 -84 526 -116 536 -140C546 -166 558 -180 573 -180C585 -180 592 -170 594 -148L623 -165C624 -168 624 -170 624 -171C624 -192 612 -206 595 -206C586 -206 581 -204 562 -192C525 -168 517 -160 506 -140C492 -113 482 -70 482 -40C482 -10 494 6 518 6C542 6 582 -13 628 -48Z
+M640 4 675 -10 704 -126C710 -130 714 -132 716 -134C730 -142 738 -148 740 -149C774 -167 774 -167 778 -167C781 -167 784 -164 784 -160C784 -152 782 -143 774 -116C760 -60 753 -28 753 -14C753 -8 755 -2 760 8C788 -6 824 -30 852 -50L855 -64C814 -40 806 -36 799 -36C794 -36 792 -40 792 -48C792 -62 794 -72 814 -146C827 -194 827 -194 827 -197C827 -202 823 -206 816 -206C806 -206 773 -188 709 -146L726 -213C738 -262 743 -278 750 -290C756 -304 767 -310 780 -310C787 -310 791 -310 810 -306L832 -336C823 -338 819 -339 811 -339C784 -339 770 -332 733 -300C707 -276 703 -268 688 -202Z
+M1006 -68C966 -34 944 -22 926 -22C912 -22 902 -30 899 -44C897 -52 896 -57 896 -72C920 -86 934 -96 963 -118C990 -138 1000 -155 1000 -178C1000 -195 990 -206 972 -206C961 -206 954 -203 942 -196C922 -186 906 -172 896 -160C876 -137 860 -82 860 -42C860 -12 875 6 900 6C930 6 968 -16 1006 -54ZM898 -90C906 -144 929 -184 951 -184C959 -184 964 -176 964 -164C964 -139 950 -123 898 -90Z
+M1002 -42C1001 -37 1000 -33 1000 -30C1000 -8 1016 6 1038 6C1054 6 1074 0 1090 -9C1120 -26 1138 -52 1138 -76C1138 -95 1135 -99 1106 -116C1090 -128 1082 -137 1082 -150C1082 -167 1097 -182 1114 -182C1126 -182 1134 -176 1145 -162C1162 -179 1162 -179 1168 -188C1158 -200 1149 -206 1135 -206C1098 -206 1052 -162 1052 -129C1052 -114 1060 -102 1078 -88C1104 -70 1107 -66 1107 -54C1107 -36 1084 -14 1064 -14C1054 -14 1045 -20 1040 -32C1036 -39 1036 -46 1035 -64C1030 -60 1026 -57 1024 -56C1020 -53 1015 -50 1010 -48C1010 -48 1006 -44 1002 -42Z
+M1316 -63C1278 -40 1262 -32 1254 -32C1248 -32 1240 -44 1240 -56C1240 -62 1240 -64 1252 -112C1254 -120 1256 -130 1258 -140C1258 -141 1260 -149 1262 -154C1278 -154 1294 -155 1311 -156L1330 -170H1266C1268 -182 1270 -186 1271 -193C1272 -198 1276 -212 1283 -238L1286 -252L1278 -247C1274 -246 1270 -244 1265 -242C1262 -240 1258 -238 1254 -236C1252 -235 1250 -234 1246 -233L1242 -212L1236 -188L1232 -170C1228 -170 1225 -170 1224 -170H1212C1210 -170 1208 -170 1204 -170C1202 -168 1200 -166 1199 -166C1198 -166 1194 -163 1190 -159C1188 -158 1186 -156 1182 -154H1194H1217H1228L1223 -132C1202 -43 1202 -43 1202 -27C1202 -11 1212 6 1222 6C1232 6 1266 -14 1314 -50Z
+M1333 5 1372 -10 1409 -152C1426 -165 1438 -170 1451 -170C1462 -170 1468 -166 1478 -154L1492 -202C1484 -204 1479 -206 1474 -206C1464 -206 1454 -201 1441 -192C1434 -186 1428 -182 1421 -177C1418 -174 1414 -172 1412 -170L1418 -200C1418 -203 1414 -206 1411 -206C1404 -206 1360 -184 1330 -166L1328 -152C1358 -166 1358 -167 1364 -167C1371 -167 1374 -164 1374 -156C1374 -150 1369 -126 1363 -104Z
+M1678 -66C1642 -40 1633 -36 1628 -36C1624 -36 1622 -40 1622 -46C1622 -59 1634 -112 1652 -180C1658 -188 1658 -189 1666 -198C1642 -204 1626 -206 1604 -206C1583 -206 1573 -204 1560 -196C1542 -185 1522 -170 1515 -162C1496 -142 1476 -74 1476 -34C1476 -10 1484 6 1496 6C1507 6 1524 -4 1586 -48C1580 -23 1578 -10 1578 -4C1578 3 1582 6 1586 6C1593 6 1597 4 1632 -19C1650 -30 1659 -37 1678 -50ZM1590 -69C1572 -56 1564 -50 1563 -49C1546 -38 1534 -32 1527 -32C1518 -32 1514 -41 1514 -57C1514 -82 1522 -116 1534 -144C1546 -172 1558 -182 1574 -182C1584 -182 1600 -180 1617 -176C1607 -140 1604 -126 1603 -124C1600 -112 1598 -99 1594 -86C1594 -84 1592 -78 1590 -69Z"/></svg><span>Gateway dashboard</span></h1>
           <p>Super main sessions · Unified Sub execution targets (HTTP projections / native tasks)</p>
         </div>
       </div>

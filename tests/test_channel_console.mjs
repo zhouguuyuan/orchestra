@@ -459,7 +459,15 @@ test('pool order switches catalogs locally and charts only reported official per
     const priorities = page.getByRole('list', {name:'Super target priority'});
     await priorities.getByText('claude-personal', {exact:true}).waitFor();
     assert.deepEqual(await priorities.locator('strong').allTextContents(), ['claude-personal', 'cpa-luna']);
+    const note = priorities.locator('button').last();
+    await note.click();
+    const marked = page.locator('.score-target[aria-pressed="true"]');
+    assert.equal(await marked.count(), await page.locator('.score-target[data-target="cpa-luna"]').count());
+    await note.click();
+    assert.equal(await marked.count(), 0);
+    await note.click();
     await page.getByRole('button', {name:'Candidate', exact:true}).click();
+    assert.equal(await marked.count(), 0);
     assert.deepEqual(await priorities.locator('strong').allTextContents(), ['cpa-luna']);
     assert.match(await page.locator('#running-preferred').textContent(), /claude-personal/);
     const meter = page.locator('#quota .quota-used');

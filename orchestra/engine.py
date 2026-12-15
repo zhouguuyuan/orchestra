@@ -480,7 +480,7 @@ class Gateway:
         from .quota.official import (
             OfficialUsageError,
             fetch_antigravity_limits,
-            fetch_cpa_management_usage,
+            fetch_cpa_management_reads,
             fetch_usage,
         )
 
@@ -493,7 +493,15 @@ class Gateway:
             try:
                 client = await self._client_for(spec)
                 if spec.usage.format == "cpa_management":
-                    read = await fetch_cpa_management_usage(
+                    # 账本按账号去重，但 selector 按 (group, model) 消费，不得漏掉同组后继。
+                    models = dict.fromkeys(spec.models)
+                    if spec.cliproxy is not None:
+                        for peer in self.cfg.providers.values():
+                            if (peer.ledger_key == key and peer.cliproxy is not None
+                                    and peer.cliproxy.group == spec.cliproxy.group
+                                    and peer.usage is not None and peer.usage.format == "cpa_management"):
+                                models.update(dict.fromkeys(peer.models))
+                    reads = await fetch_cpa_management_reads(
                         client,
                         base_url=spec.base_url,
                         api_key=(
@@ -504,14 +512,15 @@ class Gateway:
                         now=now,
                         admit_max_percent=self.cfg.control.admit_max_percent,
                         accounts=self._cpa_accounts(spec) if spec.cliproxy else None,
-                        model=next(iter(spec.models)),
+                        models=tuple(models),
                         stale_after_s=(spec.usage.stale_after_s if spec.usage.stale_after_s is not None
                                        else self.cfg.control.official_stale_s),
                     )
+                    read = reads[next(iter(spec.models))]
                     self._usage_reads[key] = read
                     if spec.cliproxy is not None:
-                        for model in spec.models:
-                            self._cpa_reads[(spec.cliproxy.group, model)] = read
+                        for model in models:
+                            self._cpa_reads[(spec.cliproxy.group, model)] = reads[model]
                 elif spec.usage.format == "antigravity_limits":
                     # 凭据来自 `usage.auth_env`（⛔ 不是渠道的 api_key_env）：这个上游的
                     # 推理端点认 API_KEY、额度端点认 WEBUI_PASSWORD，两把不是同一把。
@@ -1886,11 +1895,13 @@ class Gateway:
 
     def _effective_class(self, spec: ProviderSpec, eclass: str, err_text: str) -> str:
         """纠正代理包装的认证失效、短暂 OAuth 401 与容量削峰。"""
-        if (spec.cliproxy is not None and eclass == SERVER_ERROR
-                and "no auth available" in err_text.lower()
-                and "refresh_token_invalidated" in err_text.lower()):
-            # CPA 的 503 外壳不改变明确的账号认证失效；不能短冷却后反复撞同一账号。
-            return AUTH
+        if spec.cliproxy is not None and eclass == SERVER_ERROR:
+            text = err_text.lower()
+            # 单独的 no auth available 也可能是临时冷却。只有明确的内层认证拒绝才按账号隔离。
+            if "no auth available" in text and (
+                "refresh_token_invalidated" in text or "last upstream error: unauthorized:" in text
+            ):
+                return AUTH
         if (
             eclass == AUTH
             and spec.usage is not None

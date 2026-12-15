@@ -884,18 +884,17 @@ async def _fetch_cpa_live_usage(
     *,
     base_url: str,
     headers: dict[str, str],
-    timeout_s: float,
+    deadline: float,
+    probed_credentials: dict,
     now: float,
     admit_max_percent: float,
 ) -> UsageRead | None:
-    """复用 CPA 账户绑定的 API-call，只读 wham/usage，不发推理或读取 OAuth token。"""
-    deadline = time.monotonic() + timeout_s
+    """只读 wham/usage；同次采集的各模型复用账号探测结果和总截止时间。"""
     live_accounts: dict[str, dict[str, OfficialWindow]] = {}
     healthy_keys: list[str] = []
     live_unavailable: set[str] = set()
     transient_failures: set[str] = set()
     live_notes: dict[str, str] = {}
-    probed_credentials: dict[tuple[str, str], tuple[dict[str, OfficialWindow] | None, bool, str, bool]] = {}
 
     for key, account in inv.eligible_entries:
         claims = account.get("id_token")
@@ -1030,8 +1029,16 @@ async def _fetch_cpa_live_usage(
 
 
 async def fetch_cpa_management_usage(
+    client: httpx.AsyncClient, *, model: str | None = None, **kwargs: Any,
+) -> UsageRead:
+    reads = await fetch_cpa_management_reads(client, models=(model,), **kwargs)
+    return reads[model]
+
+
+async def fetch_cpa_management_reads(
     client: httpx.AsyncClient,
     *,
+    models: tuple[str | None, ...],
     base_url: str,
     api_key: str,
     path: str = "/v0/management/auth-files",
@@ -1039,10 +1046,9 @@ async def fetch_cpa_management_usage(
     now: float | None = None,
     admit_max_percent: float = 100.0,
     accounts: Mapping[str, str] | None = None,
-    model: str | None = None,
     stale_after_s: float | None = _DEFAULT_CPA_STALE_S,
-) -> UsageRead:
-    """先读被动 signals；缺失、过期或全耗尽时主动只读复查，绝不发推理。"""
+) -> dict[str | None, UsageRead]:
+    """一次读取共享账本，按模型解析被动信号。首模型仍负责账本汇总。"""
     if not api_key:
         raise OfficialUsageError("no_key", "缺少 CPA Management API key")
     try:
@@ -1061,42 +1067,37 @@ async def fetch_cpa_management_usage(
         raise OfficialUsageError("shape", "CPA management 响应不是 JSON") from exc
 
     fetched_at = time.time() if now is None else now
-    inv = _parse_cpa_management_inventory(
-        payload,
-        now=fetched_at,
-        admit_max_percent=admit_max_percent,
-        accounts=accounts,
-        model=model,
-        stale_after_s=stale_after_s,
-    )
-
-    if not _has_complete_fresh_usable_passive(inv, admit_max_percent=admit_max_percent):
-        live = await _fetch_cpa_live_usage(
-            client,
-            inv,
-            base_url=base_url,
-            headers={"accept": "application/json", "authorization": f"Bearer {api_key}"},
-            timeout_s=timeout_s,
-            now=fetched_at,
-            admit_max_percent=admit_max_percent,
+    inventories = {
+        model: _parse_cpa_management_inventory(
+            payload, now=fetched_at, admit_max_percent=admit_max_percent,
+            accounts=accounts, model=model, stale_after_s=stale_after_s,
         )
-        if live is not None:
-            return live
-        if inv.observation_error is not None:
+        for model in models
+    }
+    # 账号级主动读数不依赖模型；只在本轮内复用，绝不缓存管理接口原文。
+    deadline = time.monotonic() + timeout_s
+    probed_credentials: dict[tuple[str, str], tuple[dict[str, OfficialWindow] | None, bool, str, bool]] = {}
+    reads = {}
+    for model, inv in inventories.items():
+        if not _has_complete_fresh_usable_passive(inv, admit_max_percent=admit_max_percent):
+            live = await _fetch_cpa_live_usage(
+                client, inv, base_url=base_url,
+                headers={"accept": "application/json", "authorization": f"Bearer {api_key}"},
+                deadline=deadline, probed_credentials=probed_credentials,
+                now=fetched_at, admit_max_percent=admit_max_percent,
+            )
+            if live is not None:
+                reads[model] = live
+                continue
+        if inv.observation_error is not None and model == models[0]:
             raise inv.observation_error
-
-    if inv.observation_error is not None:
-        raise inv.observation_error
-    return UsageRead(
-        fetched_at=fetched_at,
-        windows=inv.windows,
-        raw_status=resp.status_code,
-        availability_confirmed=_passive_single_window_confirmed(
-            inv, admit_max_percent=admit_max_percent,
-        ),
-        accounts=inv.accounts,
-        complete_accounts=inv.complete_accounts,
-        disabled=inv.disabled,
-        unavailable=inv.unavailable,
-        notes=inv.notes,
-    )
+        # 非汇总模型即使缺少百分比，仍须消费禁用、不可用及已知耗尽的账号。
+        reads[model] = UsageRead(
+            fetched_at=fetched_at, windows=inv.windows, raw_status=resp.status_code,
+            availability_confirmed=_passive_single_window_confirmed(
+                inv, admit_max_percent=admit_max_percent,
+            ),
+            accounts=inv.accounts, complete_accounts=inv.complete_accounts,
+            disabled=inv.disabled, unavailable=inv.unavailable, notes=inv.notes,
+        )
+    return reads

@@ -11,6 +11,12 @@
 - **真实限制保留**：已耗尽、禁用、认证失败和真实冷却仍参与准入及换号；短冷却仍在请求截止内等待。上游 429、真实额度不足或费用预算限制不能被“允许并发”绕过。
 - **预算预留不是账号占位**：`QuotaManager` / `Ledger` 的 token/费用 reservation、取消释放、SSE 关闭结算继续生效。
 
+### 共享账本的 Sub 账号选择
+
+同一 `quota_key`、同一 `cliproxy.group` 的 Codex 模型共用一次 `auth-files` 采集，分别读取自己的 `model_quotas` 与账号 `quota`，同轮主动额度查询按凭据去重。可用 `GET /admin/quota` 的 `account_pools` 对比各模型：账号被明确标为不可用时，Sub 不应显示为 `unknown`。选中账号在首包前收到 CPA 包装的明确 `last upstream error: unauthorized:` 时按账号认证失败处理；只有 `no auth available` 不足以作此判断。已输出的流不重放。
+
+复现：`python -m pytest -q tests/test_codex_account_gateway.py tests/test_cliproxy_gateway.py tests/test_cpa_live_recovery.py -k 'shared_ledger or wrapped_invalid_refresh or short_server_error'`。回退时排空会话并恢复上一版 wheel，不回滚账号、凭据或账本。参考 [CPA 额度观测](https://github.com/router-for-me/CLIProxyAPI/pull/5211)及[临时故障也可能返回 auth_unavailable](https://github.com/router-for-me/CLIProxyAPI/issues/6851)，仅对照接口行为，复用本仓 MIT 采集器与选路，不移植上游调度代码。
+
 ### 缓存依据与责任纠正
 
 [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 和 [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) 均按匹配的 prompt 前缀复用缓存。同账号并发不等于缓存相互覆盖。Anthropic 冷缓存的首次写入需等首个响应开始才能被后续请求读取，不要求整条 SSE 结束后才允许下一次调用。第三方代理的额外路由行为需要独立实测，不能推导成账号独占要求。

@@ -11,7 +11,7 @@ from orchestra.config import AliasSpec, GatewayConfig
 from test_model_pools import request
 from orchestra.engine import Gateway
 from orchestra.quota.manager import UNKNOWN_SOURCE
-from orchestra.quota.official import OfficialUsageError, fetch_cpa_management_usage
+from orchestra.quota.official import OfficialUsageError, fetch_cpa_management_reads, fetch_cpa_management_usage
 from orchestra.types import ModelSpec, ProviderSpec, UsageEndpointSpec, WindowSpec
 
 NOW = 1_800_000_000.0
@@ -66,6 +66,23 @@ def test_missing_passive_observation_uses_real_read_only_account_availability():
     assert result.windows["primary"].percent == 22
     assert result.windows["primary"].observed_at == NOW
     assert "secondary" not in result.windows  # 不把官方 null 伪造为 0%。
+
+
+def test_shared_ledger_probes_each_credential_once_per_refresh():
+    mock, calls = transport()
+
+    async def run():
+        async with httpx.AsyncClient(transport=mock) as client:
+            for _ in range(2):
+                reads = await fetch_cpa_management_reads(
+                    client, base_url="http://cpa.test", api_key="management-test",
+                    models=("main", "sub"), now=NOW,
+                )
+                assert reads["main"].accounts == reads["sub"].accounts
+                assert reads["sub"].windows["primary"].percent == 22
+
+    asyncio.run(run())
+    assert [req.method for req in calls] == ["GET", "POST"] * 2
 
 
 def test_cached_exhaustion_is_rechecked_before_old_reset_time():

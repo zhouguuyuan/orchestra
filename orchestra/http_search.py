@@ -42,6 +42,8 @@ async def handle_search(owner, key, session, body, headers, query, request_id, r
     current = await gateway.handle("anthropic", request, routing_headers, query,
         request_id=request_id, request_context=request_context,
         **({"_http_pool": True} if http_pool else {}))
+    # 第一段已接收客户端结果；搜索后的下一段即使未准入，也不能再交付同一批结果。
+    session.pending.clear()
     result = copy.copy(current)
     # 后续搜索结果只交给真正选中的模型，不重新消费完整池或抢回原生首选。
     selected = next((target for target in gateway.cfg.execution_targets.values()

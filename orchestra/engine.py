@@ -864,7 +864,8 @@ class Gateway:
                 status, code, message, retry_after_s=retry_after_s,
                 diagnostic_code="local_account_cooldown" if local_cooldown else None,
                 source="gateway" if local_cooldown else None,
-                upstream_attempted=False if local_cooldown else None,
+                upstream_attempted=(req.diagnostics.upstream_attempted
+                                    if local_cooldown or code == "no_provider_available" else None),
             )
 
         # 每圈每 provider 至多一次，由排除集自然收敛到 NoProviderAvailable。

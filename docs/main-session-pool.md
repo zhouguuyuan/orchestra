@@ -62,6 +62,10 @@ settings:
 
 仅有 `tool_result`、没有新问题的请求仍必须匹配原活动会话；丢失的原生调用不能借只读模式重启。侧问历史和主任务均保留原始顺序，不删除已执行工具，不重放业务工具。
 
+主会话交回工具结果后，若原生通道明确限流，HTTP 后继接管已匹配的调用。若路由返回 `503 no_provider_available` 且确认未向任何 HTTP 上游发出请求，网关在原有空闲超时内保留续接 ID。客户端可用同一会话和完整结果集合重试；即使 `/btw` 仍在运行，也不会把临时无渠道误报为 `400 invalid_tool_result`。网关不主动重试。已发送、发送状态不明、权限拒绝或搜索完成后下一段失败，都不保留这次重试资格。用 `python -m pytest tests/test_btw_isolation.py -k main_retry` 复现。
+
+配对依据是 [Anthropic 并行工具协议](https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use) 的调用 ID；[并行结果顺序问题](https://github.com/anthropics/claude-code/issues/21906) 不能解释同一请求在 503 后变为 400。这里复用现有会话锁和超时，不引入第三方代码或重排历史。
+
 ## 自动压缩
 
 官方 CLI 2.1.346 的自动压缩也会保留工具目录与 `auto`，并将以 `Your task is to create a detailed summary` 开头的摘要指令追加到最后用户消息，可能与已执行的 `tool_result` 合并；本机 PreCompact hook 还会追加固定的纯文本提醒。网关将当前顶层摘要请求作为独立只读历史快照，禁用业务工具，不消费、清空或移除主会话。工具 ID 仍须与最近 assistant 的调用完整配对；旧历史或工具输出内部出现摘要文字不能放宽续接校验。没有工具结果的摘要同样禁用工具。

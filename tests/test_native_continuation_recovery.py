@@ -71,6 +71,37 @@ def test_http_tool_continuation_survives_mutable_request_prefix(native_app, monk
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("code,attempted", [("no_provider_available", True), ("no_provider_available", None),
+                                           ("permission_denied", False)])
+def test_failed_http_continuation_does_not_park_on_uncertain_send_or_denial(native_app, monkeypatch, code, attempted):
+    gw = native_app.state.gateway
+    gw.cfg.external_sub = None
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
+    original = gw.handle
+
+    async def handle(protocol, body, *args, **kwargs):
+        if body["model"] == "agentos-subordinate":
+            return await original(protocol, body, *args, **kwargs)
+        if len(body["messages"]) > 1:
+            raise GatewayError(403 if code == "permission_denied" else 503, code, "拒绝", upstream_attempted=attempted)
+        return EngineResult(status=200, body={"stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "pending", "name": "Read", "input": {}}]})
+
+    monkeypatch.setattr(gw, "handle", handle)
+
+    async def check():
+        try:
+            first = await gw.handle("anthropic", request())
+            follow = continuation(request(), first.body, "已经执行")
+            with pytest.raises(GatewayError) as error:
+                await gw.handle("anthropic", follow)
+            assert error.value.code == code
+            assert not gw.native_messages.sessions
+        finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("has_error_frame", [False, True])
 def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app, monkeypatch, has_error_frame):
     gw = native_app.state.gateway

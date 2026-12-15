@@ -177,6 +177,39 @@ def test_incomplete_or_refused_search_never_executes(tmp_path, monkeypatch, stop
     asyncio.run(check())
 
 
+def test_no_provider_after_search_does_not_rearm_delivered_tool_result(tmp_path, monkeypatch):
+    from test_native_concurrency import continuation
+
+    async def check():
+        app = make_app(tmp_path, monkeypatch, mode="tool_quota")
+        gw = app.state.gateway
+        calls = []
+
+        def respond(request):
+            calls.append(json.loads(request.content))
+            return upstream_response(calls[-1], [{"type": "tool_use", "id": "s1", "name": "web_search",
+                                                  "input": {"query": "public docs"}}], "tool_use")
+
+        async def search(query, definition):
+            gw.ledger.set_provider_disabled("api", True)
+            return ROWS
+
+        monkeypatch.setattr("orchestra.http_search.search_web", search)
+        gw._clients[None] = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        try:
+            async with client_for(app) as client:
+                initial = body()
+                initial["tools"].append(BASIC)
+                first = await client.post("/v1/messages", json=initial)
+                follow = continuation(initial, first.json(), "已执行")
+                response = await client.post("/v1/messages", json=follow)
+                assert response.status_code == 503 and response.json()["error"]["type"] == "no_provider_available"
+                assert len(calls) == 1 and not gw.native_messages.sessions
+        finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
 def test_search_history_is_context_and_input_unchanged():
     from orchestra.http_search import search_body
     request = body()

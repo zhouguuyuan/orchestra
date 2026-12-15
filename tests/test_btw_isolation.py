@@ -103,6 +103,67 @@ def test_http_side_question_never_consumes_main_tool_continuation(native_app, mo
     asyncio.run(check())
 
 
+def test_main_retry_while_btw_in_flight_after_native_limit_and_no_http_provider(tmp_path, monkeypatch):
+    from test_claude_bridge import body, client_for, install_backup, make_app
+
+    from orchestra.claude_bridge import ClaudeBridgeSession
+
+    async def check():
+        app = make_app(tmp_path, monkeypatch, mode="tool_quota")
+        gw = app.state.gateway
+        calls = install_backup(app)
+        owner = {"x-session-id": "same-frontend"}
+        side_started, release_side = asyncio.Event(), asyncio.Event()
+        start = ClaudeBridgeSession.start
+
+        async def hold_side(session, request):
+            if not request["tools"]:
+                side_started.set()
+                await release_side.wait()
+            return await start(session, request)
+
+        monkeypatch.setattr(ClaudeBridgeSession, "start", hold_side)
+        side_task = None
+        try:
+            async with client_for(app) as client:
+                initial = body()
+                first = await client.post("/v1/messages", json=initial, headers=owner)
+                follow = continuation(initial, first.json(), "already executed once")
+                main = next(iter(gw.native_messages.sessions.values()))
+                side = side_question(follow, True, "cli")
+                monkeypatch.setenv("BRIDGE_TEST_MODE", "text")
+                side_task = asyncio.create_task(client.post("/v1/messages", json=side, headers=owner))
+                await asyncio.wait_for(side_started.wait(), 3)
+
+                # 主桥收到结果才限流；HTTP 池在发往任何上游之前拒绝准入。
+                gw.ledger.set_provider_disabled("api", True)
+                blocked = await client.post("/v1/messages", json=follow, headers=owner)
+                assert blocked.status_code == 503 and blocked.json()["error"]["type"] == "no_provider_available"
+                assert main.process.returncode is not None and not calls
+                retry = await client.post("/v1/messages", json=follow, headers=owner)
+                assert retry.status_code == 503 and retry.json()["error"]["type"] == "no_provider_available"
+                assert not calls
+                foreign = await client.post("/v1/messages", json=follow, headers={"x-session-id": "other"})
+                assert foreign.status_code == 400 and not calls
+
+                gw.ledger.set_provider_disabled("api", False)
+                final = await client.post("/v1/messages", json=follow, headers=owner)
+                assert final.status_code == 200 and final.json()["stop_reason"] == "end_turn"
+                assert len(calls) == 1 and calls[0]["messages"] == follow["messages"]
+                assert calls[0]["tools"] == initial["tools"]
+                assert not side_task.done()
+                release_side.set()
+                answer = await side_task
+                assert answer.status_code == 200 and answer.json()["stop_reason"] == "end_turn"
+                assert not gw.native_messages.sessions
+        finally:
+            release_side.set()
+            if side_task is not None:
+                await asyncio.gather(side_task, return_exceptions=True)
+            await gw.aclose()
+    asyncio.run(check())
+
+
 def test_readonly_mode_without_new_question_cannot_restart_lost_bridge_call(tmp_path, monkeypatch):
     from test_claude_bridge import body, make_app
 

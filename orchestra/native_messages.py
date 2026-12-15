@@ -445,27 +445,6 @@ class NativeMessages:
         if session.timer:
             session.timer.cancel()
             session.timer = None
-        session.pending.clear()
-        try:
-            http_pool = getattr(session, "http_pool", False)
-            kwargs = {"_http_pool": True} if http_pool else {}
-            # 与原生入口共用稳定身份，不能再用可变 system/tools 重新派生 HTTP 绑定。
-            routing_headers = {**headers, "x-session-id": key[1]}
-            if any(tool.get("type") == "web_search_20250305" for tool in body.get("tools", [])):
-                from .http_search import handle_search
-
-                result = await handle_search(self, key, session, body, headers, query,
-                                             request_id, request_context)
-            else:
-                result = await self.gateway.handle(protocol, {**body, "model": body["model"] if http_pool else session.target.alias}, routing_headers, query,
-                    request_id=request_id, request_context=request_context, **kwargs)
-            if not http_pool:
-                self._bind_http(key, result)
-        except BaseException:
-            session.lock.release()
-            await self.remove(key, session)
-            raise
-
         finished = False
 
         async def finish(parked):
@@ -479,6 +458,29 @@ class NativeMessages:
                 self._schedule_idle_remove(key, session, delay)
             else:
                 await self.remove(key, session)
+
+        try:
+            http_pool = getattr(session, "http_pool", False)
+            kwargs = {"_http_pool": True} if http_pool else {}
+            # 与原生入口共用稳定身份，不能再用可变 system/tools 重新派生 HTTP 绑定。
+            routing_headers = {**headers, "x-session-id": key[1]}
+            if any(tool.get("type") == "web_search_20250305" for tool in body.get("tools", [])):
+                from .http_search import handle_search
+
+                result = await handle_search(self, key, session, body, headers, query,
+                                             request_id, request_context)
+            else:
+                result = await self.gateway.handle(protocol, {**body, "model": body["model"] if http_pool else session.target.alias}, routing_headers, query,
+                    request_id=request_id, request_context=request_context, **kwargs)
+                session.pending.clear()
+            if not http_pool:
+                self._bind_http(key, result)
+        except BaseException as exc:
+            # 仅本地未选出渠道且确实未发出 HTTP 时，保留已匹配的续接 ID。
+            # 由客户端重试，仍须匹配同一会话和完整集合；未知发送状态不可重放。
+            await finish(bool(session.pending) and isinstance(exc, GatewayError)
+                         and exc.code == "no_provider_available" and exc.upstream_attempted is False)
+            raise
 
         if result.stream is None:
             session.pending = {block["id"] for block in (result.body or {}).get("content", [])
@@ -888,6 +890,8 @@ class NativeMessages:
                         # 不重新启动原生任务，也不再次执行那些工具。
                         session = NativeSession(self.gateway.cfg.external_sub, self.gateway.cfg.execution_targets[remaining[0]])
                         session.http_pool = True
+                        # 接管本轮已经唯一匹配的调用，不把后继准入失败误当作工具已交付。
+                        session.pending.update(result_ids)
                         self.sessions[key] = session
                         return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
                 raise self.bridge_failure(target_id, first, request_id)

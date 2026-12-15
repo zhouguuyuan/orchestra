@@ -23,7 +23,9 @@ Claude Code 的 `WebSearch` 不是普通名为 `web_search` 的本地函数。20
 支持边界：
 - 当前完整池的 SeatMux 路径支持 `web_search_20250305`、`max_uses`（1–100，未提供时 5）、`allowed_domains` 或 `blocked_domains`（不可同时设置；匹配子域及可选路径）、`allowed_callers: ["direct"]` 和传输 `cache_control`。
 - 域名约束先写入检索目标，再对真实来源执行确定性结果过滤；不能保证所有允许域名都有搜索命中，过滤后可以为空。
-- `user_location`、动态过滤版本、code execution 和未知参数明确返回 `unsupported_server_tool`，不静默忽略。HTTP 后继当前不提供此桥接；不跳过 Hydrogen 或重放已启动任务。
+- `user_location`、动态过滤版本、code execution 和未知参数明确返回 `unsupported_server_tool`，不静默忽略。
+- HTTP 后继同样支持 basic 搜索桥接：网关把 typed 声明适配为普通函数，执行已有 Exa MCP，再返回 `server_tool_use` / `web_search_tool_result`。搜索结果交给实际选中的 HTTP 模型完成回答，不跳回原生首选，也不重放已完成的工具。JSON 和 SSE 都保留真实来源；普通客户端工具仍交由原客户端执行。
+- 2026-12-14 修复：此前 HTTP 后继分支直接拒绝所有 basic 搜索，导致会话顺流后 WebSearch 返回“当前 HTTP 后继未提供服务端搜索桥接”。现在 HTTP 路径复用既有搜索执行器；历史搜索块转为上下文，不重复执行搜索。此处描述实现契约，不代替生产客户端验收。
 - 无需新增搜索 key；端点从 `~/.claude.json` 中已有 `web-search` HTTP MCP 读取，只发送 query/检索目标，不发送模型认证头或会话历史。本机通过既有代理出网。
 - MCP 契约、网络、限流、响应格式错误记录为搜索失败，结果块标为 `unavailable`；超出次数为 `max_uses_exceeded`。不会编造加密内容或加密 citation；真实来源以标题、URL 和文本回答返回。
 
@@ -31,17 +33,16 @@ Claude Code 的 `WebSearch` 不是普通名为 `web_search` 的本地函数。20
 
 上线结果：用户批准后，`accept-20261204-223247.txt` 与 `verify-20261204-223624.txt` 均为 PASS，已通过 `promote --native-messages` 同配置晋升，仅重启网关。生产网关 `http://127.0.0.1:8000` 的真实 CLI WebSearch 也已通过，返回五条来源，`client_received_sources=true`、无流内错误、无权限拒绝；证据为 `tmp/websearch-fix-20261204-2216/native-search-production.json`。CPA 两个进程 PID 与发布前相同，生产配置与候选保持逐字一致。
 
-复现与使用：
+复现与使用（测试环境需安装现有 native 插件）：
 ```bash
-.venv/bin/python -m pytest tests/test_native_messages.py tests/test_server_search_bridge.py tests/test_server_search_capability.py
-# 真实 CLI + 临时隔离网关；使用现有套餐额度，不接管生产：
-.venv/bin/python staging/verify_native_messages.py --search --output tmp/native-search-check.json
-# 正式发布仍走既有流程，须有上线授权及当前配置/代码绑定的 accept/verify：
-staging/stage.sh verify --native-messages --cpa-manifest staging/cpa-v8.manifest.json
-staging/stage.sh promote --native-messages
+python -m pytest tests/test_http_server_search.py tests/test_server_search_bridge.py tests/test_server_search_capability.py
+python -m pytest tests/test_native_messages.py tests/test_native_stickiness.py
+# 按既有安装渠道升级包后，仅重启所选实例；活动会话存在时必须保留保护：
+orchestra doctor
+orchestra deploy --restart
 ```
 
-搜索验收已接入现有 native-messages verify/promote：缺失、失败、过期或没有客户端来源消费的证据均拒绝晋升。普通文件工具的原有验收仍须通过。回退须恢复本任务修改文件的已备份版本并通过原发布入口，不回退其他会话修改、不删除失败证据；只回退配置不能回退此次代码。
+当前部署及回退使用[本机统一入口](local-entry.md)，上文 staging 证据只表示历史验收，不是当前发布入口。针对性测试不等于生产真实搜索验收；需确认原生 CLI WebSearch 实际消费来源，且没有流内错误或权限拒绝。回退仅恢复本任务代码的旧安装包，不回退其他会话修改、不删除失败证据；只回退配置不能回退搜索实现。
 
 ## HTTP 网关契约（不使用上述原生桥接的路径）
 
@@ -72,6 +73,7 @@ staging/stage.sh promote --native-messages
 ## 来源与回退
 
 - Anthropic 官方服务端搜索文档：<https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool>
+- 2026-12-14 有界复用调研：参考 [官方 Python SDK 的服务端工具协议](https://github.com/anthropics/anthropic-sdk-python)（当前 Apache-2.0，早期贡献保留 MIT），仅核对 `server_tool_use` / `web_search_tool_result` 的语义，没有复制源码或新增 SDK 依赖。选择复用本仓 `search_web`、codec 和网关路由；不引入整套代理框架，因为不能替代现有会话、费用与原生权限边界。
 - 本机已安装 CLI 2.1.322 的只读代码证据：实际搜索声明 `web_search_20250305`，调用源为 `web_search_tool`；拒绝文案生成函数只在 `stop_reason == refusal` 时进入。未修改 CLI 二进制。
 
 回退仅撤销本次网关 capability 检查及对应测试；不得伪造搜索结果、改写真实拒绝、删除原始错误证据或悄悄改变费用/角色边界。

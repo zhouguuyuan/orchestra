@@ -448,8 +448,14 @@ class NativeMessages:
             kwargs = {"_http_pool": True} if http_pool else {}
             # 与原生入口共用稳定身份，不能再用可变 system/tools 重新派生 HTTP 绑定。
             routing_headers = {**headers, "x-session-id": key[1]}
-            result = await self.gateway.handle(protocol, {**body, "model": body["model"] if http_pool else session.target.alias}, routing_headers, query,
-                request_id=request_id, request_context=request_context, **kwargs)
+            if any(tool.get("type") == "web_search_20250305" for tool in body.get("tools", [])):
+                from .http_search import handle_search
+
+                result = await handle_search(self, key, session, body, headers, query,
+                                             request_id, request_context)
+            else:
+                result = await self.gateway.handle(protocol, {**body, "model": body["model"] if http_pool else session.target.alias}, routing_headers, query,
+                    request_id=request_id, request_context=request_context, **kwargs)
             if not http_pool:
                 self._bind_http(key, result)
         except BaseException:
@@ -742,8 +748,6 @@ class NativeMessages:
                     # 仅原生会话的可选渠道不冒充 ACP/HTTP，也不借用 SeatMux 认证。
                     continue
                 if target.provider is not None:
-                    if any(tool.get("type") == "web_search_20250305" for tool in tools):
-                        raise GatewayError(400, "unsupported_server_tool", "当前 HTTP 后继未提供服务端搜索桥接；未启动或重放任务")
                     spec = self.gateway.cfg.providers[target.provider]
                     eligible, _ = self.gateway.router.task_admission(spec, spec.models[target.model], time.time())
                     if not eligible and target_id != pinned:

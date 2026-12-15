@@ -98,6 +98,57 @@ def test_http_successor_stays_after_native_recovers(tmp_path, monkeypatch, ident
     asyncio.run(check())
 
 
+def test_interrupted_successor_recovers_with_one_new_message(tmp_path, monkeypatch, caplog):
+    class BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"type":"message_start","message":{}}\n\n'
+            yield b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n'
+            raise httpx.RemoteProtocolError("incomplete chunked read")
+
+    async def check():
+        app = make_app(tmp_path, monkeypatch)
+        gw = app.state.gateway
+        gw.native_messages.cooldowns["official"] = time.time() + 3600
+        gw.breaker.failure_threshold = 1
+        calls = []
+
+        async def upstream(request):
+            calls.append(json.loads(request.content))
+            if len(calls) == 1:
+                return httpx.Response(200, stream=BrokenStream())
+            assert len(calls) == 2 and gw.breaker.probe_held("api")
+            busy = await client.post("/v1/messages", json=body(), headers={"x-session-id": "other"})
+            assert busy.status_code == 503
+            return httpx.Response(200, content=b'data: {"type":"message_stop"}\n\n')
+
+        gw._clients[None] = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        try:
+            async with client_for(app) as client:
+                interrupted = await client.post("/v1/messages", json=body(True))
+                assert "partial" in interrupted.text and "未重放" in interrupted.text
+                assert "message_stop" not in interrupted.text and len(calls) == 1
+                blocked = await client.post("/v1/messages", json=body())
+                assert blocked.status_code == 503 and len(calls) == 1
+                after = time.time() + gw.breaker.cooldown_s + 1
+                monkeypatch.setattr(time, "time", lambda: after)
+                spec = gw.cfg.providers["api"]
+                assert not gw.router.task_admission(spec, spec.models["backup"])[0]
+                assert gw.breaker.can_probe("api")
+                fresh = body(True)
+                fresh["messages"] = [{"role": "user", "content": "新的回合"}]
+                recovered = await client.post("/v1/messages", json=fresh)
+                assert recovered.status_code == 200, recovered.text
+                assert "message_stop" in recovered.text and calls[1]["messages"] == fresh["messages"]
+                assert len(calls) == 2 and gw.breaker.state("api") == "closed"
+                assert not gw.native_messages.sessions
+                assert "native_pool_unavailable" in caplog.text and "native_cooldown" in caplog.text
+                assert "status=cooldown" in caplog.text and "熔断 half_open" in caplog.text
+                assert "新的回合" not in caplog.text
+        finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
 def test_http_degraded_binding_does_not_recover_earlier_member(tmp_path, monkeypatch):
     async def check():
         app = await extended_pool(tmp_path, monkeypatch)

@@ -249,7 +249,7 @@ def test_server_tool_search_rejected_before_native_start(native_app, monkeypatch
         pytest.fail("未支持的服务端工具不得启动原生进程或回退")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
-    monkeypatch.setattr(native_app.state.gateway.router, "task_admission", forbidden)
+    monkeypatch.setattr(native_app.state.gateway.router, "message_admission", forbidden)
 
     async def check():
         gw = native_app.state.gateway
@@ -325,7 +325,7 @@ sys.exit(1)
 ''')
     # 真实共享判定只消费 SeatMux 未启动收据，不依赖配额快照。
     monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("不应读取quota"))
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     calls = []
 
@@ -360,7 +360,7 @@ def install_http_successor(native_app, monkeypatch):
 
     gw = native_app.state.gateway
     calls = []
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
 
     async def handle(protocol, body, *args, **kwargs):
@@ -405,7 +405,7 @@ def test_native_spawn_permission_denial_does_not_fall_back(native_app, monkeypat
         raise PermissionError("执行未获授权")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", denied)
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("权限拒绝不得换目标"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: pytest.fail("权限拒绝不得换目标"))
 
     async def check():
         try:
@@ -440,7 +440,7 @@ print({json.dumps({"type": "error", **receipt}, ensure_ascii=False)!r}, flush=Tr
 sys.exit(1)
 ''')
     gw = native_app.state.gateway
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("不得调用HTTP后继准入"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: pytest.fail("不得调用HTTP后继准入"))
 
     async def check():
         try:
@@ -465,7 +465,7 @@ sys.exit(1)
     gw = native_app.state.gateway
     # 原生目标启动前不可用且 HTTP 后继未准入；不把这两者伪称为额度耗尽。
     monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("不应读取quota"))
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (False, "test unavailable"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (False, "test unavailable"))
 
     async def check():
         try:

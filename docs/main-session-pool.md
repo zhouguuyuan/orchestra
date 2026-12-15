@@ -30,6 +30,10 @@ settings:
 
 ## 额度顺流与不重放
 
+**断流后恢复**：已输出的回合不重放。HTTP 后继熔断冷却到期后，新的 `/v1/messages` 请求可以由 Router 选作唯一半开探针；在途探针不重复发，成功后恢复正常准入。`/admin/sub-admission` 仍不允许用完整 CLI 任务探测。若返回 `503 no_target_available`，用 `x-gateway-request-id` 查服务日志 `native_pool_unavailable` 的逐目标拒绝原因；多条流同秒中断时，先检查共用上游的服务日志和 checkpoint。可用 `python -m pytest tests/test_native_stickiness.py -k interrupted` 离线复现。
+
+参考 [LiteLLM 的流内失败处理](https://github.com/BerriAI/litellm/pull/38606)和[冷却策略](https://docs.litellm.ai/docs/router/learn/reliability)。仅对照失败边界，不移植其重试逻辑或引入混合许可依赖；复用本仓 MIT Router 的只读准入与单探针机制。
+
 官方 CLI 明确返回限流或额度拒绝，且当前模型回合尚未交出文字或工具时，网关冷却该目标并继续 canonical 池。调用方已执行的工具及结果作为历史交给后继。已有 CC 从 HTTP 后端接入时，也可导入完整配对的外部工具历史。缺少重置时间时冷却 60 秒。连续 HTTP 后继沿用有序路由、用量和付费门禁。
 
 **后继按会话粘滞，不自动回切首位。** 一档明确限流后，同一入口 alias × 会话落到健康二档，后续用户回合、工具轮结束、首位冷却到期或额度恢复都不触发回切。新会话仍按 canonical 顺序选路；当前绑定失效、目标被移除或被额度/停用等准入拒绝时才重新选择。原生执行进程的回收不清空路由绑定；绑定沿用网关既有内存存储与 6 小时 TTL，不承诺跨服务重启保留。HTTP-only 池的旧恢复调度和 PAYG 回 Plan 的费用保护不变。

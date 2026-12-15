@@ -31,7 +31,7 @@ def compact_request(follow, prefix=""):
 def test_compaction_never_consumes_main_tool_continuation(native_app, monkeypatch, state, prefix, stream):
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "synthetic"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "synthetic"))
     original = gw.handle
     main_started, release_main = asyncio.Event(), asyncio.Event()
     calls = []

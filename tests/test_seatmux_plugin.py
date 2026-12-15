@@ -197,7 +197,7 @@ def test_prestart_failure_uses_existing_candidate_rule(native_app, monkeypatch, 
 def test_missing_or_incompatible_plugin_fails_without_replay(native_app, monkeypatch, kwargs, code):
     sessions, _ = install(monkeypatch, **kwargs)
     gw = use_plugin(native_app, monkeypatch, pool=("hydrogen4", "cpa-luna"))
-    monkeypatch.setattr(gw.router, "task_admission", lambda *a: pytest.fail("不得跨通道顺流到 HTTP 后继"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *a: pytest.fail("不得跨通道顺流到 HTTP 后继"))
 
     async def scenario():
         with pytest.raises(GatewayError) as caught:

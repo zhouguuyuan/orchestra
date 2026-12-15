@@ -702,6 +702,7 @@ class NativeMessages:
             # 首位恢复不抢回健康后继；绑定失效/被移除时才重新消费 canonical 顺序。
             selection_order = [pinned, *(item for item in order if item != pinned)] if pinned else order
             recovery_limit = None
+            rejections = {}
             for target_id in selection_order:
                 target = self.gateway.cfg.execution_targets[target_id]
                 from .claude_bridge import ClaudeBridgeSession, bridges
@@ -709,6 +710,7 @@ class NativeMessages:
                 if bridges(self.gateway.cfg, target):
                     cooldown = self.cooldowns.get(target_id, 0) - time.time()
                     if cooldown > 0:
+                        rejections[target_id] = f"native_cooldown {cooldown:.1f}s"
                         if recover_completed_tools:
                             recovery_limit = GatewayError(429, "rate_limit", "Claude 原生通道正在额度冷却",
                                                           retry_after_s=cooldown)
@@ -735,26 +737,27 @@ class NativeMessages:
                     await self.remove(key, session)
                     if first.get("safe_fallback") is True:
                         self.note_bridge_limit(target_id, first, request_id)
+                        rejections[target_id] = "native_limit"
                         if recover_completed_tools:
                             recovery_limit = self.bridge_failure(target_id, first, request_id)
                         session = None
                         continue
                     raise self.bridge_failure(target_id, first, request_id)
-                if recover_completed_tools:
-                    spec = self.gateway.cfg.providers.get(target.provider)
-                    if spec is not None and spec.is_plan:
-                        eligible, _ = self.gateway.router.task_admission(spec, spec.models[target.model], time.time())
-                        if eligible:
-                            return await self.recover_on_plan(key, target, body, headers, query, request_id, request_context)
-                    continue
                 if target.native_session_only:
                     # 仅原生会话的可选渠道不冒充 ACP/HTTP，也不借用 SeatMux 认证。
+                    rejections[target_id] = "native_session_only"
                     continue
                 if target.provider is not None:
                     spec = self.gateway.cfg.providers[target.provider]
-                    eligible, _ = self.gateway.router.task_admission(spec, spec.models[target.model], time.time())
-                    if not eligible and target_id != pinned:
+                    if recover_completed_tools and not spec.is_plan:
+                        rejections[target_id] = "recovery_requires_plan"
                         continue
+                    eligible, reason = self.gateway.router.message_admission(spec, spec.models[target.model], time.time())
+                    if not eligible and (recover_completed_tools or target_id != pinned):
+                        rejections[target_id] = reason
+                        continue
+                    if recover_completed_tools:
+                        return await self.recover_on_plan(key, target, body, headers, query, request_id, request_context)
                     # 已绑定 HTTP 的继续准入由 Router 完整检查，不能用新会话门槛赶走。
                     session = NativeSession(self.gateway.cfg.external_sub, target)
                     # 原生首选之后连续的 HTTP 后继复用已有有序池、额度和付费门禁。
@@ -767,9 +770,14 @@ class NativeMessages:
                     return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
                 from .backend_plugins import seatmux_enabled
 
+                if recover_completed_tools:
+                    rejections[target_id] = "recovery_requires_plan"
+                    continue
                 if not seatmux_enabled(self.gateway.cfg):
+                    rejections[target_id] = "seatmux_disabled"
                     continue
                 if self.gateway.cfg.external_sub is None:
+                    rejections[target_id] = "seatmux_not_configured"
                     logging.getLogger(__name__).warning("Sub target %s unavailable before start: not_configured", target_id)
                     continue
                 session = NativeSession(self.gateway.cfg.external_sub, target)
@@ -795,6 +803,7 @@ class NativeMessages:
                         session.lock.release()
                         await self.remove(key, session)
                         if unavailable:
+                            rejections[target_id] = "seatmux_prestart_unavailable"
                             logging.getLogger(__name__).warning("Sub target %s unavailable before start: %s", target_id, error)
                             session = None
                             continue
@@ -811,6 +820,7 @@ class NativeMessages:
                         raise GatewayError(503, exc.code, str(exc)) from exc
                     # 子进程尚未创建的入口故障可顺流；真正的权限拒绝不能换目标绕过。
                     if isinstance(exc, OSError) and not isinstance(exc, PermissionError) and not session.runner_started():
+                        rejections[target_id] = "seatmux_start_failed"
                         logging.getLogger(__name__).warning("Sub target %s unavailable before start: %s", target_id, exc)
                         session = None
                         continue
@@ -820,6 +830,9 @@ class NativeMessages:
             if session is None:
                 if recovery_limit is not None:
                     raise recovery_limit
+                logging.getLogger(__name__).warning(
+                    "native_pool_unavailable request_id=%s alias=%s rejections=%r",
+                    request_id, body["model"], rejections)
                 raise GatewayError(503, "no_target_available", "完整池没有可准入目标")
         else:
             if session.lock.locked():

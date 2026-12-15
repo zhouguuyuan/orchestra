@@ -45,7 +45,7 @@ def side_question(follow, keep_catalog, layout):
 def test_http_side_question_never_consumes_main_tool_continuation(native_app, monkeypatch, keep_catalog, main_in_flight, layout):
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "synthetic"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "synthetic"))
     original = gw.handle
     main_started = asyncio.Event()
     release_main = asyncio.Event()

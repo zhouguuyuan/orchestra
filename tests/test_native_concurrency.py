@@ -88,7 +88,7 @@ def test_http_successor_keeps_independent_tool_branches(native_app, monkeypatch,
 
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     starts = []
 
@@ -331,7 +331,7 @@ def test_http_successor_flushes_trailing_sse_frame_without_double_newline(native
 
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
 
     async def handle(protocol, body, *args, **kwargs):
@@ -377,7 +377,7 @@ def test_http_successor_unconsumed_stream_aclose_closes_upstream(native_app, mon
 
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     upstream_closed = False
 

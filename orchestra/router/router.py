@@ -756,17 +756,22 @@ class Router:
         固定单目标调用保留原有请求级探测能力，恢复为 closed 后新任务重新优先选择。
         """
         now = time.time() if now is None else now
-        if not spec.is_plan and not spec.is_free:
-            return False, "自动完整池不启用 PAYG；付费目标须由用户明确选择"
-        if not self.cfg.api_key(spec):
-            return False, f"未配置 {spec.api_key_env}"
-        req = GatewayRequest(model_alias="", session_id="", protocol="anthropic")
-        ok, reason = self._admissible(spec, model, req, now, new_session=True)
+        ok, reason = self.message_admission(spec, model, now)
         if not ok:
             return False, reason
         if self.breaker.state(spec.id, now) != CLOSED:
             return False, "熔断恢复中：完整任务不作为半开请求探针"
         return True, "ok（仅启动前可用性；每次真实请求仍须完整准入）"
+
+    def message_admission(self, spec: ProviderSpec, model: ModelSpec,
+                          now: float) -> tuple[bool, str]:
+        """完整池的单次 Messages 请求只读预检；半开探针仍由 select 选中后独占。"""
+        if not spec.is_plan and not spec.is_free:
+            return False, "自动完整池不启用 PAYG；付费目标须由用户明确选择"
+        if not self.cfg.api_key(spec):
+            return False, f"未配置 {spec.api_key_env}"
+        req = GatewayRequest(model_alias="", session_id="", protocol="anthropic")
+        return self._admissible(spec, model, req, now, new_session=True)
 
     def _admissible(
         self,

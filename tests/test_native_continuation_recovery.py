@@ -17,7 +17,7 @@ pytest_plugins = ["test_native_messages"]
 def test_http_tool_continuation_survives_mutable_request_prefix(native_app, monkeypatch, mutation, stream):
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     calls = []
 
@@ -75,7 +75,7 @@ def test_http_tool_continuation_survives_mutable_request_prefix(native_app, monk
 def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app, monkeypatch, has_error_frame):
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     calls = []
     closed = []

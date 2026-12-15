@@ -291,6 +291,10 @@ class CliproxySpec:
     accounts: dict[str, str]
     discover: "DiscoverySpec | None" = None
 
+    @property
+    def discovers_codex(self) -> bool:
+        return self.discover is not None and self.discover.provider.casefold() == "codex"
+
 
 @dataclass(frozen=True)
 class ProviderSpec:
@@ -492,6 +496,8 @@ class GatewayRequest:
     diagnostics: RequestDiagnostics = field(
         default_factory=RequestDiagnostics, compare=False, repr=False,
     )
+    # 仅当前请求的 CPA 缓存身份，不用于账号粘滞、归因或日志。
+    claude_cache_headers: tuple[tuple[str, str], ...] = field(default=(), compare=False, repr=False)
 
 
 @dataclass(frozen=True)

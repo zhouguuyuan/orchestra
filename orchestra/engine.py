@@ -365,8 +365,7 @@ class Gateway:
             client, base_url=spec.base_url, path=usage.path, management_key=key
         )
         auth_dir = key_path.parent / "auth"
-        if (spec.cliproxy is not None and spec.cliproxy.discover is not None
-                and spec.cliproxy.discover.provider.casefold() == "codex"):
+        if spec.cliproxy is not None and spec.cliproxy.discovers_codex:
             for item in files:
                 if item.provider.casefold() == "codex" and not item.disabled:
                     await ensure_codex_prefix(
@@ -827,6 +826,7 @@ class Gateway:
             query=query,
             request_id=request_id,
             request_context=context,
+            claude_cache_headers=core_sessions.claude_cache_headers(headers) if protocol == "anthropic" else (),
         )
 
         attempts: list[str] = []
@@ -1380,7 +1380,7 @@ class Gateway:
                     spec.id, protocol, outbound_proto, describe_losses(lost),
                 )
 
-        adapter = self._adapter_for(decision, api_key)
+        adapter = self._adapter_for(decision, api_key, () if translating else req.claude_cache_headers)
         if adapter.protocol != outbound_proto:
             raise _Fatal(
                 502, "protocol_mismatch",
@@ -1876,7 +1876,9 @@ class Gateway:
 
     # ------------------------------------------------------------------ 辅助
 
-    def _adapter_for(self, decision: Decision, api_key: str):
+    def _adapter_for(
+        self, decision: Decision, api_key: str, claude_cache_headers: tuple[tuple[str, str], ...],
+    ):
         """按 Decision 的出口协议选适配器。
 
         普通腿：沿用 `spec.adapter`（旧行为，含自定义适配器）。
@@ -1884,6 +1886,12 @@ class Gateway:
         这样同一个 provider/同一把 key 可以原生说两种协议。
         """
         spec = decision.provider
+        if claude_cache_headers and spec.cliproxy is not None and spec.cliproxy.discovers_codex:
+            # 仅本次适配器可见；不覆盖显式配置，不修改共享 provider 或重试目标。
+            configured = {name.lower() for name in spec.headers}
+            extra = {name: value for name, value in claude_cache_headers if name not in configured}
+            if extra:
+                spec = replace(spec, headers={**spec.headers, **extra})
         if decision.base_url:
             cls = REGISTRY.get(decision.protocol or "")
             if cls is None:

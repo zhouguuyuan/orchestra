@@ -23,6 +23,12 @@
 
 此前未核实“并发必然击穿缓存”的前提便实现占位，是设计错误；锁测试、HTTP 200、账号分离或空错误日志都不证明缓存收益。真实缓存命中应由上游 usage 的 cache-read 字段验证，本轮仅做无付费的并发与路由回归，不宣称真实缓存命中率提升。
 
+### CPA Codex 的 Claude Code 缓存身份
+
+仅当进出均为 Anthropic 且 `cliproxy.discover.provider` 为 `codex` 时，网关才向 CPA 传递客户端的 `X-Claude-Code-Session-Id` 与 `X-Claude-Code-Agent-Id`。两个值分别校验，只接受 1–128 位 ASCII 字母、数字、点、下划线或连字符。显式配置的同名出站头优先。无需修改客户端；仅有手工账号映射或组名为 `codex` 不会启用透传。
+
+[CPA v8.1.27](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/internal/runtime/executor/helps/claude_code_session.go) 按模型、会话和代理生成键。缺少有效头时仍由 CPA 尝试从 `metadata.user_id` 解析会话，代理默认 `main`。这些头不选择账号，也不写入请求账本。排查时先用 `python -m pytest -o addopts='' -q tests/test_cpa_prompt_cache.py` 验证出站范围，再按相同上游和模型比较自然流量的缓存读取 Token 占比。代理分键不保证缓存命中，尤其是只有一次调用的代理。回退代码即可恢复原有的头过滤行为，无需清空账本或更换账号。
+
 ### 使用、发布与回退
 
 客户端无需取号、释放或占位 API。旧 `settings.account_reservations_path` 和 `LLM_GATEWAY_ACCOUNT_RESERVATIONS_PATH` 不再被运行代码消费；旧用户级占位库及锁文件不读取、不迁移、不删除，保留为历史证据。无需通过增加账号来解除本地串行限制。

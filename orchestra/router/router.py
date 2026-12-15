@@ -159,7 +159,7 @@ class Router:
             # ⭐ 号只发给**真的要用的这一条**（契约见 breaker 模块 docstring）。
             #   考察路径用的是只读的 can_probe()；这里才是唯一的取号点。
             #   ⛔ 发不到号不许直接放行 —— 那等于让一个刚熔断的腿去接这一发。
-            if not pick.bypass_breaker and not self.breaker.allow(pick.spec.id, now):
+            if not pick.bypass_breaker and not self.breaker.allow(pick.spec.id, now, owner=req):
                 blocked.add(pick.spec.id)
                 reasons.append(
                     f"{pick.spec.id}: 半开探针号已被占用（另有探测在飞）"

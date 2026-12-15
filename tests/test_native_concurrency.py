@@ -347,7 +347,8 @@ def test_http_successor_flushes_trailing_sse_frame_without_double_newline(native
 
         async def upstream():
             yield b'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"http_flush_1","name":"Read","input":{}}}\n\n'
-            yield b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}'
+            yield b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n'
+            yield b'data: {"type":"message_stop"}'
 
         return EngineResult(status=200, stream=upstream(), provider_id="cpa", model=body["model"])
 

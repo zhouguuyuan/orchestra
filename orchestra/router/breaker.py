@@ -77,7 +77,7 @@ class Breaker:
 
     # ------------------------------------------------------------------ 查询
 
-    def allow(self, pid: str, now: float | None = None) -> bool:
+    def allow(self, pid: str, now: float | None = None, *, owner: object | None = None) -> bool:
         """**取号**：这条腿现在放不放这次尝试（半开时只放一个）。有副作用。"""
         now = time.time() if now is None else now
         s = self._state(pid)
@@ -92,7 +92,14 @@ class Breaker:
                 return False          # 半开只放一个探针（号过期除外）
             s["half_open_inflight"] = True
             s["probe_taken_at"] = now
+            s["probe_owner"] = owner
         return True
+
+    def release_owned_probe(self, pid: str, owner: object) -> None:
+        """取消不代表渠道失败；过期请求也不能释放后来的探针。"""
+        s = self._state(pid)
+        if owner is not None and s.get("probe_owner") is owner:
+            self._release_probe(s)
 
     def can_probe(self, pid: str, now: float | None = None) -> bool:
         """**只看不取**：这条腿现在值不值得选它。
@@ -121,6 +128,7 @@ class Breaker:
     def _release_probe(s: dict) -> None:
         s["half_open_inflight"] = False
         s["probe_taken_at"] = 0.0
+        s.pop("probe_owner", None)
 
     def probe_held(self, pid: str, now: float | None = None) -> bool:
         """诊断用：这条腿的半开号是不是正被占着。

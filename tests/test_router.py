@@ -367,9 +367,9 @@ def test_select_skips_a_leg_whose_probe_slot_is_taken(tmp_path):
     real_allow = br.allow
     calls: list[str] = []
 
-    def flaky_allow(pid, now=None):
+    def flaky_allow(pid, now=None, *, owner=None):
         calls.append(pid)
-        return False if len(calls) == 1 else real_allow(pid, now)
+        return False if len(calls) == 1 else real_allow(pid, now, owner=owner)
 
     br.allow = flaky_allow
     d = r.select(req("s1"), now=now + 61)

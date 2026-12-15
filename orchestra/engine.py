@@ -1026,6 +1026,12 @@ class Gateway:
             "phase": "requesting",
         }
         self._active_calls[token] = entry
+
+        def finish_call():
+            self._active_calls.pop(token, None)
+            # 成功/失败已经结算探针；取消、未迭代或提前退出只归还本次持有的号。
+            self.breaker.release_owned_probe(decision.provider.id, req)
+
         deferred = False
         try:
             if decision.provider.cliproxy is None:
@@ -1034,15 +1040,12 @@ class Gateway:
                 result = await self._invoke_cpa(decision, protocol, body, req)
             if result.stream is not None:
                 entry["phase"] = "streaming"
-                result.stream = _ActiveStream(
-                    result.stream,
-                    lambda: self._active_calls.pop(token, None),
-                )
+                result.stream = _ActiveStream(result.stream, finish_call)
                 deferred = True
             return result
         finally:
             if not deferred:
-                self._active_calls.pop(token, None)
+                finish_call()
 
     async def _invoke_cpa(
         self, decision: Decision, protocol: str, body: dict, req: GatewayRequest

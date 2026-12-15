@@ -40,7 +40,11 @@ settings:
 
 原生入口和 HTTP 后继复用同一个会话身份及 affinity store；缺少显式会话身份时，以首条用户消息派生，不把可变 system/tools 纳入该入口的身份。工具续接仍须唯一匹配活动执行的完整待处理 ID 集合，不能用路由粘滞替代执行互斥或工具归属。
 
-普通工具结果继续按会话及完整 ID 集合交回活动进程。原生进程过期或因网关重启退出后，若历史中最后一批 Claude 工具调用与回传结果完整配对，且没有活动进程持有这些调用，网关可用这些历史启动一次文本回复。Claude 明确限流时，可用已配置且通过准入检查的 Plan HTTP 目标完成回复。恢复回合关闭工具，下一条用户消息恢复正常工具选择。旧工具结果中的图片由文字占位，原始图片保存在前端历史中。
+普通工具结果按会话及完整 ID 集合交回唯一的活动进程。若之前的执行已退出，客户端可在原会话发送「继续」，无需清空历史。最后一批 Claude 调用与结果完整配对，且没有任何执行正在等待或处理这些 ID 时，网关可以从结果恢复一轮纯文本回复。同一客户端其他任务不阻塞恢复。连续 assistant 片段按同一轮核对；并行结果可以乱序、分条，也可以附带新问题和 hook 消息。仅校验时拼接，不重排原始历史。
+
+同一会话另有任务时，完整的外部 HTTP 工具历史也只能只读恢复；没有并发任务的正常外部导入仍沿用原契约。重复或缺失 ID、混用无效的桥 ID、部分占用、并发重复提交均拒绝。恢复回合关闭工具，不接受强制调用；Claude 明确限流时，仅允许已配置、通过准入的 Plan HTTP 目标完成文本回复。下一条正常用户消息恢复工具选择。旧工具结果里的图片以文字占位，原图留在前端。
+
+在途占用覆盖请求开始到返回或流关闭，包括没有原生进程的 Plan 恢复。它不是跨重启的永久去重记录。`native_tool_result_rejected` 日志按请求 ID 区分 `pending_conflict`、`inflight_result`、`incomplete_history` 等原因，不记录工具 ID 和正文。若仍有冲突，先让持有调用的原任务结束，不要重新执行已有副作用的工具。
 
 认证失败、权限拒绝、超时、协议损坏、未知启动状态，以及已交出文字或工具后的错误，不跨目标重放。错误保留为 HTTP 错误或 SSE error，不补成功终态。
 
@@ -80,7 +84,10 @@ settings:
 - HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。同协议直通和跨协议翻译共用真实协议终态检查：Anthropic 的 `message_stop` 或 OpenAI 的 `[DONE]`。内容层的 `stop_reason` / `finish_reason` 不替代传输终态，其他协议的终帧也不能证明本协议完成。缺失终态的干净 EOF 仍按失败记录；保留已转发字节、结算已观测用量，但不记成功、不跨目标重放。
 - 请求级错误以 `gateway_request_failed` 记录网关生成的 request ID、协议、状态码和机器错误码，可与响应 `x-gateway-request-id` 对账。日志不记录提示词、工具结果、凭据或错误正文；不合法的错误码只记 `unclassified_error`，不能注入日志行。
 - 直通和跨协议用量只接受非负整数（含合法整数字符串）；负数、布尔值、小数、非有限数及缓存量大于输入总量均按未知处理，不钳制成实测零，也不让计数转换异常打断有效回复。账本保留原有未知用量的估算结算，不因解析失败重放生成。
+- HTTP 后继只有收到 `message_stop` 才登记可续接的工具轮。工具 ID 缺失、重复、工具轮为空或后继越权使用工具时，非流式返回 `502 invalid_http_tool_turn`，流式返回错误帧，不保留伪会话。半开探针请求取消时仅释放自己的名额，不把取消当成成功，不影响新探针。
 - `invalid_tool_result` 仍可能代表结果集合不完整、外来 ID、会话已过期或原生进程因升级丢失。这些情况不以重启原任务来“恢复”。升级前须确认没有正在等待前端结果的原生子进程；代码回退使用保留的上一版安装包，仅重启本实例，不改账号、权限或模型池。
+
+参考 [Anthropic SDK 的工具归属](https://github.com/anthropics/anthropic-sdk-python/blob/d2f6543e/src/anthropic/lib/tools/_beta_session_runner.py)与 [LiteLLM 的断连清理](https://github.com/BerriAI/litellm/pull/58570)。前者的部分提交契约不适用于本入口，后者的代理层不是本项目的运行依赖；仅对照行为，复用本仓 MIT 会话匹配、流关闭回调和熔断器，不移植第三方代码。
 
 ## 针对性验证
 
@@ -89,6 +96,7 @@ python -m pytest -o addopts= -q tests/test_claude_bridge.py tests/test_claude_to
 python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py tests/test_native_stickiness.py
 python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
 python -m pytest -o addopts= -q tests/test_btw_isolation.py tests/test_compaction_isolation.py tests/test_native_only_config.py
+python -m pytest -o addopts= -q tests/test_concurrent_history.py tests/test_native_stream_ownership.py tests/test_router.py
 python -m pytest -o addopts= -q tests/test_stream_terminal.py tests/test_gateway_translation.py tests/test_request_error_diagnostics.py
 python -m pytest -o addopts= -q tests/test_stream_integrity.py tests/test_request_disconnect.py tests/test_stream_response_close.py
 python -m pytest -o addopts= -q tests/test_invalid_ir_usage.py tests/test_invalid_native_usage.py tests/test_token_count_validation.py

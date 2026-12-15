@@ -281,6 +281,29 @@ def _tool_results(body):
     return results
 
 
+def _join_last_assistant(body):
+    """仅为归属校验合并连续 assistant 片段；不改调用方传入的原始历史。"""
+    messages = body["messages"]
+    end = next((i + 1 for i in range(len(messages) - 1, -1, -1)
+                if messages[i].get("role") == "assistant"), 0)
+    start = end
+    while start and messages[start - 1].get("role") == "assistant":
+        start -= 1
+    if end - start < 2:
+        return body
+    blocks = []
+    for message in messages[start:end]:
+        content = message.get("content")
+        if isinstance(content, list):
+            blocks.extend(content)
+        elif isinstance(content, str):
+            blocks.append({"type": "text", "text": content})
+        else:
+            raise TypeError("assistant 内容须为文本或内容块列表")
+    merged = {"role": "assistant", "content": blocks}
+    return {**body, "messages": [*messages[:start], merged, *messages[end:]]}
+
+
 def _matches_latest_tool_calls(messages, ids):
     assistant = next((m for m in reversed(messages) if m.get("role") == "assistant"), {})
     content = assistant.get("content")
@@ -329,8 +352,15 @@ def _readonly_snapshot(body, ids, tools, choice):
         return False
     # 必须有提醒之外的新问题。只有 tool_result 的请求仍匹配原活动进程，
     # 不能借只读模式导入丢失的原生调用、重启原任务。
-    question = any(text.strip() and not side_reminder(text) for text in texts)
-    return question and (_matches_latest_tool_calls(messages, ids) if ids else native_side_question or native_compaction)
+    question = any((text.partition("</system-reminder>")[2] if side_reminder(text) else text).strip()
+                   for text in texts)
+    explicit = native_side_question or native_compaction
+    paired = not ids or _matches_latest_tool_calls(messages, ids)
+    if explicit and (not question or not paired):
+        # 带有原生只读标记的残缺快照绝不能退回到活动工具续接。
+        from .engine import GatewayError
+        raise GatewayError(400, "invalid_tool_result", "只读快照缺少问题或完整工具配对；未消费主会话")
+    return question and paired and (bool(ids) or explicit)
 
 
 def _usage(raw):
@@ -358,6 +388,8 @@ class NativeMessages:
     def __init__(self, gateway):
         self.gateway = gateway
         self.sessions = {}
+        # pending 在送入后端后会清空；直到流结束仍不能把同一 ID 当成失效历史。
+        self._inflight_results = set()
         self._bg_tasks = set()
         self.codec = AnthropicCodec()
         self.cooldowns = {}  # 仅记录原生 CLI 明确返回的额度/限流拒绝，不把未知当耗尽。
@@ -482,10 +514,37 @@ class NativeMessages:
                          and exc.code == "no_provider_available" and exc.upstream_attempted is False)
             raise
 
+        choice = body.get("tool_choice", {"type": "auto"})
+        offered = {tool["name"] for tool in body.get("tools", []) if tool.get("type", "custom") == "custom"}
+
+        def observe_block(block):
+            if not isinstance(block, dict):
+                raise GatewayError(502, "invalid_http_tool_turn", "HTTP 后继内容块格式错误")
+            if block.get("type") != "tool_use":
+                return
+            call_id, name = block.get("id"), block.get("name")
+            if (not isinstance(call_id, str) or not call_id or call_id in session.pending
+                    or not isinstance(name, str) or name not in offered or choice["type"] == "none"
+                    or (choice["type"] == "tool" and choice["name"] in offered and name != choice["name"])):
+                raise GatewayError(502, "invalid_http_tool_turn", "HTTP 后继工具 ID 缺失、重复或工具未授权")
+            session.pending.add(call_id)
+
+        def require_calls():
+            if not session.pending:
+                raise GatewayError(502, "invalid_http_tool_turn", "HTTP 后继工具轮没有客户端调用")
+
         if result.stream is None:
-            session.pending = {block["id"] for block in (result.body or {}).get("content", [])
-                               if block.get("type") == "tool_use"}
-            await finish((result.body or {}).get("stop_reason") == "tool_use")
+            reply = result.body or {}
+            parked = reply.get("stop_reason") == "tool_use"
+            try:
+                for block in reply.get("content") or []:
+                    observe_block(block)
+                if parked:
+                    require_calls()
+            except GatewayError:
+                await finish(False)
+                raise
+            await finish(parked)
             return result
         upstream = result.stream
 
@@ -500,16 +559,20 @@ class NativeMessages:
                     event = json.loads(data)
                 except ValueError:
                     return
+                if finished or not isinstance(event, dict):
+                    return
                 if event.get("type") == "error":
                     upstream_error = True
-                if not parked and event.get("type") == "content_block_start":
-                    block = event.get("content_block", {})
-                    if block.get("type") == "tool_use":
-                        session.pending.add(block["id"])
-                if not parked and event.get("type") == "message_delta":
-                    parked = event.get("delta", {}).get("stop_reason") == "tool_use"
-                    if parked:
-                        await finish(True)
+                if event.get("type") == "content_block_start":
+                    observe_block(event.get("content_block"))
+                if event.get("type") == "message_delta":
+                    delta = event.get("delta")
+                    if isinstance(delta, dict) and delta.get("stop_reason"):
+                        parked = delta["stop_reason"] == "tool_use"
+                # stop_reason 不是传输终态。残缺流或错误帧不能留下可续接的假会话。
+                if event.get("type") == "message_stop" and parked and not upstream_error:
+                    require_calls()
+                    await finish(True)
 
             try:
                 async for chunk in upstream:
@@ -533,7 +596,7 @@ class NativeMessages:
                 try:
                     await upstream.aclose()
                 finally:
-                    await finish(parked and not upstream_error)
+                    await finish(False)
 
         async def abort():
             if not finished:
@@ -611,7 +674,7 @@ class NativeMessages:
             request_id, target_id, delay)
 
     async def handle(self, protocol, body, headers, query, request_id, request_context):
-        from .engine import EngineResult, GatewayError
+        from .engine import GatewayError, _ActiveStream
         if protocol != "anthropic":
             raise GatewayError(400, "unsupported_protocol", "完整原生模型池当前使用Anthropic Messages入口")
         try:
@@ -637,6 +700,7 @@ class NativeMessages:
             if len(json.dumps(body).encode()) > 8 * 1024 * 1024:
                 raise ValueError("原生模型请求超过8MiB")
             results = _tool_results(body)
+            history = _join_last_assistant(body) if results else body
             # 执行续接身份不能包含可变的系统提示或工具目录。客户端会移动缓存
             # 标记、加载延迟工具；HTTP 后继本就允许每轮更新它们。原生目录的
             # 不可变约束在找到会话后单独校验，不能误报成活动会话丢失。
@@ -655,46 +719,71 @@ class NativeMessages:
                     or len(set(ids)) != len(ids)):
                 raise GatewayError(400, "invalid_tool_result", "工具ID须为唯一的非空字符串")
             result_ids = set(ids)
-        if _readonly_snapshot(body, result_ids, tools, choice):
-            # /btw 复制主历史，但拥有独立生命周期且不能获得业务工具。
-            # 不查找、唤醒、清空或删除主会话；调用方历史和目录不原地修改。
-            tools = []
-            choice = {"type": "none"}
-            body = {**body, "tools": tools, "tool_choice": choice}
+        if _readonly_snapshot(history, result_ids, tools, choice):
+            # 快照只读，既不消费也不占用主会话的结果。
+            body = {**body, "tools": [], "tool_choice": {"type": "none"}}
             results = []
+            result_ids.clear()
         if results:
-            matches = [(candidate_key, candidate) for candidate_key, candidate in self.sessions.items()
-                       if candidate_key[:2] == scope and candidate.pending == result_ids]
-            if len(matches) != 1:
-                from .claude_bridge import (
-                    bridges,
-                    completed_tool_recovery,
-                    importable_history,
-                )
+            from .claude_bridge import (
+                bridges,
+                completed_tool_recovery,
+                importable_history,
+            )
 
-                targets = self.gateway.cfg.execution_targets
-                pool = self.gateway.cfg.model_pools.get(body["model"], ())
-                can_import = (
-                    any(bridges(self.gateway.cfg, targets[item]) for item in pool)
-                    and not any(candidate_key[:2] == scope or result_ids.intersection(candidate.pending)
-                                for candidate_key, candidate in self.sessions.items())
-                )
-                recover_completed_tools = (
-                    can_import and choice["type"] in {"auto", "none"}
-                    and all(_CLAUDE_TOOL_ID.fullmatch(call_id) for call_id in result_ids)
-                    and _matches_latest_tool_calls(body["messages"], result_ids)
-                )
-                if recover_completed_tools:
-                    body = completed_tool_recovery(body)
-                elif not (can_import and importable_history(body, results)):
-                    raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
-            else:
+            def reject(reason):
+                logging.getLogger(__name__).warning(
+                    "native_tool_result_rejected request_id=%s reason=%s result_count=%d",
+                    request_id, reason, len(result_ids))
+                raise GatewayError(400, "invalid_tool_result", "工具结果没有唯一匹配的活动会话；不会重放任务")
+
+            if not result_ids.isdisjoint(self._inflight_results):
+                reject("inflight_result")
+            matches = [(k, s) for k, s in self.sessions.items() if k[:2] == scope and s.pending == result_ids]
+            if len(matches) == 1:
                 key, session = matches[0]
+            else:
+                if matches or any(not result_ids.isdisjoint(s.pending) for s in self.sessions.values()):
+                    reject("pending_conflict")
+                cfg = self.gateway.cfg
+                if not any(bridges(cfg, cfg.execution_targets[item]) for item in cfg.model_pools[body["model"]]):
+                    reject("bridge_unavailable")
+                if not _matches_latest_tool_calls(history["messages"], result_ids):
+                    reject("incomplete_history")
+                native_ids = all(_CLAUDE_TOOL_ID.fullmatch(call_id) for call_id in result_ids)
+                if not native_ids and not importable_history(history, results):
+                    reject("unrecognized_history")
+                # 完整外部历史仅在独占时允许按原契约带工具导入。无关并发任务
+                # 共享路由身份，但只阻止重新授予工具，不阻止读取已完成的结果。
+                recover_completed_tools = native_ids or any(k[:2] == scope for k in self.sessions)
+                if recover_completed_tools:
+                    if choice["type"] not in {"auto", "none"}:
+                        reject("required_tool_choice")
+                    body = completed_tool_recovery(body)
+
+        # 匹配、占用之间无 await。覆盖原生进程替换、HTTP 顺流和无进程的 Plan 恢复。
+        self._inflight_results.update(result_ids)
+        deferred = False
+        try:
+            result = await self._execute(key, session, results, result_ids, recover_completed_tools,
+                                         protocol, body, headers, query, request_id, request_context)
+            if result_ids and result.stream is not None:
+                result.stream = _ActiveStream(result.stream, lambda: self._inflight_results.difference_update(result_ids))
+                deferred = True
+            return result
+        finally:
+            if not deferred:
+                self._inflight_results.difference_update(result_ids)
+
+    async def _execute(self, key, session, results, result_ids, recover_completed_tools,
+                       protocol, body, headers, query, request_id, request_context):
+        from .engine import EngineResult, GatewayError
+
         if session is not None and session.target.provider is not None:
             return await self.http_target(key, session, protocol, body, headers, query, request_id, request_context)
         if session is None:
             order = self.gateway.cfg.model_pools[body["model"]]
-            binding = self.gateway.affinity.get(scope_key(scope[1], scope[0]))
+            binding = self.gateway.affinity.get(scope_key(key[1], key[0]))
             pinned = None
             if binding is not None and not binding.failed:
                 pinned = next((item for item in order
@@ -839,19 +928,12 @@ class NativeMessages:
         else:
             if session.lock.locked():
                 raise GatewayError(409, "native_session_busy", "同一SeatMux会话已有在途请求；未重放任务")
-            results = _tool_results(body)
-            if choice != session.choice:
+            if body.get("tool_choice", {"type": "auto"}) != session.choice:
                 raise GatewayError(400, "tool_choice_changed", "活动ACP会话不支持改变tool_choice；未发送工具结果或重放任务")
-            if not results:
-                raise GatewayError(400, "tool_result_required", "会话正在等待工具结果；不接受新的重复任务")
-            ids = [result.get("tool_use_id") for result in results]
-            if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
-                    or len(set(ids)) != len(ids) or set(ids) != session.pending):
-                raise GatewayError(400, "invalid_tool_result", "工具ID须为非空字符串，且结果集合须与活动会话匹配")
-            previous_catalog, current_catalog = _catalog(session.tools), _catalog(tools)
+            previous_catalog, current_catalog = _catalog(session.tools), _catalog(body.get("tools", []))
             if current_catalog != previous_catalog:
                 if (not _tool_search_expansion(session, previous_catalog, current_catalog, results)
-                        or not _matches_latest_tool_calls(body["messages"], set(ids))):
+                        or not _matches_latest_tool_calls(_join_last_assistant(body)["messages"], result_ids)):
                     raise GatewayError(400, "tool_catalog_changed", "活动ACP会话的工具定义已变化；未重放任务")
                 session, first = await self._continue_tool_search(key, session, body)
             else:

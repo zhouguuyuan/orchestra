@@ -35,6 +35,8 @@ jobs:
         run: python -m pytest tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py -q
       - name: Check tool search catalog expansion and completed-result recovery
         run: python -m pytest tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py -q
+      - name: 验证并发历史恢复、断流归属和压缩隔离
+        run: python -m pytest tests/test_concurrent_history.py tests/test_native_stream_ownership.py tests/test_compaction_isolation.py -q
       - name: Check continuation identity, concurrency and cancellation
         run: python -m pytest tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py -q
       - name: Check read-only side questions and native-only configuration

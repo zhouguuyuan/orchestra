@@ -42,3 +42,10 @@ def test_clip_oldest_only_at_exact_utf8_budget(monkeypatch):
     assert bridge._OMITTED_TOOL_TEXT in first["content"][0]["text"]
     assert result["messages"][1:] == request["messages"][1:]
     assert block["content"][0]["text"] == text
+
+
+def test_completed_history_prompt_stable_across_message_key_order():
+    content = [{"type": "tool_result", "tool_use_id": "tool", "content": "原文"}]
+    left = bridge.completed_tool_http_prompt({"messages": [{"role": "user", "content": content}]})
+    right = bridge.completed_tool_http_prompt({"messages": [{"content": content, "role": "user"}]})
+    assert left == right

@@ -76,3 +76,12 @@ def test_measured_zero_cache_hits_remain_numeric_zero(gateway):
     assert provider["cache_hit_ratio"] == 0
     assert provider["usage_complete"] is True
     assert provider["usage_known_requests"] == 1 and provider["usage_unknown_requests"] == 0
+
+
+def test_cache_creation_counts_as_uncached_input(gateway):
+    _record(gateway, "first", Usage(cache_write_tokens=60))
+    assert gateway.stats()["by_provider"]["p"]["cache_hit_ratio"] == 0
+    _record(gateway, "second", Usage(cache_read_tokens=40))
+    provider = gateway.stats()["by_provider"]["p"]
+    assert provider["cache_write_tokens"] == 60
+    assert provider["cache_hit_ratio"] == 0.4

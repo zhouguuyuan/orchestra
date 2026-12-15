@@ -2014,7 +2014,7 @@ class Gateway:
         for r in recs:
             d = by_provider.setdefault(
                 r.provider,
-                {"requests": 0, "errors": 0, "cache_read_tokens": 0,
+                {"requests": 0, "errors": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
                  "input_tokens": 0, "output_tokens": 0, "amount": 0.0,
                  "usage_known_requests": 0, "usage_unknown_requests": 0},
             )
@@ -2024,6 +2024,7 @@ class Gateway:
             if r.usage_known:
                 d["usage_known_requests"] += 1
                 d["cache_read_tokens"] += r.usage["cache_read_tokens"]
+                d["cache_write_tokens"] += r.usage["cache_write_tokens"]
                 d["input_tokens"] += r.usage["input_tokens"]
                 d["output_tokens"] += r.usage["output_tokens"]
             else:
@@ -2031,7 +2032,8 @@ class Gateway:
             d["amount"] += r.amount
         for d in by_provider.values():
             d["usage_complete"] = d["usage_unknown_requests"] == 0
-            denom = d["input_tokens"] + d["cache_read_tokens"]
+            # 账本的 input 不含缓存读写；写入是本次新计算的输入，不是命中。
+            denom = d["input_tokens"] + d["cache_read_tokens"] + d["cache_write_tokens"]
             d["cache_hit_ratio"] = round(
                 d["cache_read_tokens"] / denom, 4
             ) if denom else None

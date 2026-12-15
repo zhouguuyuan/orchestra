@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import threading
@@ -42,6 +43,14 @@ class _ClosingStreamingResponse(StreamingResponse):
                 close = getattr(self.body_iterator, "aclose", None)
                 if close is not None:
                     await close()
+
+
+async def _inference_json(request: Request):
+    # 与 Request.json() 相同的解码器，但不让请求对象在上游等待期间同时挂住原始字节和对象树。
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+    return json.loads(raw)
 
 
 async def _handle_until_disconnect(request: Request, operation):
@@ -528,7 +537,7 @@ def create_app(
         # ⛔ 只信自己生成的 ID：HTTP 客户端给的 x-gateway-request-id 一律忽略。
         request_id = uuid.uuid4().hex
         try:
-            body: Any = await request.json()
+            body: Any = await _inference_json(request)
         except Exception:
             return _request_error(
                 protocol, 400, "invalid_request", "请求体不是合法 JSON", request_id

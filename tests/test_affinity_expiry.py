@@ -84,3 +84,13 @@ def test_admin_health_does_not_report_expired_sessions(tmp_path, monkeypatch):
             await gateway.aclose()
             gateway.ledger.close()
     asyncio.run(scenario())
+
+
+def test_new_sessions_collect_expired_bindings_without_dashboard():
+    store = AffinityStore(ttl_s=60)
+    store.bind("idle", "p", "domain", "m", now=NOW)
+    active = store.bind("active", "q", "other", "m", now=NOW + 5, degraded=True)
+    store.bind("later", "r", "third", "m", now=NOW + 61)
+    assert set(store._binds) == {"active", "later"}
+    assert store.get("active", now=NOW + 61) is active
+    assert active.degraded and active.bound_at == NOW + 5

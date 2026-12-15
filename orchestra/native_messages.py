@@ -20,6 +20,11 @@ from .types import parse_token_count
 _CLAUDE_TOOL_ID = re.compile(r"toolu_cw_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 
 
+def prompt_messages(messages):
+    """只固定模型文本里的消息外壳顺序，不改 HTTP 载荷、工具输入或签名。"""
+    return [dict(sorted(message.items())) for message in messages]
+
+
 def _catalog(tools):
     # 缓存、延迟加载和目录顺序不改变工具身份；实际定义（包括 server tool 约束）保持不变。
     return {tool["name"]: {k: v for k, v in tool.items() if k not in {"cache_control", "defer_loading"}}
@@ -112,7 +117,7 @@ class NativeSession:
         prompt = ("你是通过 SeatMux ACP 连接的模型。以下 JSON 是调用方的 system 和有序对话历史；"
                   "遵循其中的任务和指令。需要工具时仅使用本会话的 MCP 工具，工具结果由调用方执行后提供。"
                   "不要使用原生文件/终端工具，项目未挂载。请回复历史的最后一轮，不要重复执行已完成的工具。\n" +
-                  json.dumps({"system": body.get("system", []), "messages": body.get("messages", []),
+                  json.dumps({"system": body.get("system", []), "messages": prompt_messages(body.get("messages", [])),
                               "tool_choice": body.get("tool_choice", {"type": "auto"})},
                              ensure_ascii=False, separators=(",", ":")))
         self.choice = body.get("tool_choice", {"type": "auto"})

@@ -84,6 +84,7 @@ _GOOGLE_AUTH_KEYS = (
     "disabled", "access_token", "expired", "email", "excluded_models",
 )
 _BCRYPT_SECRET_RE = re.compile(r"^\$(2[aby])\$\d{2}\$.+$")
+_CPA_SERVER_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
 _UNSET = object()
 _MISSING = object()
@@ -962,11 +963,18 @@ def _config_except_secret(document: dict):
 
 
 def _matches_checkpoint_config(actual: dict, expected: dict) -> bool:
-    """CPA 管理接口可更改两个布尔日志开关；其余非密钥配置必须一致。"""
+    """允许 CPA 写入实例 ID 及两个布尔日志开关，保留其余配置校验。"""
     actual_rest = _config_except_secret(actual)
     expected_rest = _config_except_secret(expected)
     if actual_rest is None or expected_rest is None:
         return False
+    # CPA v8.1.27 persists its generated server UUID on startup.
+    actual_server = actual_rest.get("server")
+    expected_server = expected_rest.get("server")
+    if isinstance(actual_server, dict) and isinstance(expected_server, dict) and "server-id" not in expected_server:
+        server_id = actual_server.get("server-id")
+        if isinstance(server_id, str) and _CPA_SERVER_ID_RE.fullmatch(server_id):
+            del actual_server["server-id"]
     # Gemini 退役后，旧进程仍持有上一版生成器的精确身份规则。
     # 仅允许这一已知规则留到下一次 materialize；不写运行配置，也不恢复 Gemini 路由。
     # 其他 payload、更改规则或同时更改端口/认证等仍须拒绝，避免放宽完整性边界。
@@ -1213,7 +1221,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
             if not _matches_checkpoint_config(actual_doc, expected_doc):
                 raise CheckpointError(
                     "runtime config changed outside supported management settings",
-                    next_step="恢复绑定地址、端口、代理及身份配置；仅 debug/logging-to-file 可由 CPA 管理接口切换；未改动",
+                    next_step="恢复绑定地址、端口、代理及身份配置；检查 CPA 实例 ID 和日志开关；未改动",
                 )
             actual_secret = _config_secret(actual_doc)
             if actual_secret != effective_secret:

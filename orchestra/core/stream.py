@@ -28,7 +28,7 @@ def stream_terminal(protocol: str, data: str) -> bool:
     return False
 
 
-class SSESplitter:
+class _PythonSSESplitter:
     def __init__(self) -> None:
         self._buf = bytearray()
 
@@ -73,6 +73,14 @@ def _data_of(frame: bytes) -> str | None:
                 value = value[1:]
             lines.append(value.decode("utf-8", "replace"))
     return "\n".join(lines) if lines else None
+
+
+try:
+    from orchestra_sse_kernel import SSESplitter
+except ModuleNotFoundError as exc:
+    if exc.name != "orchestra_sse_kernel":
+        raise
+    SSESplitter = _PythonSSESplitter
 
 
 @dataclass

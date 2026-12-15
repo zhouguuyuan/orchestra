@@ -768,6 +768,11 @@ class Gateway:
         alias = body.get("model") or ""
         if not alias:
             raise GatewayError(400, "invalid_request", "缺少 model 字段")
+        choice = body.get("tool_choice")
+        required = (isinstance(choice, dict) and choice.get("type") in ("any", "tool")
+                    if protocol == PROTOCOL_ANTHROPIC else choice == "required")
+        if required and not body.get("tools"):
+            raise GatewayError(400, "invalid_request", "强制工具调用需要非空工具目录；未启动模型")
         if protocol == PROTOCOL_RESPONSES:
             try:
                 validate_responses_request(body)
@@ -1521,7 +1526,10 @@ class Gateway:
                         raise ValueError("上游 200 的正文不是 JSON object")
                     ir_result = out_codec.read_response(payload)
                     ir_result = self.middleware.result(ctx, ir_result)
-                    thinking_only = _ir_thinking_only(ir_result)
+                    # 翻译可能丢弃无法表示的服务端工具块，不能仅凭 IR 判定可以重发。
+                    thinking_only = _ir_thinking_only(ir_result) and (
+                        outbound_proto != PROTOCOL_ANTHROPIC or _thinking_only_truncation(payload)
+                    )
                     # 未签名的推理块不能发给 Anthropic 客户端：官方会校验签名，
                     # 一旦被回放就是 400。跨协议一律丢弃（不伪造签名）。
                     if in_codec.protocol == "anthropic" and out_codec.protocol != "anthropic":
@@ -2177,20 +2185,16 @@ def _thinking_only_truncation(payload: Any) -> bool:
     content = payload.get("content")
     if not isinstance(content, list):
         return False
-    has_text = any(
-        isinstance(block, dict)
-        and block.get("type") == "text"
-        and str(block.get("text") or "")
-        for block in content
-    )
-    has_tool_use = any(
-        isinstance(block, dict) and block.get("type") == "tool_use"
-        for block in content
-    )
-    return not has_text and not has_tool_use and any(
-        isinstance(block, dict) and block.get("type") == "thinking"
-        for block in content
-    )
+    # 只重试确定没有其它产物的推理截断。服务端工具可能已执行，未知块也不能当成空白。
+    saw_thinking = False
+    for block in content:
+        if not isinstance(block, dict):
+            return False
+        if block.get("type") == "thinking":
+            saw_thinking = True
+        elif block.get("type") != "text" or block.get("text") != "":
+            return False
+    return saw_thinking
 
 
 def _ir_thinking_only(result) -> bool:
@@ -2201,10 +2205,8 @@ def _ir_thinking_only(result) -> bool:
     """
     if result.stop != "max_tokens":
         return False
-    has_text = any(p.kind == "text" and p.text.strip() for p in result.parts)
-    has_tool = any(p.kind == "tool_call" for p in result.parts)
-    has_thinking = any(p.kind == "thinking" for p in result.parts)
-    return has_thinking and not has_text and not has_tool
+    return (any(p.kind == "thinking" for p in result.parts)
+            and all(p.kind == "thinking" or (p.kind == "text" and not p.text) for p in result.parts))
 
 
 def _stream_error_event(data: str) -> Event | None:

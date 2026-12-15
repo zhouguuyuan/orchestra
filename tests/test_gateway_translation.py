@@ -496,6 +496,41 @@ def test_translation_bad_field_types_return_400_not_500(tmp_path, monkeypatch):
     assert gw.ledger.stats()["open_reservations"] == 0
 
 
+@pytest.mark.parametrize('protocol,choice', [('anthropic', {'type': 'any'}), ('openai', 'required'), ('responses', 'required')])
+def test_no_upstream_for_required_tool_without_catalog(tmp_path, monkeypatch, protocol, choice):
+    monkeypatch.setenv('TRANSLATE_KEY', 'sk-test')
+    gw = _gateway(tmp_path, lambda request: pytest.fail('空工具集合不应调用上游'))
+    body = _anthropic_body() if protocol != 'responses' else {'model': 'claude-alias', 'input': 'test', 'store': False}
+    with pytest.raises(GatewayError) as error:
+        asyncio.run(gw.handle(protocol, {**body, 'tools': [], 'tool_choice': choice}))
+    assert error.value.status == 400 and error.value.code == 'invalid_request'
+    assert not gw.records and gw.ledger.stats()['open_reservations'] == 0
+
+
+@pytest.mark.parametrize('protocol', ['anthropic', 'openai'])
+def test_server_tool_activity_must_not_trigger_thinking_only_replay(tmp_path, monkeypatch, protocol):
+    monkeypatch.setenv('TRANSLATE_KEY', 'sk-test')
+    calls = []
+    payload = {'stop_reason': 'max_tokens', 'content': [
+        {'type': 'thinking', 'thinking': '...'},
+        {'type': 'server_tool_use', 'name': 'web_search', 'id': 'srvtoolu_1', 'input': {'query': 'fixture'}},
+        {'type': 'web_search_tool_result', 'tool_use_id': 'srvtoolu_1', 'content': []}],
+        'usage': {'input_tokens': 7, 'output_tokens': 3}}
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json=payload)
+
+    gw = _gateway(tmp_path, handler, adapter='anthropic')
+    result = asyncio.run(gw.handle(protocol, _anthropic_body()))
+    assert len(calls) == 1
+    if protocol == 'anthropic':
+        assert result.body == payload
+    else:
+        assert result.body['choices'][0]['finish_reason'] == 'length'
+    assert gw.ledger.stats() == {'charges': 1, 'open_reservations': 0}
+
+
 def test_thinking_only_retries_charge_each_real_upstream_attempt(tmp_path, monkeypatch):
     monkeypatch.setenv("TRANSLATE_KEY", "sk-test")
     attempts = []

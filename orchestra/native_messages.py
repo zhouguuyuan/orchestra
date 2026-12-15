@@ -113,7 +113,8 @@ class NativeSession:
                   "遵循其中的任务和指令。需要工具时仅使用本会话的 MCP 工具，工具结果由调用方执行后提供。"
                   "不要使用原生文件/终端工具，项目未挂载。请回复历史的最后一轮，不要重复执行已完成的工具。\n" +
                   json.dumps({"system": body.get("system", []), "messages": body.get("messages", []),
-                              "tool_choice": body.get("tool_choice", {"type": "auto"})}, ensure_ascii=False))
+                              "tool_choice": body.get("tool_choice", {"type": "auto"})},
+                             ensure_ascii=False, separators=(",", ":")))
         self.choice = body.get("tool_choice", {"type": "auto"})
         offered = [relay_tool(tool) if tool.get("type", "custom") != "custom" else tool for tool in self.tools]
         if any(tool.get("type") == "web_search_20250305" for tool in self.tools):
@@ -697,7 +698,8 @@ class NativeMessages:
             if (not isinstance(choice, dict) or choice.get("type") not in {"auto", "none", "any", "tool"}
                     or (choice.get("type") == "tool" and choice.get("name") not in {t["name"] for t in tools})):
                 raise ValueError("不支持的tool_choice或未知工具名称")
-            if len(json.dumps(body).encode()) > 8 * 1024 * 1024:
+            # 保留原有 ASCII 转义后的 8 MiB 上限；每个字符恰好一字节，不再复制整包。
+            if len(json.dumps(body, ensure_ascii=True)) > 8 * 1024 * 1024:
                 raise ValueError("原生模型请求超过8MiB")
             results = _tool_results(body)
             history = _join_last_assistant(body) if results else body

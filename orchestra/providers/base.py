@@ -89,7 +89,8 @@ class ProviderAdapter:
         return UpstreamCall(
             url=self.endpoint(query),
             headers=headers,
-            body=json.dumps(payload).encode("utf-8"),
+            # 只压紧传输格式，不改动字符串、工具参数或缓存前缀的字段顺序。
+            body=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace"),
         )
 
     # ------------------------------------------------------------------ 入站

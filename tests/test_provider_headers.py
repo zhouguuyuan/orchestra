@@ -30,6 +30,19 @@ def adapter(**kw) -> OpenAICompatAdapter:
 
 # ────────────────────────────────────────────────────────── session_headers
 
+def test_prepare_compact_utf8_preserves_nested_values_and_query():
+    body = {"messages": [{"role": "user", "content": "中文🚀  A, B: C\n" * 64}],
+            "tools": [{"name": "fn", "arguments": '{"arg": "  "}'}], "model": "alias"}
+    call = adapter().prepare(body, "wire", False, query="beta=true")
+    expected = {**body, "model": "wire", "stream": False}
+    assert json.loads(call.body) == expected
+    assert len(call.body) < len(json.dumps(expected, ensure_ascii=False).encode())
+    assert "中文🚀".encode() in call.body
+    assert call.url.endswith("?beta=true") and body["model"] == "alias" and "stream" not in body
+    escaped = adapter().prepare({"messages": ["\ud800"]}, "wire", False)
+    assert json.loads(escaped.body)["messages"] == ["\ud800"]
+
+
 def test_session_id_placeholder_is_substituted():
     a = adapter(headers={"x-opencode-session": "{session_id}"})
     assert a.session_headers("sess-abc") == {"x-opencode-session": "sess-abc"}

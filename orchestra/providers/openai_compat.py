@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..types import Usage
+from ..types import Usage, parse_token_count
 from .base import PROTOCOL_OPENAI, ProviderAdapter, UpstreamCall, _merge_max
 
 
@@ -40,12 +40,15 @@ class OpenAICompatAdapter(ProviderAdapter):
             return None
         cached = 0
         details = u.get("prompt_tokens_details")
-        if isinstance(details, dict):
-            cached = int(details.get("cached_tokens") or 0)
-        cached = int(u.get("prompt_cache_hit_tokens") or cached)
+        if details is not None:
+            if not isinstance(details, dict):
+                raise ValueError("prompt_tokens_details 须为对象")
+            cached = parse_token_count(details.get("cached_tokens"))
+        if u.get("prompt_cache_hit_tokens") is not None:
+            cached = parse_token_count(u["prompt_cache_hit_tokens"])
         return Usage(
-            input_tokens=int(u.get("prompt_tokens") or 0) - cached,
-            output_tokens=int(u.get("completion_tokens") or 0),
+            input_tokens=parse_token_count(parse_token_count(u.get("prompt_tokens")) - cached),
+            output_tokens=parse_token_count(u.get("completion_tokens")),
             cache_read_tokens=cached,
             cache_write_tokens=0,
         )
@@ -58,9 +61,12 @@ class OpenAICompatAdapter(ProviderAdapter):
             return
         cached = 0
         details = u.get("prompt_tokens_details")
-        if isinstance(details, dict):
-            cached = int(details.get("cached_tokens") or 0)
-        cached = int(u.get("prompt_cache_hit_tokens") or cached)
-        _merge_max(acc, "input_tokens", int(u.get("prompt_tokens") or 0) - cached)
+        if details is not None:
+            if not isinstance(details, dict):
+                raise ValueError("prompt_tokens_details 须为对象")
+            cached = parse_token_count(details.get("cached_tokens"))
+        if u.get("prompt_cache_hit_tokens") is not None:
+            cached = parse_token_count(u["prompt_cache_hit_tokens"])
+        _merge_max(acc, "input_tokens", parse_token_count(u.get("prompt_tokens")) - cached)
         _merge_max(acc, "output_tokens", u.get("completion_tokens"))
         _merge_max(acc, "cache_read_tokens", cached)

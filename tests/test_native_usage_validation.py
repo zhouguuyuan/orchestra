@@ -10,7 +10,7 @@ from test_native_messages import replace_native_worker, request
 pytest_plugins = ["test_native_messages"]
 
 
-@pytest.mark.parametrize("bad", [float("inf"), float("nan"), -1, True, "10", {"value": 10}])
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), -1, 0.5, True, False, "10", {"value": 10}])
 def test_invalid_counter_is_unknown_not_zero(bad):
     assert _usage({"input_tokens": 5, "output_tokens": bad}) is None
 

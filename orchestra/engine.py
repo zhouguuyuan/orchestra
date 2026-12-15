@@ -39,7 +39,7 @@ from .core.usage import to_ledger as usage_to_ledger
 from .core.middleware import Chain as MiddlewareChain
 from .core.middleware import Context as MiddlewareContext
 from .core.protocols import codec_for
-from .core.stream import SSESplitter, StreamTranslator
+from .core.stream import SSESplitter, StreamTranslator, stream_terminal as _stream_terminal
 from .events import EventBus, build_notifiers
 from .lifecycle import Lifecycle
 from .providers import PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI, PROTOCOL_RESPONSES, REGISTRY, build as build_adapter
@@ -2190,16 +2190,6 @@ def _ir_thinking_only(result) -> bool:
     has_tool = any(p.kind == "tool_call" for p in result.parts)
     has_thinking = any(p.kind == "thinking" for p in result.parts)
     return has_thinking and not has_text and not has_tool
-
-
-def _stream_terminal(protocol: str, data: str) -> bool:
-    """只观察协议终态，不经语义 codec，也不改写直通字节。"""
-    if protocol == PROTOCOL_OPENAI:
-        return data.strip() == "[DONE]"
-    if protocol == PROTOCOL_ANTHROPIC:
-        payload = _safe_json(data.encode("utf-8"))
-        return isinstance(payload, dict) and payload.get("type") == "message_stop"
-    return False
 
 
 def _stream_error_event(data: str) -> Event | None:

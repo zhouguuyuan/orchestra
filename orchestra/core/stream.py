@@ -9,9 +9,23 @@
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from .ir import Collector, Event, Usage
+
+
+def stream_terminal(protocol: str, data: str) -> bool:
+    """传输完成只认所属协议的终帧，内容 stop_reason 不代表流已完整结束。"""
+    if protocol == "openai":
+        return data.strip() == "[DONE]"
+    if protocol == "anthropic":
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            return False
+        return isinstance(payload, dict) and payload.get("type") == "message_stop"
+    return False
 
 
 class SSESplitter:
@@ -108,8 +122,8 @@ class StreamTranslator:
         return frames
 
     def _one(self, data: str) -> list[bytes]:
+        self.complete = self.complete or stream_terminal(self.outbound.protocol, data)
         if data.strip() == "[DONE]":
-            self.complete = True
             return []
         events: list[Event] = self.outbound.decode_sse(data)
         out: list[bytes] = []
@@ -119,8 +133,6 @@ class StreamTranslator:
                 if ev is None:
                     continue
             self.collector.add(ev)
-            if ev.kind == "stop":
-                self.complete = True
             self._seen += 1
             out.extend(self.renderer.feed(ev))
         return out

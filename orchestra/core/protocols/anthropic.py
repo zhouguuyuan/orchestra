@@ -15,6 +15,7 @@ import json
 import uuid
 from typing import Any, Iterable, Iterator
 
+from ...types import parse_token_count
 from ..ir import (
     Collector,
     Event,
@@ -68,7 +69,7 @@ def _usage_from(data: dict | None, *, output: bool = True) -> Usage | None:
 
     def count(key: str) -> int:
         value = data.get(key)
-        return 0 if value is None else int(value)
+        return parse_token_count(value)
 
     try:
         return Usage(

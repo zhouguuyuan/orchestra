@@ -14,7 +14,7 @@
 
 纯 SeatMux 原生池可以没有 HTTP `providers` 和 HTTP alias，不需要填入虚构渠道来通过校验。`external_sub`、执行目标的 `provider: null`、账号引用和模型仍须满足现有 loader 约束；有 HTTP 目标时仍必须提供其实际 provider。CLI 与 API 目标分离的公开参考包括 [OpenClaw CLI backends](https://github.com/openclaw/openclaw/blob/main/docs/gateway/cli-backends.md) 与 [llm-cli-gateway](https://github.com/verivus-oss/llm-cli-gateway/)；本次复用现有目标类型和验证器，不复制其实现或引入依赖。
 
-响应开始前的 HTTP 断线也会取消并等待本次执行回收，不影响其他请求；内部以 `499 client_disconnected` 记录，不自动重派。闲置会话过期时同步摘除映射，不能在异步清理已排队后再接受续接；正在续接的会话不被旧计时器终止。关闭操作共享同一清理任务，保留取消信号并等待进程及读取任务收尾。
+响应开始前的 HTTP 断线也会取消并等待本次执行回收，不影响其他请求；内部以 `499 client_disconnected` 记录，不自动重派。只有实际收到 `http.disconnect` 才作断线判定；接收包装器自身异常会停用本次监视并记录诊断，不把未知连接状态伪装成已断开，不取消仍正常的执行。闲置会话过期时同步摘除映射，不能在异步清理已排队后再接受续接；正在续接的会话不被旧计时器终止。关闭操作共享同一清理任务，保留取消信号并等待进程及读取任务收尾。
 
 ## 离线回归
 

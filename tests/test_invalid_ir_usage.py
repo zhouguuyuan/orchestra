@@ -51,7 +51,7 @@ def _source(protocol, bad):
 
 @pytest.mark.parametrize("outbound,adapter", [("openai", "openai_compatible"), ("anthropic", "anthropic")])
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("bad", ["Infinity", {"invalid": "counter"}, "not-a-number"])
+@pytest.mark.parametrize("bad", ["Infinity", {"invalid": "counter"}, "not-a-number", -1, 0.5, True, False, "-1"])
 def test_translated_bad_usage_preserves_reply_and_records_unknown(
     tmp_path, monkeypatch, outbound, adapter, stream, bad,
 ):

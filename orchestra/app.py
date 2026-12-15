@@ -49,8 +49,13 @@ async def _handle_until_disconnect(request: Request, operation):
     execution = asyncio.create_task(operation)
 
     async def disconnected():
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
+        try:
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+        except Exception:  # noqa: BLE001 — 监视器故障不能取消健康请求，诊断不包含接收正文
+            # 接收包装器失败不等于调用方已断开；停用本次监视，不取消仍健康的执行。
+            logging.getLogger(__name__).warning("request disconnect observer unavailable")
+            await asyncio.Event().wait()
 
     observer = asyncio.create_task(disconnected())
     returned = False

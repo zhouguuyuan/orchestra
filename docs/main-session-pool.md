@@ -69,9 +69,9 @@ settings:
 - ToolSearch 引用的目录新增会在同一目标上从已完成结果继续；重建 CLI 的 I/O、内容格式或超时异常返回 `502 native_continuation_failed`，清理新旧会话，不重放工具、不换目标。取消仍保持取消语义。
 - 代码发布使用新的包版本，不覆盖同版本 wheel 后只凭安装器的“已安装”判定更新成功。先在隔离环境验证发布 wheel，再升级已有工具环境；`orchestra deploy --restart` 仍须通过活动会话检查。失败时保留原包用于代码回退，不覆盖账号、配置或账本。
 - 官方 CLI 的结构化错误保留类别：额度/限速为 `429 rate_limit`，认证为 `401 authentication_failed`，权限为 `403 permission_denied`，账单为 `402 billing_error`，过载为 `529 overloaded`；未知协议或内部错误才按 `502` 处理。日志 `native_bridge_failed` 带 request ID、target 和 code，不记录账号正文或凭据。分类不扩大顺流条件，已输出内容或工具后仍不自动重放。
-- HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。同协议直通也检查真实协议终态：Anthropic 的 `message_stop` 或 OpenAI 的 `[DONE]`。缺失终态的干净 EOF 仍按失败记录；保留已转发字节、结算已观测用量，但不记成功、不跨目标重放。
+- HTTP 后继已开始流式输出后失败，保留上游的 SSE `error`；上游没有错误帧时补一个明确失败帧。不抛成无说明的 ASGI 断流，不添加成功终态，不再次提交请求。同协议直通和跨协议翻译共用真实协议终态检查：Anthropic 的 `message_stop` 或 OpenAI 的 `[DONE]`。内容层的 `stop_reason` / `finish_reason` 不替代传输终态，其他协议的终帧也不能证明本协议完成。缺失终态的干净 EOF 仍按失败记录；保留已转发字节、结算已观测用量，但不记成功、不跨目标重放。
 - 请求级错误以 `gateway_request_failed` 记录网关生成的 request ID、协议、状态码和机器错误码，可与响应 `x-gateway-request-id` 对账。日志不记录提示词、工具结果、凭据或错误正文；不合法的错误码只记 `unclassified_error`，不能注入日志行。
-- 无效或非有限原生用量读数按未知处理，不把它变成实测零，也不让计数转换异常打断有效回复。
+- 直通和跨协议用量只接受非负整数（含合法整数字符串）；负数、布尔值、小数、非有限数及缓存量大于输入总量均按未知处理，不钳制成实测零，也不让计数转换异常打断有效回复。账本保留原有未知用量的估算结算，不因解析失败重放生成。
 - `invalid_tool_result` 仍可能代表结果集合不完整、外来 ID、会话已过期或原生进程因升级丢失。这些情况不以重启原任务来“恢复”。升级前须确认没有正在等待前端结果的原生子进程；代码回退使用保留的上一版安装包，仅重启本实例，不改账号、权限或模型池。
 
 ## 针对性验证
@@ -82,6 +82,8 @@ python -m pytest -o addopts= -q tests/test_claude_tool_search_continuation.py te
 python -m pytest -o addopts= -q tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py
 python -m pytest -o addopts= -q tests/test_btw_isolation.py tests/test_compaction_isolation.py tests/test_native_only_config.py
 python -m pytest -o addopts= -q tests/test_stream_terminal.py tests/test_gateway_translation.py tests/test_request_error_diagnostics.py
+python -m pytest -o addopts= -q tests/test_stream_integrity.py tests/test_request_disconnect.py tests/test_stream_response_close.py
+python -m pytest -o addopts= -q tests/test_invalid_ir_usage.py tests/test_invalid_native_usage.py tests/test_token_count_validation.py
 python scripts/verify_btw.py
 python -m pytest -o addopts= -q tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py
 python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py
@@ -92,6 +94,8 @@ python -m pytest -o addopts= -q tests/test_config_safety_boundaries.py tests/tes
 ## 参考与选择
 
 压缩场景参考 [Claude Code 的工具配对问题 #14416](https://github.com/anthropics/claude-code/issues/14416) 与 [官方自动压缩 cookbook](https://github.com/anthropics/claude-cookbooks/blob/main/tool_use/automatic-context-compaction.ipynb)。前者是上游配对缺陷记录，后者是 SDK 的压缩流程示例，都不能替代本入口区分历史快照和执行续接；直接复用本仓 MIT 的只读快照隔离，不复制外部源码或增加 SDK/压缩框架依赖。实际请求形状由未修改的官方 CLI 对本机合成后端验证，不通过删除工具结果或重放任务修复。
+
+2026-12-14 生命周期检修参考 [LiteLLM 首包断线监听](https://github.com/BerriAI/litellm/blob/main/litellm/proxy/common_request_processing.py) 与[断线释放上游的修复](https://github.com/BerriAI/litellm/pull/30245)：采用“实际断线与监视器失败分开”的行为原则，直接修复本仓既有 helper，不复制外部源码或引入代理依赖。协议终态复用本仓直通路径已验证的判定，消除翻译路径的另一个完成口径。用量校验优先复用本仓原生计数校验原则并统一整数解析；补充公开代码检索时 Exa 免费接口返回限流，未绕过限制、购买额度或将检索失败描述为无可用组件。
 
 跨回合后继粘滞调研了 [LiteLLM 的 session repinning](https://github.com/BerriAI/litellm/blob/main/litellm/router.py) 与[失败 pin 重试修复](https://github.com/BerriAI/litellm/pull/48134)。其 deployment pin 与冷却分离的思路匹配本问题，但引入另一套路由器不能解决现有原生入口跳过 affinity 的缺陷，且该项目含不同许可范围，不能把全仓当作统一 MIT 源码复制。本修复不引入其依赖或源码，直接复用本仓 MIT 的 `AffinityStore`、稳定会话身份和 HTTP 准入；不增加第二套会话 pin。回退使用上一版本代码，费用/权限门禁不变。
 

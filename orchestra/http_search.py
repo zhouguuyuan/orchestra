@@ -66,9 +66,9 @@ async def handle_search(owner, key, session, body, headers, query, request_id, r
                 while True:
                     collector = Collector()
 
-                    async def leg_events():
-                        if current.stream is None:
-                            reply = codec.read_response(current.body or {})
+                    async def leg_events(upstream):
+                        if upstream.stream is None:
+                            reply = codec.read_response(upstream.body or {})
                             yield Event("start", id=reply.id, model=reply.model)
                             for part in reply.parts:
                                 if part.kind == "tool_call":
@@ -86,7 +86,7 @@ async def handle_search(owner, key, session, body, headers, query, request_id, r
                             return
                         splitter = SSESplitter()
                         try:
-                            async for chunk in current.stream:
+                            async for chunk in upstream.stream:
                                 for data in splitter.feed(chunk):
                                     for event in codec.decode_sse(data):
                                         yield event
@@ -94,9 +94,9 @@ async def handle_search(owner, key, session, body, headers, query, request_id, r
                                 for event in codec.decode_sse(data):
                                     yield event
                         finally:
-                            await current.stream.aclose()
+                            await upstream.stream.aclose()
 
-                    async for event in leg_events():
+                    async for event in leg_events(current):
                         collector.add(event)
                         if event.kind == "error":
                             raise GatewayError(event.status or 502, event.code or "upstream_failed", event.text)

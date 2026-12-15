@@ -5,7 +5,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import math
 import re
 import time
 import uuid
@@ -16,6 +15,7 @@ from .core.sessions import derive
 from .external_sub import native_task_completed
 from .router.affinity import scope_key
 from .server_search import SearchError, relay_tool, search_web, validate_search
+from .types import parse_token_count
 
 _CLAUDE_TOOL_ID = re.compile(r"toolu_cw_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 
@@ -345,9 +345,12 @@ def _usage(raw):
             if key not in raw:
                 continue
             value = raw[key]
-            if type(value) not in (int, float) or value < 0 or (type(value) is float and not math.isfinite(value)):
-                return None  # 无效计数是未知，不是实测零；也不能让 int(inf) 打断有效回复。
-            values.setdefault(field, int(value))
+            if type(value) not in (int, float):
+                return None
+            try:
+                values.setdefault(field, parse_token_count(value))
+            except ValueError:
+                return None  # 无效计数是未知，不是实测零，也不能打断有效回复。
     return Usage(**values) if values else None
 
 

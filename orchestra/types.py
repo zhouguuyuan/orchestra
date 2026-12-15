@@ -14,6 +14,21 @@ WindowMode = Literal["rolling", "fixed"]
 PaygMode = Literal["availability_first", "cost_first"]
 
 
+def parse_token_count(value: object) -> int:
+    """上游 token 计数只接受非负整数；非法读数由调用方保留为未知。"""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        raise ValueError("token 计数不能是布尔值")
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("token 计数不是有限整数") from exc
+    if count < 0 or (isinstance(value, float) and value != count):
+        raise ValueError("token 计数须为非负整数")
+    return count
+
+
 def parse_moment(raw: object) -> float | None:
     """ISO 8601 / epoch 秒 → epoch 秒。
 

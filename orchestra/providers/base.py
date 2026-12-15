@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..types import ProviderSpec, Usage
+from ..types import ProviderSpec, Usage, parse_token_count
 
 PROTOCOL_ANTHROPIC = "anthropic"
 PROTOCOL_OPENAI = "openai"
@@ -183,8 +183,5 @@ def _merge_max(acc: dict[str, int], key: str, value: Any) -> None:
     """流式里同一个字段会反复上报 —— 累计量取 max，增量累加由子类决定。"""
     if value is None:
         return
-    try:
-        v = int(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("上游用量计数无法解析") from exc
+    v = parse_token_count(value)
     acc[key] = max(acc.get(key, 0), v)

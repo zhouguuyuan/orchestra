@@ -1,4 +1,4 @@
-# Orchestra
+# ![Orchestra](docs/images/wordmark.svg)
 
 **Bring your agent sessions, delegation, and resource policies into concert.**
 
@@ -18,6 +18,28 @@ Orchestra helps developers run a primary agent session and delegate bounded work
 - **Inspect before you run.** Read-only status, dispatch plans, and a local channel console help distinguish configured, authenticated, and actually executed states.
 - **Publish configuration deliberately.** Edit a candidate, validate it, and publish with private rollback backups and concurrency checks.
 - **Connect complementary tools.** Optional [CliWeave backends](docs/main-session-pool.md), [SeatMux](docs/seatmux-plugin.md), and [PraxisMesh](docs/praxismesh.md) integrations retain their own deployment and authorization boundaries.
+
+## Console preview
+
+Switch between **Running** and **Candidate** to compare Super and Sub priorities without publishing changes. The quota table adds a meter for fresh official percentages.
+
+![Running Super and Sub pools with ordered targets and a separate candidate preview](docs/images/console.png)
+
+*Preview with synthetic data. [View the dark theme](docs/images/console-alternate.png) · [Mobile layout](docs/images/console-mobile.png)*
+
+<details>
+<summary>Terminal lettering</summary>
+
+Run `orchestra --help` in a wide UTF-8 terminal to see the wordmark. Redirected help stays plain.
+
+```text
+▄▀▀▀▄ █▀▀▀▄ ▄▀▀▀▀ █   █ █▀▀▀▀ ▄▀▀▀▀ ▀▀█▀▀ █▀▀▀▄ ▄▀▀▀▄
+█   █ █▄▄▄▀ █     █▄▄▄█ █▄▄▄  ▀▄▄▄    █   █▄▄▄▀ █▄▄▄█
+█   █ █ ▀▄  █     █   █ █         █   █   █ ▀▄  █   █
+ ▀▀▀  ▀   ▀  ▀▀▀▀ ▀   ▀ ▀▀▀▀▀ ▀▀▀▀    ▀   ▀   ▀ ▀   ▀
+```
+
+</details>
 
 ## Quick start
 

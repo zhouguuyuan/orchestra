@@ -19,14 +19,14 @@ def get_dashboard_html() -> str:
   <title>LLM Gateway Dashboard · Quota and routing</title>
   <style>
     :root {
-      --bg: #0b0f19;
-      --card-bg: rgba(22, 30, 49, 0.75);
+      --bg: #151419;
+      --card-bg: rgba(32, 31, 37, 0.94);
       --card-border: rgba(255, 255, 255, 0.08);
       --card-hover: rgba(255, 255, 255, 0.12);
       --text-main: #f3f4f6;
       --text-muted: #9ca3af;
-      --primary: #6366f1;
-      --primary-light: #818cf8;
+      --primary: #a74020;
+      --primary-light: #ffac85;
       --accent: #38bdf8;
       --green: #10b981;
       --yellow: #f59e0b;
@@ -36,7 +36,7 @@ def get_dashboard_html() -> str:
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background: radial-gradient(circle at 50% 0%, #1e1b4b 0%, var(--bg) 60%);
+      background: radial-gradient(circle at 50% 0%, #3a272a 0%, var(--bg) 60%);
       color: var(--text-main);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       min-height: 100vh;
@@ -56,13 +56,15 @@ def get_dashboard_html() -> str:
     }
     .brand { display: flex; align-items: center; gap: 14px; }
     .logo-badge {
-      background: linear-gradient(135deg, var(--primary), var(--purple));
+      background: #442e28;
       width: 44px; height: 44px; border-radius: 12px;
       display: flex; align-items: center; justify-content: center;
-      font-size: 22px; font-weight: bold; color: white;
-      box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4);
+      flex: none; color: #ffab84;
     }
-    .brand h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.5px; }
+    .brand h1 { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .brand .type-art { width: 155px; }
+    .brand h1 span { color: var(--text-muted); font-size: 16px; font-weight: 500; }
+    .logo-badge svg { width: 28px; }
     .brand p { font-size: 13px; color: var(--text-muted); }
     .header-actions { display: flex; align-items: center; gap: 12px; }
     .status-pill {
@@ -286,9 +288,9 @@ def get_dashboard_html() -> str:
   <div class="container">
     <header>
       <div class="brand">
-        <div class="logo-badge">⚡</div>
+        <div class="logo-badge"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14V19M9.5 8V24M16 3V29M22.5 10V22M29 13V19"/></svg></div>
         <div>
-          <h1>LLM Gateway Dashboard</h1>
+          <h1 aria-label="Orchestra gateway dashboard"><svg class="type-art" viewBox="0 0 105.9 13.2" aria-hidden="true"><g transform="translate(1.6 1.6)" fill="none" stroke="currentColor" stroke-width="1.98" stroke-linejoin="round" stroke-linecap="square"><path transform="translate(0 0)" d="M4.25 0Q0 0 0 4.2V5.8Q0 10 4.25 10T8.5 5.8V4.2Q8.5 0 4.25 0Z"/><path transform="translate(12.3 0)" d="M0 10V0H4.6Q7.7 0 7.7 3T4.6 6H0M4.5 6 8 10"/><path transform="translate(24.1 0)" d="M8 2.8Q7.4 0 4 0Q0 0 0 4V6Q0 10 4 10Q7.4 10 8 7.2"/><path transform="translate(35.9 0)" d="M0 0V10M8 0V10M0 5H8"/><path transform="translate(47.7 0)" d="M7 0H0V10H7M0 5H5.5"/><path transform="translate(58.5 0)" d="M7.4 2.4C7.4-.9 0-1 0 2.6S7.8 3.6 7.8 7.3C7.8 10.9 0 11 0 7.5"/><path transform="translate(70.1 0)" d="M0 0H8M4 0V10"/><path transform="translate(81.9 0)" d="M0 10V0H4.6Q7.7 0 7.7 3T4.6 6H0M4.5 6 8 10"/><path transform="translate(93.7 0)" d="M0 10 4 0H5L9 10M2 6.5H7"/></g></svg><span>Gateway dashboard</span></h1>
           <p>Super main sessions · Unified Sub execution targets (HTTP projections / native tasks)</p>
         </div>
       </div>

@@ -452,3 +452,21 @@ test('Phone width has no horizontal page overflow and controls remain reachable'
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test('pool order switches catalogs locally and charts only reported official percentages', async () => {
+  const {page, calls, errors} = await open(undefined, {proFirst:true});
+  try {
+    const priorities = page.getByRole('list', {name:'Super target priority'});
+    await priorities.getByText('claude-personal', {exact:true}).waitFor();
+    assert.deepEqual(await priorities.locator('strong').allTextContents(), ['claude-personal', 'cpa-luna']);
+    await page.getByRole('button', {name:'Candidate', exact:true}).click();
+    assert.deepEqual(await priorities.locator('strong').allTextContents(), ['cpa-luna']);
+    assert.match(await page.locator('#running-preferred').textContent(), /claude-personal/);
+    const meter = page.locator('#quota .quota-used');
+    await meter.first().waitFor();
+    assert.equal(await meter.count(), 1);
+    assert.equal(await meter.getAttribute('value'), '25');
+    assert.ok(calls.every(call => call.method === 'GET'));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

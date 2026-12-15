@@ -34,8 +34,23 @@ def importable_history(body, results):
     return _history is not None and _history(body, results)
 
 
+def _may_clip(text):
+    # UTF-8 每个字符最多四字节；这里只排除肯定不超限的文本，实际裁剪按字节判断。
+    return isinstance(text, str) and len(text) > HISTORICAL_TOOL_TEXT_LIMIT // 4
+
+
+def _clip_candidate(block):
+    if not isinstance(block, dict) or block.get("type") != "tool_result":
+        return False
+    content = block.get("content")
+    if isinstance(content, list):
+        return any(isinstance(part, dict) and part.get("type") == "text" and _may_clip(part.get("text"))
+                   for part in content)
+    return _may_clip(content)
+
+
 def _clip_tool_text(text):
-    if not isinstance(text, str):
+    if not _may_clip(text):
         return text
     encoded = text.encode("utf-8")
     if len(encoded) <= HISTORICAL_TOOL_TEXT_LIMIT:
@@ -111,34 +126,38 @@ def _native_history(body):
     # JSON prompt. Avoid encoding them as a large, meaningless string.
     last_assistant = next((i for i in range(len(messages) - 1, -1, -1)
                            if messages[i].get("role") == "assistant"), 0)
+    candidates = {}
     for index in range(last_assistant):
-        message = messages[index]
-        content = message.get("content")
-        if message.get("role") == "user" and isinstance(content, list):
-            visible_content = [_omit_tool_image(block) if isinstance(block, dict) else block
-                               for block in content]
-            if visible_content != content:
-                messages[index] = {**message, "content": visible_content}
-
-    sizes = [size(message) for message in messages]
-    remaining = (sum(sizes) + 2 * len(messages) + size(body.get("system", []))
-                 + size(body.get("tools", [])))
-    clipped = 0
-    # The newest exchange may still need the complete tool output. Older tool
-    # results retain their identifiers, error flags and surrounding messages.
-    for index in range(last_assistant):
-        if remaining <= NATIVE_PROMPT_BUDGET:
-            break
         message = messages[index]
         content = message.get("content")
         if message.get("role") != "user" or not isinstance(content, list):
             continue
-        reduced = [_clip_tool_result(b) if isinstance(b, dict) and b.get("type") == "tool_result" else b
-                   for b in content]
-        if reduced != content:
-            clipped += sum(before != after for before, after in zip(content, reduced))
-            messages[index] = {**message, "content": reduced}
-            remaining -= sizes[index] - size(messages[index])
+        visible = [_omit_tool_image(b) if isinstance(b, dict) else b for b in content]
+        if visible != content:
+            messages[index] = {**message, "content": visible}
+        if any(_clip_candidate(b) for b in visible):
+            candidates[index] = visible
+
+    # 没有可裁剪项就无需编码整段历史；最新交互始终按原样保留。
+    if not candidates:
+        return {**body, "messages": messages}
+    remaining = (sum(size(m) for i, m in enumerate(messages) if i not in candidates)
+                 + 2 * len(messages) + size(body.get("system", [])) + size(body.get("tools", [])))
+    # 从新到旧计量。仅较新的原文就已超限时，更早的候选必定要裁剪，不编码其原文。
+    sizes = {}
+    for index in reversed(candidates):
+        if remaining > NATIVE_PROMPT_BUDGET:
+            break
+        sizes[index] = size(messages[index])
+        remaining += sizes[index]
+    clipped = 0
+    for index, content in candidates.items():
+        if remaining <= NATIVE_PROMPT_BUDGET:
+            break
+        reduced = [_clip_tool_result(b) if _clip_candidate(b) else b for b in content]
+        clipped += sum(before != after for before, after in zip(content, reduced))
+        messages[index] = {**messages[index], "content": reduced}
+        remaining += size(messages[index]) - sizes.get(index, 0)
     if clipped:
         log.info("Native Claude history: shortened %d historical tool results; prompt payload %d bytes",
                  clipped, remaining)

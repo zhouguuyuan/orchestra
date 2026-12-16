@@ -112,6 +112,20 @@ def test_transport_parsing_defaults_to_subprocess_and_rejects_unknown():
         parse_external_sub({**raw, "transport": "auto"})
 
 
+def test_escaped_request_limit_rejects_before_plugin_start(native_app, monkeypatch):
+    sessions, _ = install(monkeypatch)
+    gw = use_plugin(native_app, monkeypatch)
+
+    async def scenario():
+        body = request()
+        body["messages"][0]["content"] = "中" * 1_400_000
+        with pytest.raises(GatewayError, match="8MiB"):
+            await gw.handle("anthropic", body)
+        assert not sessions
+
+    run(gw, scenario)
+
+
 def test_plugin_session_tool_loop_and_acceptance(native_app, monkeypatch):
     sessions, homes = install(monkeypatch)
     gw = use_plugin(native_app, monkeypatch)
@@ -126,6 +140,10 @@ def test_plugin_session_tool_loop_and_acceptance(native_app, monkeypatch):
         start = fake.sent[0]
         assert start["type"] == "start" and start["protocol_version"] == 1 and start["model"] == MODEL
         assert start["timeout"] == 15 and "Read input.txt" in start["prompt"] and start["tools"][0]["name"] == "Read"
+        history = start["prompt"].split("\n", 1)[1]
+        expected = {"system": [], "messages": body["messages"], "tool_choice": {"type": "auto"}}
+        assert json.loads(history) == expected
+        assert len(history) < len(json.dumps(expected, ensure_ascii=False))
         assert homes == [gw.cfg.external_sub.home] and fake.closes == 0
         body["messages"] += [{"role": "assistant", "content": first.body["content"]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "Actual contents"}]}]
@@ -197,7 +215,7 @@ def test_prestart_failure_uses_existing_candidate_rule(native_app, monkeypatch, 
 def test_missing_or_incompatible_plugin_fails_without_replay(native_app, monkeypatch, kwargs, code):
     sessions, _ = install(monkeypatch, **kwargs)
     gw = use_plugin(native_app, monkeypatch, pool=("hydrogen4", "cpa-luna"))
-    monkeypatch.setattr(gw.router, "task_admission", lambda *a: pytest.fail("Must not fall through across channels to an HTTP successor"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *a: pytest.fail("Must not fall through across channels to an HTTP successor"))
 
     async def scenario():
         with pytest.raises(GatewayError) as caught:

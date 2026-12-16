@@ -84,6 +84,7 @@ _GOOGLE_AUTH_KEYS = (
     "disabled", "access_token", "expired", "email", "excluded_models",
 )
 _BCRYPT_SECRET_RE = re.compile(r"^\$(2[aby])\$\d{2}\$.+$")
+_CPA_SERVER_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
 _UNSET = object()
 _MISSING = object()
@@ -962,11 +963,18 @@ def _config_except_secret(document: dict):
 
 
 def _matches_checkpoint_config(actual: dict, expected: dict) -> bool:
-    """CPA management may change two boolean logging flags only; other nonsecret configuration must match."""
+    """Allow a CPA-generated instance ID and two boolean log flags; verify all other settings."""
     actual_rest = _config_except_secret(actual)
     expected_rest = _config_except_secret(expected)
     if actual_rest is None or expected_rest is None:
         return False
+    # CPA v8.1.27 persists its generated server UUID on startup.
+    actual_server = actual_rest.get("server")
+    expected_server = expected_rest.get("server")
+    if isinstance(actual_server, dict) and isinstance(expected_server, dict) and "server-id" not in expected_server:
+        server_id = actual_server.get("server-id")
+        if isinstance(server_id, str) and _CPA_SERVER_ID_RE.fullmatch(server_id):
+            del actual_server["server-id"]
     # After Gemini retirement, old processes may retain the previous generator’s exact identity rule.
     # Allow only that known rule until rematerialization, without writing live config/restoring Gemini routes.
     # Reject other payloads, rule changes or simultaneous port/auth changes; retain integrity boundaries.
@@ -1213,7 +1221,7 @@ def checkpoint(*, vault_root=None, runtime_root=None, output=None,
             if not _matches_checkpoint_config(actual_doc, expected_doc):
                 raise CheckpointError(
                     "runtime config changed outside supported management settings",
-                    next_step="Restore binding, port, proxy and identity configuration; only debug/logging-to-file may change through CPA management; unchanged",
+                    next_step="Restore binding, port, proxy and identity configuration; check the CPA instance ID and logging flags; unchanged",
                 )
             actual_secret = _config_secret(actual_doc)
             if actual_secret != effective_secret:

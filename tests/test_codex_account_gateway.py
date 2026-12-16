@@ -108,6 +108,49 @@ def test_exhausted_binding_moves_to_healthy_account_and_stays(tmp_path, monkeypa
     assert fake.reads == 1
 
 
+def test_shared_ledger_projects_each_model_before_sub_selection(tmp_path, monkeypatch):
+    config(tmp_path, monkeypatch)
+    path = tmp_path / "config.yaml"
+    raw = yaml.safe_load(path.read_text())
+    raw["providers"]["sub"] = {**raw["providers"]["cpa"], "models": {"gpt-sub": {}}}
+    raw["model_aliases"]["smart-subordinate"] = ["sub/gpt-sub"]
+    path.write_text(yaml.safe_dump(raw))
+    cfg = GatewayConfig.load(path)
+    fake = Cpa()
+    fake.alpha_used = 3
+
+    async def upstream(req):
+        response = await fake(req)
+        if req.method != "GET":
+            return response
+        data = response.json()
+        alpha, beta = data["files"]
+        alpha["unavailable"] = True
+        beta["model_quotas"] = {"gpt-sub": {**beta["quota"], "signals": {
+            **beta["quota"]["signals"], "X-Codex-Secondary-Used-Percent": 73}}}
+        return httpx.Response(200, json=data)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            gw = Gateway(cfg, tmp_path / "ledger.db", client=client, retry_backoff_s=0)
+            try:
+                request = {**body(), "model": "smart-subordinate"}
+                headers = {"x-session-id": "sticky"}
+                await gw.handle("anthropic", request, headers)
+                assert fake.calls == ["alpha/gpt-sub"]
+                await gw.refresh_official_quota()
+                await gw.handle("anthropic", request, headers)
+                assert fake.calls == ["alpha/gpt-sub", "beta/gpt-sub"]
+                pools = gw.account_pools()
+                assert pools["sub"]["accounts"][0]["reason"] == "model_unavailable"
+                assert pools["sub"]["accounts"][1]["remaining_fraction"] == pytest.approx(0.27)
+                assert pools["cpa"]["accounts"][1]["remaining_fraction"] == pytest.approx(0.69)
+                assert fake.reads == 1
+            finally:
+                await gw.aclose()
+    asyncio.run(run())
+
+
 def test_concurrent_refresh_is_single_flight(tmp_path, monkeypatch):
     cfg = config(tmp_path, monkeypatch)
     fake = Cpa()

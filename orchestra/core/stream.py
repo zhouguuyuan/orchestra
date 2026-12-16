@@ -9,12 +9,26 @@ Never buffer the whole response: delaying Agent output until stream completion t
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from .ir import Collector, Event, Usage
 
 
-class SSESplitter:
+def stream_terminal(protocol: str, data: str) -> bool:
+    """传输完成只认所属协议的终帧，内容 stop_reason 不代表流已完整结束。"""
+    if protocol == "openai":
+        return data.strip() == "[DONE]"
+    if protocol == "anthropic":
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            return False
+        return isinstance(payload, dict) and payload.get("type") == "message_stop"
+    return False
+
+
+class _PythonSSESplitter:
     def __init__(self) -> None:
         self._buf = bytearray()
 
@@ -59,6 +73,14 @@ def _data_of(frame: bytes) -> str | None:
                 value = value[1:]
             lines.append(value.decode("utf-8", "replace"))
     return "\n".join(lines) if lines else None
+
+
+try:
+    from orchestra_sse_kernel import SSESplitter
+except ModuleNotFoundError as exc:
+    if exc.name != "orchestra_sse_kernel":
+        raise
+    SSESplitter = _PythonSSESplitter
 
 
 @dataclass
@@ -108,8 +130,8 @@ class StreamTranslator:
         return frames
 
     def _one(self, data: str) -> list[bytes]:
+        self.complete = self.complete or stream_terminal(self.outbound.protocol, data)
         if data.strip() == "[DONE]":
-            self.complete = True
             return []
         events: list[Event] = self.outbound.decode_sse(data)
         out: list[bytes] = []
@@ -119,8 +141,6 @@ class StreamTranslator:
                 if ev is None:
                     continue
             self.collector.add(ev)
-            if ev.kind == "stop":
-                self.complete = True
             self._seen += 1
             out.extend(self.renderer.feed(ev))
         return out

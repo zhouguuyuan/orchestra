@@ -204,10 +204,10 @@ class GatewayConfig:
 
     def validate(self) -> None:
         native_only = bool(self.execution_targets) and all(
-            target.native_session_only for target in self.execution_targets.values()
+            target.provider is None for target in self.execution_targets.values()
         )
         if not self.providers and not native_only:
-            raise ConfigError("At least one provider or official native session target is required")
+            raise ConfigError("At least one provider or native execution target is required")
         for pid, spec in self.providers.items():
             if spec.tier < 1:
                 raise ConfigError(f"{pid}: tier must be a positive integer")
@@ -216,7 +216,7 @@ class GatewayConfig:
                 if len(set(names)) != len(names):
                     raise ConfigError(f"{pid}: duplicate window names {names}")
         if not self.aliases and not self.groups and not native_only:
-            raise ConfigError("At least one model_aliases entry, groups entry, or official native session target is required")
+            raise ConfigError("At least one model_aliases entry, groups entry, or native execution target is required")
         for alias, a in self.aliases.items():
             if not a.targets:
                 raise ConfigError(f"alias {alias}: no targets")

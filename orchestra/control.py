@@ -220,13 +220,14 @@ class ControlPlane:
         # One usable channel including fallback is a single point of failure:
         # fallback still offers service, while one more failure with a sole channel stops everything.
         total_usable = cap.usable_plans + cap.payg_usable
-        solo = total_usable <= 1
+        # 没有配置 HTTP 渠道的原生池，不属于这个 HTTP 容量告警的观测范围。
+        solo = bool(specs) and total_usable <= 1
         if solo and not self._last_provider:
             ev = self._fire(
                 LAST_PROVIDER,
                 CRITICAL,
-                f"Only {total_usable} usable channels remain system-wide (Plan: {cap.usable_plans}, "
-                f"fallback: {cap.payg_usable}); balance/network failure would make the Agent unavailable",
+                f"Only {total_usable} usable HTTP channels remain (Plan: {cap.usable_plans}, "
+                f"fallback: {cap.payg_usable}); HTTP redundancy is limited or unavailable. Check native targets separately",
                 None,
                 {"usable_plans": cap.usable_plans, "payg_usable": cap.payg_usable},
             )

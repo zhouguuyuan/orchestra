@@ -10,6 +10,7 @@ use the complete first user message plus system/tools without truncated sampling
 from __future__ import annotations
 
 import hashlib
+import re
 
 from .ir import text_of
 
@@ -22,6 +23,15 @@ SESSION_HEADERS: tuple[str, ...] = (
     "x-conversation-id",
     "x-opencode-session",
 )
+
+
+def claude_cache_headers(headers: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """从已小写的入站头提取缓存身份；缺失时让 CPA 继续解析 metadata。"""
+    return tuple(
+        (name, value)
+        for name in ("x-claude-code-session-id", "x-claude-code-agent-id")
+        if (value := headers.get(name)) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value)
+    )
 
 
 def _digest(prefix: object) -> str:

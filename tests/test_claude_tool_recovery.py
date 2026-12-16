@@ -1,5 +1,4 @@
 import asyncio
-import json
 
 from test_claude_bridge import body, client_for, install_backup, make_app
 
@@ -48,15 +47,15 @@ def test_expired_claude_tool_round_recovers_from_results_without_tools(tmp_path,
                 gateway.native_messages.cooldowns.clear()
 
                 monkeypatch.setenv("BRIDGE_TEST_MODE", "text")
+                (tmp_path / "request.json").unlink()
                 recovered = await client.post("/v1/messages", json=request, headers=owner)
                 assert recovered.status_code == 200, recovered.text
-                assert recovered.headers["x-gateway-reason"] == "canonical-native-history:official"
+                # 一档恢复也不抢回已成功落到 Plan 的同一会话。
+                assert recovered.headers["x-gateway-reason"] == "canonical-plan-history:backup"
                 assert recovered.json()["stop_reason"] == "end_turn"
                 assert all(block["type"] == "text" for block in recovered.json()["content"])
-                recorded = json.loads((tmp_path / "request.json").read_text())
-                assert recorded["tool_choice"] == {"type": "none"}
-                assert recorded["messages"][-1] == request["messages"][-1]
-                assert len(backup_calls) == 1 and not gateway.native_messages.sessions
+                assert not (tmp_path / "request.json").exists()
+                assert len(backup_calls) == 2 and not gateway.native_messages.sessions
 
                 request["messages"] += [
                     {"role": "assistant", "content": recovered.json()["content"]},
@@ -65,7 +64,11 @@ def test_expired_claude_tool_round_recovers_from_results_without_tools(tmp_path,
                 monkeypatch.setenv("BRIDGE_TEST_MODE", "tool")
                 following = await client.post("/v1/messages", json=request, headers=owner)
                 assert following.status_code == 200
-                assert following.json()["stop_reason"] == "tool_use"
+                assert following.headers["x-gateway-provider"] == "api"
+                assert backup_calls[-1]["tools"] == request["tools"]
+                assert backup_calls[-1].get("tool_choice") != {"type": "none"}
+                assert len(backup_calls) == 3
+                assert not (tmp_path / "request.json").exists()
         finally:
             await gateway.aclose()
 

@@ -1047,14 +1047,19 @@ def test_sse_can_switch_accounts_before_first_byte(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_cpa_wrapped_invalid_refresh_is_account_auth_failure(tmp_path, monkeypatch, stream):
+@pytest.mark.parametrize("message", [
+    'no auth available; upstream {"code":"refresh_token_invalidated"}',
+    ('auth_unavailable: no auth available (providers=codex, model=alpha/gemini-3; '
+     'last upstream error: unauthorized: token: [REDACTED])'),
+])
+def test_cpa_wrapped_invalid_refresh_is_account_auth_failure(tmp_path, monkeypatch, stream, message):
     monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
     cfg, accounts = _single(tmp_path)
     fake = FakeCpa(accounts, {"gemini-3": {"alpha": 1.0, "beta": 0.5}})
     mode = "sse" if stream else "ok"
     fake.push("alpha", httpx.Response(503, json={"error": {"code": "auth_unavailable",
-              "message": 'no auth available; upstream {"code":"refresh_token_invalidated"}'}}), mode)
+              "message": message}}), mode)
     fake.push("beta", mode)
     clock, sleeps = _control_engine_clock(monkeypatch, time.time())
 
@@ -1078,8 +1083,12 @@ def test_cpa_wrapped_invalid_refresh_is_account_auth_failure(tmp_path, monkeypat
     assert not sleeps
 
 
-@pytest.mark.parametrize("status", [500, 503])
-def test_sse_short_server_error_waits_on_same_account(tmp_path, monkeypatch, status):
+@pytest.mark.parametrize("status, message", [
+    (500, "server error"),
+    (503, "server error"),
+    (503, "auth_unavailable: no auth available (last upstream error: timeout)"),
+])
+def test_sse_short_server_error_waits_on_same_account(tmp_path, monkeypatch, status, message):
     """Ordinary pre-first-byte SSE 5xx: wait/retry the same bound account without moving or real sleeping.
 
     500 -> server_error -> default 30s cooldown (<=120s, short). Engine must wait for cooldown
@@ -1089,7 +1098,7 @@ def test_sse_short_server_error_waits_on_same_account(tmp_path, monkeypatch, sta
     monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
     cfg, accounts = _single(tmp_path)
     fake = FakeCpa(accounts, {"gemini-3": {"alpha": 1.0, "beta": 0.5}})
-    fake.push("alpha", ("status", status, {}), "sse")
+    fake.push("alpha", httpx.Response(status, json={"error": {"message": message}}), "sse")
 
     clock, sleeps = _control_engine_clock(monkeypatch, time.time())
 

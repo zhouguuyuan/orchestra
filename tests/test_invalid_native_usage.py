@@ -30,7 +30,7 @@ class _Chunks(httpx.AsyncByteStream):
 
 @pytest.mark.parametrize("protocol,adapter", [("openai", "openai_compatible"), ("anthropic", "anthropic")])
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("bad", ["Infinity", {"invalid": "counter"}, "not-a-number"])
+@pytest.mark.parametrize("bad", ["Infinity", {"invalid": "counter"}, "not-a-number", -1, 0.5, True, False, "-1"])
 def test_invalid_usage_keeps_response_and_records_unknown(tmp_path, monkeypatch, protocol, adapter, stream, bad):
     monkeypatch.setenv("GW_INVALID_USAGE_TEST_KEY", "synthetic-key")
     spec = ProviderSpec(id="p", adapter=adapter, base_url="http://upstream.invalid",

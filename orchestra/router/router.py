@@ -159,7 +159,7 @@ class Router:
             # Acquire the probe only for the route actually selected (see breaker module contract).
             # Candidate evaluation uses read-only can_probe(); this is the sole acquisition point.
             # Acquisition failure must never pass a just-opened route through to the request.
-            if not pick.bypass_breaker and not self.breaker.allow(pick.spec.id, now):
+            if not pick.bypass_breaker and not self.breaker.allow(pick.spec.id, now, owner=req):
                 blocked.add(pick.spec.id)
                 reasons.append(
                     f"{pick.spec.id}: half-open probe already occupied by another in-flight probe"
@@ -218,7 +218,8 @@ class Router:
                 # from bound_at for the current provider/model. A different provider/model restarts dwell,
                 # while old degraded_since retains the audit chain.
                 # After dwell, throttle checks of all earlier members by recovery_check_interval_s.
-                if binding.degraded:
+                if binding.degraded and not self.cfg.uses_native_backend(req.model_alias):
+                    # 完整原生池由会话粘滞持有后继；旧 HTTP-only 池的恢复调度不变。
                     dwell = max(0.0, self.cfg.control.recovery_min_dwell_s)
                     elapsed = max(0.0, now - binding.bound_at)
                     remaining = dwell - elapsed
@@ -755,17 +756,22 @@ class Router:
         fixed single-target calls retain request-level probing, and closed recovery restores new-task preference.
         """
         now = time.time() if now is None else now
-        if not spec.is_plan and not spec.is_free:
-            return False, "Automatic full-pool selection never enables PAYG; users must explicitly select paid targets"
-        if not self.cfg.api_key(spec):
-            return False, f"Not configured {spec.api_key_env}"
-        req = GatewayRequest(model_alias="", session_id="", protocol="anthropic")
-        ok, reason = self._admissible(spec, model, req, now, new_session=True)
+        ok, reason = self.message_admission(spec, model, now)
         if not ok:
             return False, reason
         if self.breaker.state(spec.id, now) != CLOSED:
             return False, "Breaker recovering: complete tasks are not half-open request probes"
         return True, "ok (pre-start availability only; every actual request still requires full admission)"
+
+    def message_admission(self, spec: ProviderSpec, model: ModelSpec,
+                          now: float) -> tuple[bool, str]:
+        """完整池的单次 Messages 请求只读预检；半开探针仍由 select 选中后独占。"""
+        if not spec.is_plan and not spec.is_free:
+            return False, "Automatic full-pool selection never enables PAYG; users must explicitly select paid targets"
+        if not self.cfg.api_key(spec):
+            return False, f"Not configured {spec.api_key_env}"
+        req = GatewayRequest(model_alias="", session_id="", protocol="anthropic")
+        return self._admissible(spec, model, req, now, new_session=True)
 
     def _admissible(
         self,

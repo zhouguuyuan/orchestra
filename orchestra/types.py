@@ -14,6 +14,21 @@ WindowMode = Literal["rolling", "fixed"]
 PaygMode = Literal["availability_first", "cost_first"]
 
 
+def parse_token_count(value: object) -> int:
+    """上游 token 计数只接受非负整数；非法读数由调用方保留为未知。"""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        raise ValueError("Token count cannot be a boolean")
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Token count is not a finite integer") from exc
+    if count < 0 or (isinstance(value, float) and value != count):
+        raise ValueError("Token count must be a nonnegative integer")
+    return count
+
+
 def parse_moment(raw: object) -> float | None:
     """Convert ISO 8601 timestamps or epoch seconds to epoch seconds.
 
@@ -276,6 +291,10 @@ class CliproxySpec:
     accounts: dict[str, str]
     discover: "DiscoverySpec | None" = None
 
+    @property
+    def discovers_codex(self) -> bool:
+        return self.discover is not None and self.discover.provider.casefold() == "codex"
+
 
 @dataclass(frozen=True)
 class ProviderSpec:
@@ -477,6 +496,8 @@ class GatewayRequest:
     diagnostics: RequestDiagnostics = field(
         default_factory=RequestDiagnostics, compare=False, repr=False,
     )
+    # 仅当前请求的 CPA 缓存身份，不用于账号粘滞、归因或日志。
+    claude_cache_headers: tuple[tuple[str, str], ...] = field(default=(), compare=False, repr=False)
 
 
 @dataclass(frozen=True)

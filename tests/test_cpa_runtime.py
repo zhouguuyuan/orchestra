@@ -883,6 +883,24 @@ def test_checkpoint_accepts_log_switch_and_first_bcrypt_rotation_together(tmp_pa
     assert vault.decrypt()["management_secret_hash"] == BCRYPT_ROTATED
 
 
+def test_checkpoint_accepts_cpa_generated_server_id(tmp_path):
+    import yaml
+
+    vault, runtime, manifest_path = prepared_runtime(tmp_path)
+    config_path = runtime / "config.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    config["server"]["server-id"] = "213767a2-4fc8-43c5-8b22-bea457db5b7b"
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+    actual = config_path.read_bytes()
+
+    summary = cpa_runtime.checkpoint(vault=vault, runtime_root=runtime, manifest=manifest_path)
+
+    assert summary["manifest_refreshed"] is True
+    assert summary["config_secret_rotated"] is False
+    assert config_path.read_bytes() == actual
+    assert json.loads(manifest_path.read_text())["config_sha256"] == hashlib.sha256(actual).hexdigest()
+
+
 def test_checkpoint_accepts_first_start_rotation_without_manifest(tmp_path):
     """Managed 60-second checkpoint receives runtime/vault only and must still absorb bcrypt."""
     vault, runtime, manifest_path = prepared_runtime(tmp_path)
@@ -898,6 +916,11 @@ def test_checkpoint_accepts_first_start_rotation_without_manifest(tmp_path):
 
 
 @pytest.mark.parametrize("mutate", [
+    pytest.param(lambda text, payload: text.replace(
+        "server:\n", "server:\n  server-id: invalid\n"), id="invalid-server-id"),
+    pytest.param(lambda text, payload: text.replace(
+        "server:\n", "server:\n  server-id: 213767a2-4fc8-43c5-8b22-bea457db5b7b\n"
+    ).replace("port: 18317", "port: 18318"), id="valid-server-id-with-port-drift"),
     pytest.param(lambda text, payload: text.replace(
         "port: 18317", "port: 18318"), id="port"),
     pytest.param(lambda text, payload: text.replace(

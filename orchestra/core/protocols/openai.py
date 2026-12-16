@@ -10,6 +10,7 @@ import time
 import uuid
 from typing import Any, Iterable, Iterator
 
+from ...types import parse_token_count
 from ..ir import Collector, Event, Message, Part, Request, Result, Tool, Usage, parse_args
 from .base import IR_TO_OPENAI_FINISH, Codec, sse_done, sse_frame, stop_to_ir
 
@@ -405,17 +406,19 @@ class OpenAICodec(Codec):
         """
         if not isinstance(usage, dict):
             return None
-        details = usage.get("prompt_tokens_details") or {}
+        details = usage.get("prompt_tokens_details")
+        if details is None:
+            details = {}
         if not isinstance(details, dict):
             return None
         try:
-            prompt = int(usage.get("prompt_tokens") or 0)
-            cached = int(details.get("cached_tokens") or 0)
-            cached = int(usage.get("prompt_cache_hit_tokens") or cached)
-            cached = min(max(cached, 0), prompt)
+            prompt = parse_token_count(usage.get("prompt_tokens"))
+            cached = parse_token_count(details.get("cached_tokens"))
+            if usage.get("prompt_cache_hit_tokens") is not None:
+                cached = parse_token_count(usage["prompt_cache_hit_tokens"]) or cached
             return Usage(
-                input=prompt - cached,
-                output=int(usage.get("completion_tokens") or 0),
+                input=parse_token_count(prompt - cached),
+                output=parse_token_count(usage.get("completion_tokens")),
                 cache_read=cached,
             )
         except (TypeError, ValueError, OverflowError):

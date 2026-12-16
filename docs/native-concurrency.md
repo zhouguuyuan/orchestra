@@ -12,7 +12,7 @@ The gateway's routing-sticky identity no longer doubles as the execution mutual-
 
 This means **no artificial limit on the number of independent executions**; it is not a promise of unlimited physical resources or vendor quota. Existing timeouts, cancellation, account policies, real resource limits and native tool permissions stay in force.
 
-An HTTP disconnect before the response starts also cancels and waits for this execution to be reclaimed, without affecting other requests; internally it is recorded as `499 client_disconnected` and is not automatically redispatched. When an idle session expires, its mapping is removed synchronously, so a continuation cannot be accepted after asynchronous cleanup has already been queued; a session that is being continued is not terminated by an old timer. Close operations share the same cleanup task, keep the cancellation signal and wait for the process and reader tasks to finish.
+An HTTP disconnect before the response starts cancels and awaits only that execution (`499 client_disconnected`, no automatic redispatch). Only `http.disconnect` signals disconnect. A broken receive wrapper disables monitoring for this request and records diagnostics without cancelling a healthy execution. Expiration removes mappings synchronously; asynchronous cleanup must not remove a replacement session.
 
 ## Offline Regression
 
@@ -26,4 +26,6 @@ The regression uses synthetic SeatMux processes and does not contact any vendor.
 
 ## Release and Rollback
 
-A source fix is not the same as the old installation being live. The old `llm_gateway` installation selectively consumes the `native_messages.py` diff; it does not automatically upgrade the whole Orchestra package, the model pools or the permission configuration. It must complete that installation's existing staging acceptance, isolated real-world testing and promotion. If the old installation is also missing existing fixes for served_model passthrough, task-timeout process-group reclamation or retired-environment-path compatibility, first add those exact diffs and pass the gates again; do not rewrite an existing failure as a pass. Rollback only restores the corresponding files backed up before this release and makes them take effect through the original release process; if later changes exist, integrate them first and do not overwrite other people's work.
+A source change is not a running upgrade. Follow the [local entry guide](local-entry.md): build and test a new wheel in isolation, upgrade the selected instance’s tool environment and run `orchestra deploy --restart`. Retain the native plugin, accounts, configuration and ledger. Respect active-session checks; even authorized interruptions are instance-scoped and must not replay work. Legacy gateway staging is retired. To roll back, deploy the previous wheel through the same path without overwriting configuration or usage.
+
+`python scripts/verify_btw.py` connects the official CLI to a synthetic loopback backend. It checks that the side question finishes first without disrupting the main process or lock and that the main session is eventually cleared. Handwritten fixtures alone do not establish client compatibility.

@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..types import ProviderSpec, Usage
+from ..types import ProviderSpec, Usage, parse_token_count
 
 PROTOCOL_ANTHROPIC = "anthropic"
 PROTOCOL_OPENAI = "openai"
@@ -89,7 +89,8 @@ class ProviderAdapter:
         return UpstreamCall(
             url=self.endpoint(query),
             headers=headers,
-            body=json.dumps(payload).encode("utf-8"),
+            # 只压紧传输格式，不改动字符串、工具参数或缓存前缀的字段顺序。
+            body=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace"),
         )
 
     # ------------------------------------------------------------------ Inbound
@@ -183,8 +184,5 @@ def _merge_max(acc: dict[str, int], key: str, value: Any) -> None:
     """Repeated streaming fields are cumulative; use max, with subclass-specific handling for incremental counts."""
     if value is None:
         return
-    try:
-        v = int(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("Cannot parse upstream usage counters") from exc
+    v = parse_token_count(value)
     acc[key] = max(acc.get(key, 0), v)

@@ -104,3 +104,26 @@ def test_simultaneous_disconnect_closes_stream_before_response_owns_it():
         assert error.value.status == 499
         assert closed.is_set()
     asyncio.run(check())
+
+
+def test_receive_failure_is_not_a_client_disconnect():
+    from types import SimpleNamespace
+
+    from orchestra.app import _handle_until_disconnect
+
+    async def check():
+        observed = asyncio.Event()
+        completed = []
+        class Request:
+            async def receive(self):
+                observed.set()
+                raise RuntimeError("receive wrapper unavailable")
+        async def operation():
+            await observed.wait()
+            await asyncio.sleep(0)
+            completed.append(True)
+            return SimpleNamespace(stream=None, body={"ok": True})
+        result = await _handle_until_disconnect(Request(), operation())
+        assert result.body == {"ok": True}
+        assert completed == [True]
+    asyncio.run(check())

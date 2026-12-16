@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 
 
-@dataclass
+@dataclass(slots=True)
 class Binding:
     session_id: str
     provider_id: str
@@ -56,6 +56,7 @@ class AffinityStore:
     def __init__(self, ttl_s: float = 6 * 3600.0) -> None:
         self.ttl_s = ttl_s
         self._binds: dict[str, Binding] = {}
+        self._next_sweep: float | None = None
 
     def get(self, session_id: str, now: float | None = None) -> Binding | None:
         now = time.time() if now is None else now
@@ -73,12 +74,17 @@ class AffinityStore:
              degraded_since: float | None = None,
              last_recovery_check_at: float | None = None) -> Binding:
         """Bind. `degraded_since` is computed by routing from the fallback chain; preferred bindings pass None."""
+        now = time.time() if now is None else now
+        # 只产生新会话且无人查看仪表盘时，也要回收过期键。不延长绑定或重置驻留时钟。
+        if self._next_sweep is None or now >= self._next_sweep:
+            self._purge_expired(now)
+            self._next_sweep = now + min(self.ttl_s, 300.0)
         b = Binding(
             session_id=session_id,
             provider_id=provider_id,
             cache_domain=cache_domain,
             model=model,
-            bound_at=time.time() if now is None else now,
+            bound_at=now,
             degraded=degraded,
             degraded_since=degraded_since if degraded else None,
             last_recovery_check_at=last_recovery_check_at,

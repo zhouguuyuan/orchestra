@@ -1,12 +1,13 @@
 """FastAPI facade.
 
-Agents use a single local /v1 endpoint; channel counts, keys and switching
-stay behind the facade without requiring changes to client settings.json.
+Clients connect to the Messages and Responses endpoints reported by orchestra url.
+Routing stays in the gateway; old ports and client settings do not identify the deployment.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import threading
@@ -44,13 +45,26 @@ class _ClosingStreamingResponse(StreamingResponse):
                     await close()
 
 
+async def _inference_json(request: Request):
+    # 与 Request.json() 相同的解码器，但不让请求对象在上游等待期间同时挂住原始字节和对象树。
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+    return json.loads(raw)
+
+
 async def _handle_until_disconnect(request: Request, operation):
     """Watch disconnects before response start; cancel and await only this execution’s cleanup."""
     execution = asyncio.create_task(operation)
 
     async def disconnected():
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
+        try:
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+        except Exception:  # noqa: BLE001 — 监视器故障不能取消健康请求，诊断不包含接收正文
+            # 接收包装器失败不等于调用方已断开；停用本次监视，不取消仍健康的执行。
+            logging.getLogger(__name__).warning("request disconnect observer unavailable")
+            await asyncio.Event().wait()
 
     observer = asyncio.create_task(disconnected())
     returned = False
@@ -120,7 +134,13 @@ def _request_error(
     headers: dict[str, str] | None = None,
     diagnostics: dict[str, Any] | None = None,
 ) -> JSONResponse:
-    """Every request-level error carries this gateway-generated request ID for reconciliation."""
+    """Correlate errors by request ID without logging request or error bodies."""
+    diagnostic_code = (code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", code)
+                       else "unclassified_error")
+    logging.getLogger(__name__).warning(
+        "gateway_request_failed request_id=%s protocol=%s status=%s code=%s",
+        request_id, protocol, status, diagnostic_code,
+    )
     out = {"x-gateway-request-id": request_id}
     if headers:
         out.update(headers)
@@ -517,7 +537,7 @@ def create_app(
         # Trust only generated IDs; ignore HTTP client x-gateway-request-id values.
         request_id = uuid.uuid4().hex
         try:
-            body: Any = await request.json()
+            body: Any = await _inference_json(request)
         except Exception:
             return _request_error(
                 protocol, 400, "invalid_request", "Request body is not valid JSON", request_id

@@ -144,17 +144,17 @@ def _run(coro):
 
 
 @pytest.mark.parametrize(
-    "protocol,adapter,frames,legacy",
+    "protocol,adapter,frames,legacy,incomplete",
     [
-        ("anthropic", "anthropic", _anthropic_frames(crlf=True), False),
-        ("openai", "openai_compatible", _openai_frames(crlf=True), False),
+        ("anthropic", "anthropic", _anthropic_frames(crlf=True), False, False),
+        ("openai", "openai_compatible", _openai_frames(crlf=True), False, False),
         ("openai", "openai_compatible",
-         [_openai_frames()[0], _openai_frames()[1].rstrip(b"\n")], False),
-        ("openai", "openai_compatible", _openai_frames(), True),
+         [_openai_frames()[0], _openai_frames()[1].rstrip(b"\n")], False, True),
+        ("openai", "openai_compatible", _openai_frames(), True, False),
     ],
 )
 def test_native_stream_bytes_are_passthrough_and_usage_is_incremental(
-    tmp_path, monkeypatch, protocol, adapter, frames, legacy
+    tmp_path, monkeypatch, protocol, adapter, frames, legacy, incomplete
 ):
     monkeypatch.setenv("TEST_KEY", "sk-test")
     legacy_calls = []
@@ -174,8 +174,13 @@ def test_native_stream_bytes_are_passthrough_and_usage_is_incremental(
         try:
             result = await gw.handle(protocol, _body(protocol), {"x-session-id": "s1"})
             wire = bytearray()
-            async for chunk in result.stream:
-                if chunk:
+            if incomplete:
+                # 没有 [DONE] 的末尾用量仍须结算，但不能把截断流记为成功。
+                with pytest.raises(RuntimeError, match="missing a terminal state"):
+                    async for chunk in result.stream:
+                        wire.extend(chunk)
+            else:
+                async for chunk in result.stream:
                     wire.extend(chunk)
             return bytes(wire), gw.records[-1], source.closed
         finally:
@@ -191,6 +196,8 @@ def test_native_stream_bytes_are_passthrough_and_usage_is_incremental(
     expected_input = 11 if protocol == "anthropic" else 13
     assert record.usage["input_tokens"] == expected_input
     assert record.usage["output_tokens"] == 7
+    assert record.status == (502 if incomplete else 200)
+    assert record.error_class == ("server_error" if incomplete else "ok")
 
 
 def test_long_native_stream_keeps_usage_after_eight_mib(tmp_path, monkeypatch):

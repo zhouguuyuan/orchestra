@@ -26,7 +26,8 @@ A direct successful Exa call cannot substitute for this acceptance path.
 
 - The full-pool SeatMux path supports `web_search_20250305`, `max_uses` from 1–100 with default 5, either `allowed_domains` or `blocked_domains`, `allowed_callers: ["direct"]` and transport `cache_control`.
 - Domain constraints enter the search objective and deterministically filter actual sources, including subdomains/optional paths. Allowed domains need not produce hits; filtered results may be empty.
-- `user_location`, dynamic-filtering versions, code execution and unknown parameters explicitly return `unsupported_server_tool`. HTTP successors do not currently provide this bridge. It neither skips Hydrogen nor replays started tasks.
+- `user_location`, dynamic-filtering versions, code execution and unknown parameters explicitly return `unsupported_server_tool`.
+- HTTP successors support basic search via the existing Exa MCP executor. The gateway adapts the typed declaration to a function and returns `server_tool_use` / `web_search_tool_result` with sources in JSON or SSE. The selected HTTP model completes the answer without switching back or replaying prior searches. Ordinary client tools still go to the client.
 - Read the existing HTTPS `web-search` HTTP MCP endpoint from `~/.claude.json`; send query/objective only, never model authentication headers or conversation history. Local egress uses the configured proxy. No new search key is required.
 - MCP contract, network, rate-limit and response-format failures remain search failures with `unavailable` result blocks. Exceeded calls report `max_uses_exceeded`. Return actual titles, URLs and text, never fabricated encrypted content/citations.
 
@@ -38,23 +39,14 @@ After user approval, historical `accept-20261204-223247.txt` and `verify-2026120
 
 ### Reproduction boundaries
 
-Offline contract tests:
+With the native plugin installed:
 
 ```bash
-.venv/bin/python -m pytest tests/test_native_messages.py tests/test_server_search_bridge.py tests/test_server_search_capability.py
+python -m pytest tests/test_http_server_search.py tests/test_server_search_bridge.py tests/test_server_search_capability.py
+python -m pytest tests/test_native_messages.py tests/test_native_stickiness.py
 ```
 
-The historical live verifier and release commands were:
-
-```bash
-# Requires explicit live model/cost authorization and the intended isolated instance.
-.venv/bin/python staging/verify_native_messages.py --search --output tmp/native-search-check.json
-# Historical release entries, not instructions to bypass the current release process.
-staging/stage.sh verify --native-messages --cpa-manifest staging/cpa-v8.manifest.json
-staging/stage.sh promote --native-messages
-```
-
-The native-messages release gate requires present, passing, current evidence that the client consumed sources, alongside existing file-tool acceptance. Rollback restores only this task’s backed-up source through the applicable release process, preserving other sessions’ work and failure evidence. Configuration-only rollback cannot undo code changes.
+Follow the [local entry guide](local-entry.md) for deployment and rollback. After upgrading, use `orchestra doctor` and `orchestra deploy --restart` for the selected instance only, respecting active sessions. Staging evidence above is historical. Offline tests do not prove live WebSearch consumed sources without stream errors or permission denials. Roll back the package, not just configuration; preserve unrelated work and failure evidence.
 
 ## HTTP gateway paths without the bridge
 

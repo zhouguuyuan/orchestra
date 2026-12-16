@@ -78,7 +78,7 @@ class Breaker:
 
     # ------------------------------------------------------------------ Queries
 
-    def allow(self, pid: str, now: float | None = None) -> bool:
+    def allow(self, pid: str, now: float | None = None, *, owner: object | None = None) -> bool:
         """Acquire a ticket: may this route attempt now? Half-open allows one probe; mutates state."""
         now = time.time() if now is None else now
         s = self._state(pid)
@@ -93,7 +93,14 @@ class Breaker:
                 return False          # One half-open probe unless the existing ticket expired.
             s["half_open_inflight"] = True
             s["probe_taken_at"] = now
+            s["probe_owner"] = owner
         return True
+
+    def release_owned_probe(self, pid: str, owner: object) -> None:
+        """取消不代表渠道失败；过期请求也不能释放后来的探针。"""
+        s = self._state(pid)
+        if owner is not None and s.get("probe_owner") is owner:
+            self._release_probe(s)
 
     def can_probe(self, pid: str, now: float | None = None) -> bool:
         """Read without acquiring: is this route worth selecting now?
@@ -122,6 +129,7 @@ class Breaker:
     def _release_probe(s: dict) -> None:
         s["half_open_inflight"] = False
         s["probe_taken_at"] = 0.0
+        s.pop("probe_owner", None)
 
     def probe_held(self, pid: str, now: float | None = None) -> bool:
         """Diagnostic: whether this route’s half-open ticket is currently held.

@@ -216,6 +216,20 @@ def test_last_provider_is_critical(tmp_path):
     assert solo[0].detail == {"usable_plans": 0, "payg_usable": 1}
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_last_provider_distinguishes_absent_http_pool_from_exhausted_pool(tmp_path, configured):
+    """纯原生池没有 HTTP provider 不代表故障；已配置但耗尽仍须告警。"""
+    p = provider("a")
+    bench = mkb(tmp_path, [p] if configured else [])
+    if configured:
+        bench.prompt_for(p, 1000.0)
+    solo = [event for event in bench.ctrl.tick(NOW) if event.kind == "last_provider"]
+    assert bool(solo) is configured
+    if configured:
+        assert solo[0].detail == {"usable_plans": 0, "payg_usable": 0}
+        assert "HTTP" in solo[0].message
+
+
 def test_no_alert_when_pool_is_healthy(tmp_path):
     """Positive control: three healthy Plans plus fallback produce no alerts."""
     control = ControlConfig(pool_capacity_low=1)

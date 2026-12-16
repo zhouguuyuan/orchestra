@@ -35,12 +35,24 @@ jobs:
         run: python -m pytest tests/test_claude_bridge.py tests/test_claude_tool_relay.py tests/test_native_messages.py -q
       - name: Check tool search catalog expansion and completed-result recovery
         run: python -m pytest tests/test_claude_tool_search_continuation.py tests/test_claude_tool_recovery.py -q
+      - name: 验证并发历史恢复、断流归属和压缩隔离
+        run: python -m pytest tests/test_concurrent_history.py tests/test_native_stream_ownership.py tests/test_compaction_isolation.py -q
       - name: Check continuation identity, concurrency and cancellation
         run: python -m pytest tests/test_native_continuation_recovery.py tests/test_native_concurrency.py tests/test_request_disconnect.py -q
-      - name: Check read-only side questions cannot consume main-session tools
-        run: python -m pytest tests/test_btw_isolation.py -q
+      - name: Check read-only side questions and native-only configuration
+        run: python -m pytest tests/test_btw_isolation.py tests/test_native_only_config.py tests/test_control.py -q
+      - name: Check passthrough terminal events, protocol translation and error diagnostics
+        run: python -m pytest tests/test_stream_terminal.py tests/test_gateway_translation.py tests/test_request_error_diagnostics.py -q
+      - name: 验证 HTTP 后继的服务端搜索闭环
+        run: python -m pytest tests/test_http_server_search.py tests/test_server_search_bridge.py tests/test_server_search_capability.py -q
+      - name: 验证跨协议终态与未知用量边界
+        run: python -m pytest tests/test_stream_integrity.py tests/test_invalid_ir_usage.py -q
+      - name: 验证 token 计数与既有缓存别名契约
+        run: python -m pytest tests/test_token_count_validation.py tests/test_openai_cache_accounting.py -q
       - name: Check native usage and stream cleanup boundaries
         run: python -m pytest tests/test_native_usage_validation.py tests/test_stream_response_close.py tests/test_invalid_native_usage.py -q
+      - name: Check bounded stream memory and incomplete-stream accounting
+        run: python -m pytest tests/test_stream_usage_memory.py -q
       - name: Check billing configuration and paid fallback safety
         run: python -m pytest tests/test_config_safety_boundaries.py tests/test_transient_payg_safety.py tests/test_payg_limits.py -q
       - name: Check deployment evidence and owned restart boundaries

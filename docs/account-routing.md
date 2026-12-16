@@ -11,11 +11,23 @@ Request path: session identification → existing routing and quota/cost admissi
 - **Real limits are kept**: exhausted, disabled, authentication-failed and truly cooling-down accounts still take part in admission and account switching; a short cooldown is still waited out within the request deadline. An upstream 429, genuinely insufficient quota or a cost budget limit cannot be bypassed by "allowing concurrency".
 - **A budget reservation is not an account reservation**: the token/cost reservation in `QuotaManager` / `Ledger`, release on cancellation and settlement on SSE close remain in effect.
 
+### Sub account selection on a shared ledger
+
+Codex models sharing a `quota_key` and `cliproxy.group` use one `auth-files` snapshot. Each reads its own `model_quotas` plus account `quota`; active probes are deduplicated by credential. Compare `account_pools` in `GET /admin/quota`. A known unavailable account must not appear as `unknown` for Sub. Before the first byte, a wrapped `last upstream error: unauthorized:` indicates account authentication failure; `no auth available` alone does not. Never replay after output.
+
+Run `python -m pytest -q tests/test_codex_account_gateway.py tests/test_cliproxy_gateway.py tests/test_cpa_live_recovery.py -k 'shared_ledger or wrapped_invalid_refresh or short_server_error'`. For rollback, drain sessions and restore the previous wheel, not accounts, credentials or ledgers. [CPA quota observation](https://github.com/router-for-me/CLIProxyAPI/pull/5211) and [transient unavailability](https://github.com/router-for-me/CLIProxyAPI/issues/6851) are behavioral references; the collector and router remain local.
+
 ### Caching Basis and Correction of Responsibility
 
 [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) both reuse the cache by matching prompt prefix. Concurrent calls on the same account do not mean caches overwrite each other. For Anthropic, the first write to a cold cache can be read by later requests once the first response begins; the next call does not have to wait for the whole SSE to end. Extra routing behavior of third-party proxies needs independent measurement and cannot be turned into an account-exclusivity requirement.
 
 Implementing the reservation earlier without verifying the premise that "concurrency necessarily defeats the cache" was a design error. Lock tests, HTTP 200, account separation or an empty error log do not prove any cache benefit. A real cache hit should be verified with the cache-read field in the upstream usage; this round only ran free concurrency and routing regressions and does not claim an improved real cache hit rate.
+
+### Claude Code cache identity for CPA Codex
+
+Only Anthropic-to-Anthropic requests with `cliproxy.discover.provider: codex` forward `X-Claude-Code-Session-Id` and `X-Claude-Code-Agent-Id`. Each accepts 1–128 ASCII letters, digits, dots, underscores or hyphens. Explicit outbound headers win. Manual mappings or a group named `codex` alone do not enable forwarding.
+
+[CPA v8.1.27](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/internal/runtime/executor/helps/claude_code_session.go) keys by model, session and agent; missing IDs fall back to `metadata.user_id` for session and `main` for agent. The headers neither select accounts nor enter the request ledger. Check scope with `python -m pytest -o addopts= -q tests/test_cpa_prompt_cache.py`, then compare cache reads on the same upstream and model. Separate keys do not guarantee hits. Revert the code to restore filtering without resetting ledgers or accounts.
 
 ### Usage, Release and Rollback
 

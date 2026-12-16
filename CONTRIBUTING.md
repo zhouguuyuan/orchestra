@@ -39,6 +39,15 @@ node --test tests/test_channel_console.mjs
 
 Fixtures and synthetic APIs demonstrate local contracts, not live account or model success. Do not call real models, publish runtime configuration, alter client settings, or restart a user's service as part of an ordinary unit test. Live verification requires an explicitly authorized target and budget.
 
+For changes to Claude Code request classification or native concurrency, also exercise the real installed CLI against the local synthetic backend:
+
+```bash
+.venv/bin/python scripts/verify_btw.py
+.venv/bin/python scripts/verify_compaction.py
+```
+
+This probe binds its own loopback port, lets the official frontend execute `Read` on a generated fixture, and verifies that `/btw` answers while the main tool continuation is still running. It then checks that the main request finishes and its native session is removed. It does not contact a real model, change stored client settings, or restart the deployed service. Existing native hooks and permissions remain in effect. The printed private artifact directory contains the result and frontend logs; review and sanitize those logs before sharing. A missing CLI, hook denial, protocol error, or timeout is a failed probe, not a skipped acceptance. Use this alongside the synthetic regressions: a hand-written fixture alone does not establish compatibility with a new client version.
+
 ## Preserve the execution boundary
 
 - Native clients own authentication, hooks, approvals, and sandbox policy.

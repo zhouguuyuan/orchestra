@@ -39,7 +39,7 @@ from .core.usage import to_ledger as usage_to_ledger
 from .core.middleware import Chain as MiddlewareChain
 from .core.middleware import Context as MiddlewareContext
 from .core.protocols import codec_for
-from .core.stream import SSESplitter, StreamTranslator
+from .core.stream import SSESplitter, StreamTranslator, stream_terminal as _stream_terminal
 from .events import EventBus, build_notifiers
 from .lifecycle import Lifecycle
 from .providers import PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI, PROTOCOL_RESPONSES, REGISTRY, build as build_adapter
@@ -365,8 +365,7 @@ class Gateway:
             client, base_url=spec.base_url, path=usage.path, management_key=key
         )
         auth_dir = key_path.parent / "auth"
-        if (spec.cliproxy is not None and spec.cliproxy.discover is not None
-                and spec.cliproxy.discover.provider.casefold() == "codex"):
+        if spec.cliproxy is not None and spec.cliproxy.discovers_codex:
             for item in files:
                 if item.provider.casefold() == "codex" and not item.disabled:
                     await ensure_codex_prefix(
@@ -480,7 +479,7 @@ class Gateway:
         from .quota.official import (
             OfficialUsageError,
             fetch_antigravity_limits,
-            fetch_cpa_management_usage,
+            fetch_cpa_management_reads,
             fetch_usage,
         )
 
@@ -493,7 +492,15 @@ class Gateway:
             try:
                 client = await self._client_for(spec)
                 if spec.usage.format == "cpa_management":
-                    read = await fetch_cpa_management_usage(
+                    # 账本按账号去重，但 selector 按 (group, model) 消费，不得漏掉同组后继。
+                    models = dict.fromkeys(spec.models)
+                    if spec.cliproxy is not None:
+                        for peer in self.cfg.providers.values():
+                            if (peer.ledger_key == key and peer.cliproxy is not None
+                                    and peer.cliproxy.group == spec.cliproxy.group
+                                    and peer.usage is not None and peer.usage.format == "cpa_management"):
+                                models.update(dict.fromkeys(peer.models))
+                    reads = await fetch_cpa_management_reads(
                         client,
                         base_url=spec.base_url,
                         api_key=(
@@ -504,14 +511,15 @@ class Gateway:
                         now=now,
                         admit_max_percent=self.cfg.control.admit_max_percent,
                         accounts=self._cpa_accounts(spec) if spec.cliproxy else None,
-                        model=next(iter(spec.models)),
+                        models=tuple(models),
                         stale_after_s=(spec.usage.stale_after_s if spec.usage.stale_after_s is not None
                                        else self.cfg.control.official_stale_s),
                     )
+                    read = reads[next(iter(spec.models))]
                     self._usage_reads[key] = read
                     if spec.cliproxy is not None:
-                        for model in spec.models:
-                            self._cpa_reads[(spec.cliproxy.group, model)] = read
+                        for model in models:
+                            self._cpa_reads[(spec.cliproxy.group, model)] = reads[model]
                 elif spec.usage.format == "antigravity_limits":
                     # Credentials come from `usage.auth_env` (⛔ not the channel's api_key_env): this upstream's
                     # inference endpoint takes API_KEY and its quota endpoint takes WEBUI_PASSWORD; they are not the same key.
@@ -759,6 +767,11 @@ class Gateway:
         alias = body.get("model") or ""
         if not alias:
             raise GatewayError(400, "invalid_request", "Missing model field")
+        choice = body.get("tool_choice")
+        required = (isinstance(choice, dict) and choice.get("type") in ("any", "tool")
+                    if protocol == PROTOCOL_ANTHROPIC else choice == "required")
+        if required and not body.get("tools"):
+            raise GatewayError(400, "invalid_request", "Required tool use needs a nonempty tool catalog; no model started")
         if protocol == PROTOCOL_RESPONSES:
             try:
                 validate_responses_request(body)
@@ -813,6 +826,7 @@ class Gateway:
             query=query,
             request_id=request_id,
             request_context=context,
+            claude_cache_headers=core_sessions.claude_cache_headers(headers) if protocol == "anthropic" else (),
         )
 
         attempts: list[str] = []
@@ -855,7 +869,8 @@ class Gateway:
                 status, code, message, retry_after_s=retry_after_s,
                 diagnostic_code="local_account_cooldown" if local_cooldown else None,
                 source="gateway" if local_cooldown else None,
-                upstream_attempted=False if local_cooldown else None,
+                upstream_attempted=(req.diagnostics.upstream_attempted
+                                    if local_cooldown or code == "no_provider_available" else None),
             )
 
         # At most once per provider per round, converging naturally to NoProviderAvailable through the exclusion set.
@@ -1016,6 +1031,12 @@ class Gateway:
             "phase": "requesting",
         }
         self._active_calls[token] = entry
+
+        def finish_call():
+            self._active_calls.pop(token, None)
+            # 成功/失败已经结算探针；取消、未迭代或提前退出只归还本次持有的号。
+            self.breaker.release_owned_probe(decision.provider.id, req)
+
         deferred = False
         try:
             if decision.provider.cliproxy is None:
@@ -1024,15 +1045,12 @@ class Gateway:
                 result = await self._invoke_cpa(decision, protocol, body, req)
             if result.stream is not None:
                 entry["phase"] = "streaming"
-                result.stream = _ActiveStream(
-                    result.stream,
-                    lambda: self._active_calls.pop(token, None),
-                )
+                result.stream = _ActiveStream(result.stream, finish_call)
                 deferred = True
             return result
         finally:
             if not deferred:
-                self._active_calls.pop(token, None)
+                finish_call()
 
     async def _invoke_cpa(
         self, decision: Decision, protocol: str, body: dict, req: GatewayRequest
@@ -1362,7 +1380,7 @@ class Gateway:
                     spec.id, protocol, outbound_proto, describe_losses(lost),
                 )
 
-        adapter = self._adapter_for(decision, api_key)
+        adapter = self._adapter_for(decision, api_key, () if translating else req.claude_cache_headers)
         if adapter.protocol != outbound_proto:
             raise _Fatal(
                 502, "protocol_mismatch",
@@ -1508,7 +1526,10 @@ class Gateway:
                         raise ValueError("Upstream 200 body is not a JSON object")
                     ir_result = out_codec.read_response(payload)
                     ir_result = self.middleware.result(ctx, ir_result)
-                    thinking_only = _ir_thinking_only(ir_result)
+                    # 翻译可能丢弃无法表示的服务端工具块，不能仅凭 IR 判定可以重发。
+                    thinking_only = _ir_thinking_only(ir_result) and (
+                        outbound_proto != PROTOCOL_ANTHROPIC or _thinking_only_truncation(payload)
+                    )
                     # Unsigned reasoning blocks must not be sent to Anthropic clients: the official API validates signatures,
                     # and a replay would be a 400. Always dropped across protocols (no signature is forged).
                     if in_codec.protocol == "anthropic" and out_codec.protocol != "anthropic":
@@ -1686,9 +1707,10 @@ class Gateway:
         splitter = SSESplitter()
         responses_state = ResponsesStreamState() if adapter.protocol == PROTOCOL_RESPONSES else None
         saw_events = False
+        saw_terminal = False
 
         def consume(chunk: bytes) -> list[bytes]:
-            nonlocal saw_events
+            nonlocal saw_events, saw_terminal
             if translator is not None:
                 frames = translator.feed(chunk)
                 saw_events = translator.saw_events
@@ -1698,6 +1720,7 @@ class Gateway:
                 if usage_collector is not None:
                     usage_collector.add(data)
                 event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
+                saw_terminal = saw_terminal or _stream_terminal(adapter.protocol, data)
                 if event is not None:
                     observer.add(event)
             return [chunk]
@@ -1757,7 +1780,7 @@ class Gateway:
         settled = False
 
         async def gen() -> AsyncIterator[bytes]:
-            nonlocal settled
+            nonlocal settled, saw_terminal
             status, eclass = 200, "ok"
             try:
                 # Internal startup sentinel: step the generator early so that calling aclose before the consumer starts can still trigger the finally that releases quota
@@ -1784,10 +1807,14 @@ class Gateway:
                         if usage_collector is not None:
                             usage_collector.add(data)
                         event = responses_state.observe(data) if responses_state is not None else _stream_error_event(data)
+                        saw_terminal = saw_terminal or _stream_terminal(adapter.protocol, data)
                         if event is not None:
                             observer.add(event)
                     if responses_state is not None and not responses_state.terminal and observer.error is None:
                         raise RuntimeError("Responses SSE is missing a terminal state; the request will not be replayed")
+                    if (adapter.protocol in {PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI}
+                            and not saw_terminal and observer.error is None):
+                        raise RuntimeError("Upstream SSE is missing a terminal state; the request will not be replayed")
                 if observer.error is not None:
                     status, eclass = _stream_error_status(observer.error)
                     raise RuntimeError(f"In-stream upstream error: {observer.error.text}")
@@ -1849,7 +1876,9 @@ class Gateway:
 
     # ------------------------------------------------------------------ Helpers
 
-    def _adapter_for(self, decision: Decision, api_key: str):
+    def _adapter_for(
+        self, decision: Decision, api_key: str, claude_cache_headers: tuple[tuple[str, str], ...],
+    ):
         """Pick the adapter by the Decision's outbound protocol.
 
         Ordinary legs: keep using `spec.adapter` (legacy behavior, including custom adapters).
@@ -1857,6 +1886,12 @@ class Gateway:
         so the same provider / same key can natively speak two protocols.
         """
         spec = decision.provider
+        if claude_cache_headers and spec.cliproxy is not None and spec.cliproxy.discovers_codex:
+            # 仅本次适配器可见；不覆盖显式配置，不修改共享 provider 或重试目标。
+            configured = {name.lower() for name in spec.headers}
+            extra = {name: value for name, value in claude_cache_headers if name not in configured}
+            if extra:
+                spec = replace(spec, headers={**spec.headers, **extra})
         if decision.base_url:
             cls = REGISTRY.get(decision.protocol or "")
             if cls is None:
@@ -1880,11 +1915,13 @@ class Gateway:
 
     def _effective_class(self, spec: ProviderSpec, eclass: str, err_text: str) -> str:
         """Correct proxy-wrapped auth failures, transient OAuth 401s and capacity load shedding."""
-        if (spec.cliproxy is not None and eclass == SERVER_ERROR
-                and "no auth available" in err_text.lower()
-                and "refresh_token_invalidated" in err_text.lower()):
-            # CPA's 503 wrapper does not change an explicit account auth failure; we must not short-cool and then hit the same account repeatedly.
-            return AUTH
+        if spec.cliproxy is not None and eclass == SERVER_ERROR:
+            text = err_text.lower()
+            # 单独的 no auth available 也可能是临时冷却。只有明确的内层认证拒绝才按账号隔离。
+            if "no auth available" in text and (
+                "refresh_token_invalidated" in text or "last upstream error: unauthorized:" in text
+            ):
+                return AUTH
         if (
             eclass == AUTH
             and spec.usage is not None
@@ -1985,7 +2022,7 @@ class Gateway:
         for r in recs:
             d = by_provider.setdefault(
                 r.provider,
-                {"requests": 0, "errors": 0, "cache_read_tokens": 0,
+                {"requests": 0, "errors": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
                  "input_tokens": 0, "output_tokens": 0, "amount": 0.0,
                  "usage_known_requests": 0, "usage_unknown_requests": 0},
             )
@@ -1995,6 +2032,7 @@ class Gateway:
             if r.usage_known:
                 d["usage_known_requests"] += 1
                 d["cache_read_tokens"] += r.usage["cache_read_tokens"]
+                d["cache_write_tokens"] += r.usage["cache_write_tokens"]
                 d["input_tokens"] += r.usage["input_tokens"]
                 d["output_tokens"] += r.usage["output_tokens"]
             else:
@@ -2002,7 +2040,8 @@ class Gateway:
             d["amount"] += r.amount
         for d in by_provider.values():
             d["usage_complete"] = d["usage_unknown_requests"] == 0
-            denom = d["input_tokens"] + d["cache_read_tokens"]
+            # 账本的 input 不含缓存读写；写入是本次新计算的输入，不是命中。
+            denom = d["input_tokens"] + d["cache_read_tokens"] + d["cache_write_tokens"]
             d["cache_hit_ratio"] = round(
                 d["cache_read_tokens"] / denom, 4
             ) if denom else None
@@ -2156,20 +2195,16 @@ def _thinking_only_truncation(payload: Any) -> bool:
     content = payload.get("content")
     if not isinstance(content, list):
         return False
-    has_text = any(
-        isinstance(block, dict)
-        and block.get("type") == "text"
-        and str(block.get("text") or "")
-        for block in content
-    )
-    has_tool_use = any(
-        isinstance(block, dict) and block.get("type") == "tool_use"
-        for block in content
-    )
-    return not has_text and not has_tool_use and any(
-        isinstance(block, dict) and block.get("type") == "thinking"
-        for block in content
-    )
+    # 只重试确定没有其它产物的推理截断。服务端工具可能已执行，未知块也不能当成空白。
+    saw_thinking = False
+    for block in content:
+        if not isinstance(block, dict):
+            return False
+        if block.get("type") == "thinking":
+            saw_thinking = True
+        elif block.get("type") != "text" or block.get("text") != "":
+            return False
+    return saw_thinking
 
 
 def _ir_thinking_only(result) -> bool:
@@ -2180,10 +2215,8 @@ def _ir_thinking_only(result) -> bool:
     """
     if result.stop != "max_tokens":
         return False
-    has_text = any(p.kind == "text" and p.text.strip() for p in result.parts)
-    has_tool = any(p.kind == "tool_call" for p in result.parts)
-    has_thinking = any(p.kind == "thinking" for p in result.parts)
-    return has_thinking and not has_text and not has_tool
+    return (any(p.kind == "thinking" for p in result.parts)
+            and all(p.kind == "thinking" or (p.kind == "text" and not p.text) for p in result.parts))
 
 
 def _stream_error_event(data: str) -> Event | None:

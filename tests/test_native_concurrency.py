@@ -88,7 +88,7 @@ def test_http_successor_keeps_independent_tool_branches(native_app, monkeypatch,
 
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     starts = []
 
@@ -331,7 +331,7 @@ def test_http_successor_flushes_trailing_sse_frame_without_double_newline(native
 
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
 
     async def handle(protocol, body, *args, **kwargs):
@@ -347,7 +347,8 @@ def test_http_successor_flushes_trailing_sse_frame_without_double_newline(native
 
         async def upstream():
             yield b'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"http_flush_1","name":"Read","input":{}}}\n\n'
-            yield b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}'
+            yield b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n'
+            yield b'data: {"type":"message_stop"}'
 
         return EngineResult(status=200, stream=upstream(), provider_id="cpa", model=body["model"])
 
@@ -377,7 +378,7 @@ def test_http_successor_unconsumed_stream_aclose_closes_upstream(native_app, mon
 
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     upstream_closed = False
 

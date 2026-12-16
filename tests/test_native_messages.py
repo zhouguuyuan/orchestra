@@ -249,7 +249,7 @@ def test_server_tool_search_rejected_before_native_start(native_app, monkeypatch
         pytest.fail("Unsupported server tools must neither start native processes nor fall back")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
-    monkeypatch.setattr(native_app.state.gateway.router, "task_admission", forbidden)
+    monkeypatch.setattr(native_app.state.gateway.router, "message_admission", forbidden)
 
     async def check():
         gw = native_app.state.gateway
@@ -325,7 +325,7 @@ sys.exit(1)
 ''')
     # Shared production classification consumes only SeatMux not-started receipts, not quota snapshots.
     monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("Quota must not be read"))
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
     calls = []
 
@@ -360,7 +360,7 @@ def install_http_successor(native_app, monkeypatch):
 
     gw = native_app.state.gateway
     calls = []
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (True, "test"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
     original = gw.handle
 
     async def handle(protocol, body, *args, **kwargs):
@@ -405,7 +405,7 @@ def test_native_spawn_permission_denial_does_not_fall_back(native_app, monkeypat
         raise PermissionError("Execution not authorized")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", denied)
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("Permission denial must not switch targets"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: pytest.fail("Permission denial must not switch targets"))
 
     async def check():
         try:
@@ -440,7 +440,7 @@ print({json.dumps({"type": "error", **receipt}, ensure_ascii=False)!r}, flush=Tr
 sys.exit(1)
 ''')
     gw = native_app.state.gateway
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: pytest.fail("HTTP continuation admission must not be called"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: pytest.fail("HTTP continuation admission must not be called"))
 
     async def check():
         try:
@@ -465,7 +465,7 @@ sys.exit(1)
     gw = native_app.state.gateway
     # Native target unavailable before start and HTTP continuation not admitted; neither implies quota exhaustion.
     monkeypatch.setattr("orchestra.external_sub.external_status", lambda *_: pytest.fail("Quota must not be read"))
-    monkeypatch.setattr(gw.router, "task_admission", lambda *args: (False, "test unavailable"))
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (False, "test unavailable"))
 
     async def check():
         try:

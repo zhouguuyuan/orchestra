@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..types import Usage
+from ..types import Usage, parse_token_count
 from .base import PROTOCOL_ANTHROPIC, ProviderAdapter, UpstreamCall, _merge_max
 
 API_VERSION = "2023-06-01"
@@ -38,10 +38,10 @@ class AnthropicAdapter(ProviderAdapter):
         if not isinstance(u, dict):
             return None
         return Usage(
-            input_tokens=int(u.get("input_tokens") or 0),
-            output_tokens=int(u.get("output_tokens") or 0),
-            cache_read_tokens=int(u.get("cache_read_input_tokens") or 0),
-            cache_write_tokens=int(u.get("cache_creation_input_tokens") or 0),
+            input_tokens=parse_token_count(u.get("input_tokens")),
+            output_tokens=parse_token_count(u.get("output_tokens")),
+            cache_read_tokens=parse_token_count(u.get("cache_read_input_tokens")),
+            cache_write_tokens=parse_token_count(u.get("cache_creation_input_tokens")),
         )
 
     def merge_stream_usage(self, obj: Any, acc: dict[str, int]) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import getpass
 import json
 import os
 from pathlib import Path
@@ -49,14 +50,78 @@ def _regular(path):
 
 
 def _systemctl(*arguments):
-    return subprocess.run(["systemctl", "--user", *arguments], capture_output=True, text=True, timeout=20)
+    try:
+        return subprocess.run(["systemctl", "--user", *arguments], capture_output=True, text=True, timeout=20)
+    except FileNotFoundError:
+        raise RuntimeError(NO_USER_MANAGER) from None
+
+
+NO_USER_MANAGER = ("No user systemd manager is available (common in containers, WSL, CI or minimal systems); "
+                   "use orchestra run --port PORT in the foreground and check with orchestra health")
+
+
+def user_manager():
+    """只读探测 systemd --user 是否可达；容器内缺少 systemctl 或 user bus 时返回 False。"""
+    try:
+        return _systemctl("show-environment").returncode == 0
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def manager_details(state):
+    """unit 启用/运行、drop-in 与 linger；全部只读，未知保持 None。"""
+    result = {"available": user_manager(), "unit_file_state": None, "active_state": None,
+              "drop_ins": [], "linger": None}
+    if result["available"] and state:
+        observed = _systemctl("show", state["unit"], "-p", "UnitFileState,ActiveState,DropInPaths")
+        if observed.returncode == 0:
+            values = dict(line.split("=", 1) for line in observed.stdout.splitlines() if "=" in line)
+            result["unit_file_state"] = values.get("UnitFileState") or None
+            result["active_state"] = values.get("ActiveState") or None
+            result["drop_ins"] = values.get("DropInPaths", "").split()
+    try:
+        observed = subprocess.run(["loginctl", "show-user", getpass.getuser(), "-p", "Linger", "--value"],
+                                  capture_output=True, text=True, timeout=10)
+        if observed.returncode == 0 and observed.stdout.strip() in {"yes", "no"}:
+            result["linger"] = observed.stdout.strip() == "yes"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def enable_linger():
+    """仅在用户显式 --enable-linger 时调用；让未登录时用户服务继续运行。"""
+    try:
+        result = subprocess.run(["loginctl", "enable-linger", getpass.getuser()],
+                                capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("Cannot run loginctl enable-linger; ask an administrator to run sudo loginctl enable-linger "
+                           + getpass.getuser()) from None
+    if result.returncode:
+        raise RuntimeError("loginctl enable-linger failed (administrator approval may be required): " + result.stderr.strip()[:200])
+
+
+def port_in_use(port):
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def probe_health(port):
+    """前台模式与容器健康检查共用；只 GET /healthz。"""
+    try:
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/healthz", timeout=2) as response:
+            body = json.loads(response.read() or b"{}")
+            return response.status == 200 and isinstance(body, dict) and body.get("ok") is True
+    except (OSError, ValueError):
+        return False
 
 
 def _quote(value):
     text = str(value)
     if any(ord(c) < 32 for c in text):
         raise ValueError("Service paths must not contain control characters")
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace('$', '$$') + '"'
 
 
 def _state(home):
@@ -85,8 +150,13 @@ def status(home):
     state = _state(home)
     if state is None:
         return {"status": "off", "running": False, "home": str(home), "configured": False}
-    observed = _systemctl("is-active", state["unit"])
-    active = observed.returncode == 0 and observed.stdout.strip() == "active"
+    try:
+        observed = _systemctl("is-active", state["unit"])
+        active = observed.returncode == 0 and observed.stdout.strip() == "active"
+        if observed.returncode and not observed.stdout.strip():
+            active = None  # user bus 无法连接，不把缺少输出当作停止证明。
+    except RuntimeError:
+        active = None  # 没有用户管理器：unit 状态未知，不当作已停止的证明。
     ready = False
     if active:
         try:
@@ -94,7 +164,10 @@ def status(home):
                 ready = response.status == 200
         except OSError:
             pass
-    return {"status": "ready" if ready else ("starting" if active else "off"), "running": active,
+    extra = {} if active else {"port_in_use": port_in_use(state["port"])}
+    if active is None:
+        extra["service_manager"] = "unavailable"
+    return extra | {"status": "ready" if ready else ("unknown" if active is None else "starting" if active else "off"), "running": active,
             "url": f"http://127.0.0.1:{state['port']}", "home": str(home), "unit": state["unit"],
             "config": state["config"], "ledger": state.get("ledger", str(home / "ledger.sqlite3")),
             "configured": None, "provider_status": "not_verified"}
@@ -126,8 +199,8 @@ def configure(home, *, config, ledger):
     state = _state(home)
     if state is None:
         raise ValueError("No instance registered; run orchestra on first")
-    if status(home)["running"]:
-        raise ValueError("Run orchestra off first; stop writes before migrating configuration and ledger")
+    if status(home)["running"] is not False:
+        raise ValueError("Service is still running or state is unknown. Run orchestra off first; stop writes before migrating configuration and ledger")
     configuration = Path(config).expanduser().absolute()
     ledger = Path(ledger).expanduser().absolute()
     _regular(configuration)
@@ -168,6 +241,8 @@ def on(home, *, config=None, port=0, ledger=None):
             stream.write("settings:\n  env_file: ''\nproviders: {}\nmodel_aliases: {}\n")
         configuration.chmod(0o600)
     if state is None:
+        if not user_manager():
+            raise RuntimeError(NO_USER_MANAGER)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", port))
             selected_port = listener.getsockname()[1]
@@ -220,8 +295,8 @@ def off(home):
     if result.returncode:
         raise RuntimeError("Service stop unconfirmed; inspect systemctl --user status " + state["unit"])
     observed = status(home)
-    if observed["running"]:
-        raise RuntimeError("Service is still running; sending a stop request is not confirmed termination")
+    if observed["running"] is not False:
+        raise RuntimeError("Service is still running or state is unknown; sending a stop request is not confirmed termination")
     return observed | {"changed": True}
 
 
@@ -291,7 +366,7 @@ def publish(home):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Orchestra user service; bind Claude Code after readiness without taking over existing gateways")
-    parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor"))
+    parser.add_argument("action", choices=("on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor", "run", "health", "uninstall"))
     parser.add_argument("--home", type=Path, default=default_home())
     parser.add_argument("--config", type=Path)
     parser.add_argument("--ledger", type=Path, help="Explicitly reuse an existing ledger without copying/resetting quota data")
@@ -300,9 +375,29 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("local", "service-only"), help="deploy: persist local/service-only mode; initial SSH deployment defaults to service-only")
     parser.add_argument("--check", action="store_true", help="deploy: read-only inspection, without directories, publication, restart or settings changes")
     parser.add_argument("--restart", action="store_true", help="deploy: reload upgraded service code; reject while native sessions are active")
+    parser.add_argument('--enable-linger', action='store_true', help='Explicitly enable persistence after logout with deploy/on only')
     args = parser.parse_args(argv)
     home = args.home.expanduser().absolute()
     try:
+        if args.enable_linger and args.action not in {'deploy', 'on'}:
+            raise ValueError('--enable-linger is only valid with deploy/on')
+        if args.action == 'health':
+            state = _state(home)
+            port = args.port or (state['port'] if state else 0)
+            healthy = 1 <= port <= 65535 and probe_health(port)
+            print(json.dumps({'status': 'healthy' if healthy else 'unhealthy', 'port': port, 'generation_verified': False}))
+            return 0 if healthy else 1
+        if args.action == 'run':
+            state = _state(home)
+            configuration = args.config or (Path(state['config']) if state else home / 'providers.yaml')
+            ledger = args.ledger or (Path(state.get('ledger', home / 'ledger.sqlite3')) if state else home / 'ledger.sqlite3')
+            port = args.port or (state['port'] if state else 0)
+            if not 1 <= port <= 65535:
+                raise ValueError('Foreground mode requires --port 1–65535 or a registered port')
+            if state and status(home)['running'] is not False:
+                raise ValueError('Registered service running or state unknown; confirm off to avoid concurrent ledger writes')
+            from .service_runner import main as run_service
+            return run_service(['--config', str(configuration), '--ledger', str(ledger), '--port', str(port), '--setup-mode'])
         if args.action == "doctor" or (args.action == "deploy" and args.check):
             from .deployment import describe, runtime_snapshot
 
@@ -338,6 +433,26 @@ def main(argv=None):
                                 ledger=args.ledger, restart=args.restart)
             elif args.action == "on":
                 result = on(home, config=args.config, port=args.port, ledger=args.ledger)
+            elif args.action == "uninstall":
+                state = _state(home)
+                if state is None:
+                    result = {'status': 'uninstalled', 'changed': False, 'data_preserved': True}
+                else:
+                    from .deployment import ensure_restart_safe
+                    from .client_settings import settings_path
+                    path = settings_path(state)
+                    if path.is_file():
+                        settings = json.loads(path.read_text())
+                        if settings.get('env', {}).get('ANTHROPIC_BASE_URL') == f"http://127.0.0.1:{state['port']}":
+                            raise ValueError('Client still points to this instance; restore owned fields from the private backup listed by doctor, preserving newer hooks and permissions, before uninstalling')
+                    ensure_restart_safe(home)
+                    off(home)
+                    Path(state['unit_path']).unlink()
+                    reloaded = _systemctl('daemon-reload')
+                    if reloaded.returncode:
+                        raise RuntimeError('Unit removed but daemon-reload failed; registration retained for recovery')
+                    (home / 'service.json').unlink()
+                    result = {'status': 'uninstalled', 'changed': True, 'data_preserved': True, 'home': str(home)}
             elif args.action == "off":
                 result = off(home)
             elif args.action == "restart":
@@ -372,6 +487,9 @@ def main(argv=None):
                         raise RuntimeError("Service ready, but Claude Code settings synchronization failed:" + str(exc)) from None
                 else:
                     result["client_settings"] = {"status": "skipped", "reason": "service_not_ready", "changed": False}
+        if args.enable_linger:
+            enable_linger()
+            result['linger_enabled'] = True
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

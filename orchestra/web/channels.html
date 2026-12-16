@@ -597,7 +597,7 @@ load();loadExecutionDirectory();loadQuota();
 <script>
 (()=>{
  let deployment=null,scenarioChosen=false;
- const labels={ready:'Local health check passed',starting:'Starting, not ready yet',off:'Stopped',unmanaged:'Not registered or registration mismatch',configured:'Running configuration loaded',setup:'First setup; no model configuration yet',invalid:'Configuration check failed',bound:'Connection fields match this instance',drifted:'Connection fields have drifted',missing:'No client settings file yet',skipped:'Client not managed',error:'Settings unreadable or malformed'};
+ const labels={foreground:'Foreground (no persistent unit)',ready:'Local health check passed',starting:'Starting, not ready yet',off:'Stopped',unmanaged:'Not registered or registration mismatch',configured:'Running configuration loaded',setup:'First setup; no model configuration yet',invalid:'Configuration check failed',bound:'Connection fields match this instance',drifted:'Connection fields have drifted',missing:'No client settings file yet',skipped:'Client not managed',error:'Settings unreadable or malformed'};
  function drawDeployment(){
  const scenario=$('deployment-scenario').value,local=scenario==='local';
  $('deployment-scenario-help').textContent=local?'After deployment is ready, merge local Claude Code connection fields automatically, retaining hooks, permissions, and plugins.':'Deploy only the current instance without changing Claude Code.'+(scenario==='remote'?'The browser cannot modify the visitor computer; 127.0.0.1 on the server is not an endpoint on that computer. Use SSH tunnels appropriate to the actual network.':'A sidecar instance does not take over the default client; commands bind the selected instance and use its registered port.');
@@ -613,6 +613,15 @@ load();loadExecutionDirectory();loadQuota();
  $('deployment-generation').textContent=runtime.generation_verified===true?'This endpoint does not establish generation acceptance; check independent task evidence':'Unverified; service readiness, binding, and sign-in do not establish real model-task success';
  const details=$('deployment-details');details.replaceChildren();
  for(const [label,value]of [['Instance endpoint (service host)',instance.url],['Instance directory',instance.home],['Running configuration',instance.config],['Claude Code settings (service host)',client.path],['Private settings backup',client.backup],['Read-only check command',deployment.commands?.check],['Installed version',instance.version],['Running process version',instance.running_version]])if(typeof value==='string'&&value){details.append(textElement('dt',label),textElement('dd',value));}
+ const manager=deployment.system?.service_manager??{};
+ for(const [label,value]of [['Service manager',manager.available===true?'systemd --user':manager.available===false?'Unavailable; use foreground mode':'Unknown'],['Auto-start',manager.unit_file_state??'Unknown'],['Service status',manager.active_state??'Unknown'],['Linger',manager.linger===true?'Enabled':manager.linger===false?'Disabled':'Unknown']])details.append(textElement('dt',label),textElement('dd',value));
+ const commandLabels={ssh_tunnel:'SSH tunnel (run locally)',remote_client:'Local client through tunnel',foreground:'Foreground without systemd',health:'Health check',upgrade:'Upgrade',rollback:'Roll back',uninstall:'Uninstall service (keep configuration, ledger and backups)',linger:'Explicitly enable lingering'};
+ for(const [key,label]of Object.entries(commandLabels)){
+   const value=deployment.commands?.[key];if(typeof value!=='string')continue;
+   const entry=textElement('dd',''),pre=textElement('pre',value),button=textElement('button','Copy');pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';
+   button.type='button';button.onclick=async()=>{try{await navigator.clipboard.writeText(value);note('Command copied, not executed.');}catch{note('Copy failed. Select the command manually.',true);}};
+   entry.append(pre,button);details.append(textElement('dt',label),entry);
+ }
  const warnings=Array.isArray(deployment.warnings)?deployment.warnings.filter(value=>typeof value==='string'):[];
  if(runtime.restart_safe===false||runtime.active_native_sessions>0)warnings.unshift('Active native sessions remain. Do not restart the service or tool continuation will be interrupted; wait for current tasks to finish before upgrading.');
  if(runtime.restart_safe===null||runtime.restart_safe===undefined)warnings.push('Restart safety unknown; confirm no native tasks are in flight before upgrading.');

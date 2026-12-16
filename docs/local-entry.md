@@ -4,7 +4,7 @@ The standard entry point is the installed `orchestra`. `gw.sh` is only a thin fo
 
 ## Deployment Scenarios and the Unified Entry
 
-The current resident deployment targets Linux user-level systemd; Windows, containers without systemd and system-level services are not claimed to be supported. Updating the installed package and releasing an instance are two separate things: first upgrade the package through the existing installation channel, then reload the affected instance with `deploy --restart`; do not treat a startup health check as model acceptance.
+Persistent deployment uses Linux user-level systemd. Without it, use `orchestra run` in the foreground. Windows and system-level services are not supported. Updating the installed package and releasing an instance are two separate things: first upgrade the package through the existing installation channel, then reload the affected instance with `deploy --restart`; do not treat a startup health check as model acceptance.
 
 ```bash
 # First install on this machine; an empty configuration only starts the settings console and does not change Claude Code
@@ -37,6 +37,28 @@ Remote access keeps the existing loopback listener, and does not automatically o
 `doctor`, `deploy --check` and `GET /admin/deployment` write no files, refresh no accounts and call no models. The output separately states the instance state, the runtime configuration/candidate diff, whether the client fields match, and the unknown generation acceptance; only drifted key names are output, never credential values. The running service returns the active native session count; when there are clearly active sessions, `restart/publish/deploy --restart` refuse before restarting. If an old-version endpoint is missing, unknown is reported; before upgrading an old service, check the in-flight processes, and unknown must not be treated as zero sessions.
 
 The frontend "Deployment and Connection" page supports switching among local, remote service-only and multi-instance scenarios, copying instance commands, retrying after failures and showing the private backup location; refreshing only issues GET. The buttons for the native bridge switch, targets and pools only save candidates protected by CAS; they do not install plugins, authenticate automatically, publish or restart themselves. On first configuration the page can create a missing canonical pool; an existing legacy alias is not implicitly migrated.
+
+## Foreground, remote access and uninstall
+
+Use `orchestra deploy --mode local` for desktop client integration without changing native permissions. On SSH hosts use `orchestra deploy --mode service-only` for loopback access without modifying the remote visitor’s computer. Use distinct `--home /absolute/instance` directories, units, configurations, ledgers and ports for separate instances.
+
+Without a user manager, prepare a configuration through the normal entry point and run:
+
+```bash
+orchestra run --config /absolute/providers.yaml --ledger /absolute/ledger.sqlite3 --port 18990
+# From another terminal:
+orchestra health --port 18990
+```
+
+Health uses HTTP and exits 0 or 1. A registered instance can use `--home` without a port. Foreground mode creates no unit, modifies no client settings and starts no model. Never share a ledger with a running service. Stop with SIGTERM; inspect native task records for actual results.
+
+`doctor` and `/channels` show SSH forwarding, enablement, active state, lingering, installation source and rollback commands. Run the tunnel locally and keep the client address in sync with the local side of `-L`. Never expose the management interface publicly. `orchestra deploy --enable-linger` is explicit and does not invoke sudo automatically. Restore missing upstream environment files through the owning service, not by inventing values. Diagnostics show paths only.
+
+Finish native sessions and stop the instance before upgrading. Back up configuration and use SQLite backup to preserve WAL data, control state and affinity. Upgrade via the original channel and use `deploy --restart`, even for a same-version reinstall. Keep the previous wheel or commit: mutable directories do not identify past code. Do not roll back quota ledgers or live routing.
+
+`orchestra uninstall --home /absolute/instance` removes only the owned unit and registration. Configuration, ledger, candidates and backups remain. Active sessions and a client still bound to this port block removal. Use the private backup reported by doctor to undo only owned settings, retaining newer hooks and permissions. Remove the package separately via the original channel.
+
+References: [systemd.service escaping](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) and [user lingering](https://wiki.archlinux.org/title/Systemd/User). No additional service framework is required.
 
 ## Daily Use
 

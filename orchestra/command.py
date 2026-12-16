@@ -29,7 +29,7 @@ def _show_wordmark():
 
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments and arguments[0] in {"on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor"}:
+    if arguments and arguments[0] in {"on", "off", "status", "url", "restart", "configure", "publish", "deploy", "doctor", "run", "health", "uninstall"}:
         # Existing ledger dashboards remain explicitly available through orchestra status --config PATH.
         if arguments[0] != "status" or "--config" not in arguments:
             from .service import main as service_main

@@ -225,8 +225,8 @@ def create_app(
     app.state.official_auth = official_auth
     app.state.codex_auth = codex_auth
     app.state.execution_policy = execution_policy
-    from importlib.metadata import version as distribution_version
-    deployment_runtime_version = distribution_version("orchestra-harness")
+    from .deployment import install_source
+    deployment_runtime_version = install_source()["build"]
 
     @app.middleware("http")
     async def dashboard_no_cache(request, call_next):
@@ -340,7 +340,7 @@ def create_app(
                         and session.process.returncode is None)
                     for session in sessions.values())
         return await asyncio.to_thread(describe, home, cfg=cfg, active_native_sessions=count,
-                                       runtime_version=deployment_runtime_version)
+                                       runtime_version=deployment_runtime_version, runtime_url=str(request.base_url).rstrip('/'))
 
     @app.get("/admin/model-config")
     async def admin_model_config():

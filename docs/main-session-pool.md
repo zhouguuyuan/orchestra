@@ -2,6 +2,8 @@
 
 ## Entry and Enabling
 
+The [multi-backend CliWeave bridge](cliweave-bridge.md) is opt-in. `native_claude_bridge` remains Claude-only; `native_cliweave_bridge` can also select configured Codex targets. Neither changes SeatMux ownership, paid routing or tool permissions. Bridge failures log only allowlisted diagnostic stages and exception types alongside request IDs.
+
 The current CC continues as the frontend responsible for message display, permissions, business tools and session history; Orchestra acts as its existing Messages endpoint and selects the Super pool. It does not start another main session that the user must operate, and does not copy subtask results into the frontend.
 
 First install the [CliWeave](https://github.com/zhouguuyuan/cliweave) native plugin (Python 3.11+; you can install its wheel or Orchestra's `native` extra). Connection, authentication, process cleanup and the model bridge have a single implementation in CliWeave; Orchestra keeps the pool policy, cost gate and server-side tool adaptation. Without the plugin the ordinary HTTP gateway still runs, and explicitly enabling the native bridge returns an actionable install error.

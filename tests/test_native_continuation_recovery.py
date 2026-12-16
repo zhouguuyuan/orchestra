@@ -102,8 +102,9 @@ def test_failed_http_continuation_does_not_park_on_uncertain_send_or_denial(nati
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("after_tool_stop", [False, True])
 @pytest.mark.parametrize("has_error_frame", [False, True])
-def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app, monkeypatch, has_error_frame):
+def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app, monkeypatch, has_error_frame, after_tool_stop):
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
     monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
@@ -119,6 +120,9 @@ def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app,
         async def frames():
             try:
                 yield b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}\n\n'
+                if after_tool_stop:
+                    yield b'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"late_failure_call","name":"Read","input":{}}}\n\n'
+                    yield b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n'
                 if has_error_frame:
                     yield b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}\n\n'
                 raise RuntimeError("upstream failed with sensitive internal detail")
@@ -158,5 +162,78 @@ def test_native_catalog_change_is_actionable_without_explicit_session_header(nat
             last = await gw.handle("anthropic", continuation(request(), first.body, "Original session can still resume"))
             assert last.body["stop_reason"] == "end_turn"
         finally:
+            await gw.aclose()
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("next_parked", [False, True])
+def test_late_http_failure_cannot_remove_the_next_tool_round(native_app, monkeypatch, next_parked):
+    gw = native_app.state.gateway
+    gw.cfg.external_sub = None
+    monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
+    original = gw.handle
+    old_failure = asyncio.Event()
+    calls = []
+    first_call = {"type": "tool_use", "id": "first_http_call", "name": "Read", "input": {}}
+    second_call = {**first_call, "id": "second_http_call"}
+
+    def frame(event):
+        return b"data: " + json.dumps(event).encode() + b"\n\n"
+
+    async def handle(protocol, body, *args, **kwargs):
+        if body["model"] == "agentos-subordinate":
+            return await original(protocol, body, *args, **kwargs)
+        calls.append(body)
+        number = len(calls)
+        if number == 3:
+            return EngineResult(status=200, body={"content": [{"type": "text", "text": "finished"}], "stop_reason": "end_turn"})
+
+        async def frames():
+            yield frame({"type": "content_block_start", "index": 0, "content_block": first_call if number == 1 else second_call})
+            yield frame({"type": "message_delta", "delta": {"stop_reason": "tool_use"}})
+            if number == 1:
+                yield frame({"type": "message_stop"})
+                await old_failure.wait()
+                raise RuntimeError("old upstream failed after handoff")
+            yield frame({"type": "message_stop"})
+        return EngineResult(status=200, stream=frames())
+
+    monkeypatch.setattr(gw, "handle", handle)
+
+    async def check():
+        streams = []
+        headers = {"x-session-id": "owned-http-round"}
+        try:
+            first = await gw.handle("anthropic", request(True), headers)
+            streams.append(first.stream)
+            await first.stream.__anext__()
+            await first.stream.__anext__()
+            assert b"message_stop" in await first.stream.__anext__()
+            session = next(iter(gw.native_messages.sessions.values()))
+            assert session.pending == {first_call["id"]} and not session.lock.locked()
+            follow = continuation(request(True), {"content": [first_call]}, "first result")
+            second = await gw.handle("anthropic", follow, headers)
+            streams.append(second.stream)
+            assert session.lock.locked()
+            if next_parked:
+                _ = [chunk async for chunk in second.stream]
+                assert session.pending == {second_call["id"]} and not session.lock.locked()
+            old_failure.set()
+            old_tail = b"".join([chunk async for chunk in first.stream])
+            assert old_tail.count(b"event: error") == 1
+            assert list(gw.native_messages.sessions.values()) == [session]
+            assert session.lock.locked() is (not next_parked)
+            if not next_parked:
+                _ = [chunk async for chunk in second.stream]
+            assert session.pending == {second_call["id"]}
+            final = continuation(follow, {"content": [second_call]}, "second result")
+            final["stream"] = False
+            answer = await gw.handle("anthropic", final, headers)
+            assert answer.body["stop_reason"] == "end_turn"
+            assert len(calls) == 3 and not gw.native_messages.sessions
+        finally:
+            old_failure.set()
+            for stream in streams:
+                await stream.aclose()
             await gw.aclose()
     asyncio.run(check())

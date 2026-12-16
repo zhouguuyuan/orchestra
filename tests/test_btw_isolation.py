@@ -178,7 +178,7 @@ def test_readonly_mode_without_new_question_cannot_restart_lost_bridge_call(tmp_
             lost["tool_choice"] = {"type": "none"}
             lost["messages"] += [
                 {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_cw_lost", "name": "Read", "input": {}}]},
-                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_cw_lost", "content": "result"}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_cw_lost", "content": [{"type": "text", "text": "side question"}]}]},
             ]
             with pytest.raises(GatewayError) as error:
                 await gw.handle("anthropic", lost)

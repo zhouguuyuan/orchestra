@@ -17,21 +17,57 @@ try:
     _plugin = module("orchestra")
     _Base = _plugin.ClaudeBridgeSession
     _history = module("bridge").importable_history
+    _coalesce = getattr(module("protocols"), "coalesce_messages", None)
 except ValueError:
     _Base = object
     _history = None
+    _coalesce = None
 
 
 def bridge_enabled(cfg) -> bool:
-    return cfg.settings.get("native_claude_bridge") is True
+    return (cfg.settings.get("native_claude_bridge") is True
+            or cfg.settings.get("native_cliweave_bridge") is True)
 
 
 def bridges(cfg, target) -> bool:
-    return bridge_enabled(cfg) and target.channel == "claude-official"
+    if cfg.settings.get("native_cliweave_bridge") is True:
+        return target.channel in {"claude-official", "codex-official"}
+    return cfg.settings.get("native_claude_bridge") is True and target.channel == "claude-official"
+
+
+def session_for(target, timeout=600):
+    # 旧开关和旧插件仍可使用 Claude；Codex 必须由新插件显式提供工厂。
+    if target.channel == "claude-official":
+        return ClaudeBridgeSession(target, timeout)
+    from types import SimpleNamespace
+    from . import codex_session
+    from .server_search import relay_tool
+
+    factory = getattr(module("orchestra"), "session_for", None)
+    if factory is None:
+        raise ValueError("Codex bridging requires CliWeave >= 0.3.0; the Claude-only flag remains available")
+    connection = SimpleNamespace(prepare_session=codex_session.prepare_codex_session)
+    return factory(target, timeout=timeout, connection=connection,
+                   tool_adapter=lambda tool: tool if tool.get("type", "custom") == "custom" else relay_tool(tool))
 
 
 def importable_history(body, results):
     return _history is not None and _history(body, results)
+
+
+def coalesce_history(body):
+    """Validate and assemble fragmented turns for hosts that bypass the plugin HTTP server."""
+    if _coalesce is None:
+        return body
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages or any(
+        not isinstance(message, dict) or not isinstance(message.get("role"), str)
+        or not isinstance(message.get("content"), (str, list))
+        or isinstance(message["content"], list) and any(not isinstance(block, dict) for block in message["content"])
+        for message in messages
+    ):
+        raise ValueError("messages must contain valid roles and text or content blocks")
+    return {**body, "messages": _coalesce(messages)}
 
 
 def _may_clip(text):

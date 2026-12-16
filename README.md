@@ -17,7 +17,7 @@ Orchestra helps developers run a primary agent session and delegate bounded work
 - **Native sessions and API targets, clearly separated.** Select an official CLI channel directly, or configure an API-backed target where appropriate.
 - **Inspect before you run.** Read-only status, dispatch plans, and a local channel console help distinguish configured, authenticated, and actually executed states.
 - **Publish configuration deliberately.** Edit a candidate, validate it, and publish with private rollback backups and concurrency checks.
-- **Connect complementary tools.** Optional [CliWeave backends](docs/main-session-pool.md), [SeatMux](docs/seatmux-plugin.md), and [PraxisMesh](docs/praxismesh.md) integrations retain their own deployment and authorization boundaries.
+- **Connect complementary tools.** Optional [CliWeave backends](docs/cliweave-bridge.md), [SeatMux](docs/seatmux-plugin.md), and [PraxisMesh](docs/praxismesh.md) integrations retain their own deployment and authorization boundaries.
 
 ## Console preview
 

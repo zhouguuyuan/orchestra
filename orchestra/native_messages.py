@@ -667,9 +667,22 @@ class NativeMessages:
             "server_error": (502, "Official model service returned an internal error; this turn was not replayed"),
         }
         status, message = known.get(code, (502, error.get("message", "Native model bridge failed; no replay")))
+        stage = error.get("diagnostic_stage")
+        if not isinstance(stage, str) or stage not in {
+            "stdout_read", "line_limit", "non_json", "event_shape", "parent_tool", "stream_event",
+            "assistant_message", "user_message", "rate_limit_info", "post_result_event", "exit_wait", "exit_wait_timeout",
+        }:
+            stage = "unknown"
+        exception = error.get("exception_type")
+        if not isinstance(exception, str) or exception not in {
+            "JSONDecodeError", "UnicodeDecodeError", "TypeError", "ValueError", "AttributeError",
+            "TimeoutError", "OSError", "BrokenPipeError", "ConnectionResetError", "ConnectionAbortedError",
+            "PermissionError", "FileNotFoundError", "ProcessLookupError",
+        }:
+            exception = "unknown"
         logging.getLogger(__name__).warning(
-            "native_bridge_failed request_id=%s target=%s code=%s status=%s; no replay",
-            request_id, target_id, code, status)
+            "native_bridge_failed request_id=%s target=%s code=%s status=%s diagnostic_stage=%s exception_type=%s; no replay",
+            request_id, target_id, code, status, stage, exception)
         return GatewayError(status, code, message)
 
     def note_bridge_limit(self, target_id, first, request_id):
@@ -707,7 +720,8 @@ class NativeMessages:
             if len(json.dumps(body, ensure_ascii=True)) > 8 * 1024 * 1024:
                 raise ValueError("Native model request exceeds 8MiB")
             results = _tool_results(body)
-            history = _join_last_assistant(body) if results else body
+            from .claude_bridge import coalesce_history
+            history = _join_last_assistant(coalesce_history(body)) if results else body
             # Execution-continuation identity excludes mutable system prompts and tool catalogs: clients move cache
             # markers and load deferred tools; HTTP continuation already allows those updates each turn. Native catalog
             # invariants are checked separately after locating the session, avoiding false missing-session errors.
@@ -724,6 +738,8 @@ class NativeMessages:
             ids = [result.get("tool_use_id") for result in results]
             if (any(not isinstance(call_id, str) or not call_id for call_id in ids)
                     or len(set(ids)) != len(ids)):
+                logging.getLogger(__name__).warning(
+                    "native_tool_result_rejected request_id=%s reason=invalid_tool_ids result_count=%d", request_id, len(ids))
                 raise GatewayError(400, "invalid_tool_result", "Tool IDs must be unique nonempty strings")
             result_ids = set(ids)
         if _readonly_snapshot(history, result_ids, tools, choice):
@@ -766,7 +782,7 @@ class NativeMessages:
                 if recover_completed_tools:
                     if choice["type"] not in {"auto", "none"}:
                         reject("required_tool_choice")
-                    body = completed_tool_recovery(body)
+                    body = completed_tool_recovery(history)
 
         # 匹配、占用之间无 await。覆盖原生进程替换、HTTP 顺流和无进程的 Plan 恢复。
         self._inflight_results.update(result_ids)
@@ -803,18 +819,18 @@ class NativeMessages:
             rejections = {}
             for target_id in selection_order:
                 target = self.gateway.cfg.execution_targets[target_id]
-                from .claude_bridge import ClaudeBridgeSession, bridges
+                from .claude_bridge import bridges, session_for
 
                 if bridges(self.gateway.cfg, target):
                     cooldown = self.cooldowns.get(target_id, 0) - time.time()
                     if cooldown > 0:
                         rejections[target_id] = f"native_cooldown {cooldown:.1f}s"
                         if recover_completed_tools:
-                            recovery_limit = GatewayError(429, "rate_limit", "Claude native channel is in quota cooldown",
+                            recovery_limit = GatewayError(429, "rate_limit", "Native bridge channel is in quota cooldown",
                                                           retry_after_s=cooldown)
                         continue
                     try:
-                        session = ClaudeBridgeSession(target)
+                        session = session_for(target)
                     except ValueError as exc:
                         raise GatewayError(503, "native_plugin_unavailable", str(exc)) from exc
                     self.sessions[key] = session
@@ -1059,7 +1075,7 @@ class NativeMessages:
                         yield Event("stop", stop=event.get("stop_reason") or "end_turn")
                         return
                     elif kind == "error":
-                        if session.target.channel == "claude-official":
+                        if session.target.channel in {"claude-official", "codex-official"}:
                             raise self.bridge_failure(session.target.id, event, request_id)
                         error = event.get("error") or {}
                         raise GatewayError(502, error.get("code", "native_failed"), error.get("message", "SeatMux execution failed"))
@@ -1069,7 +1085,7 @@ class NativeMessages:
                     session.lock.release()
                     await self.remove(key, session)
 
-        kwargs = {"provider_id": "claude-official" if session.target.channel == "claude-official" else "seatmux",
+        kwargs = {"provider_id": session.target.channel if session.target.channel in {"claude-official", "codex-official"} else "seatmux",
                   "model": getattr(session, "served_model", None) or session.target.model,
                   "decision_reason": ("canonical-native-history:" if recover_completed_tools else "canonical-native:")
                   + session.target.id, "account": session.account}

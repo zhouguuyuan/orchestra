@@ -98,8 +98,9 @@ class GatewayConfig:
                 raise ConfigError(f"{section} must be a mapping")
 
         settings = raw.get("settings") or {}
-        if "native_claude_bridge" in settings and type(settings["native_claude_bridge"]) is not bool:
-            raise ConfigError("settings.native_claude_bridge must be a boolean")
+        for flag in ("native_claude_bridge", "native_cliweave_bridge"):
+            if flag in settings and type(settings[flag]) is not bool:
+                raise ConfigError(f"settings.{flag} must be a boolean")
         cfg = cls(
             settings=settings,
             source_path=str(p),

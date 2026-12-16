@@ -10,7 +10,7 @@ The [community guide](docs/community.md) contains suggested starting points, not
 
 ## Local setup
 
-Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/):
+Requires Python 3.10+, stable Rust with Cargo, a C linker and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 git clone https://github.com/zhouguuyuan/orchestra.git

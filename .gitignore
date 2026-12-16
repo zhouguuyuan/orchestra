@@ -29,3 +29,6 @@ staging/panel/
 staging/providers.*.yaml
 staging/*.settings.json
 staging/*.manifest.json
+
+/_orchestra_sse_kernel.*.so
+/_orchestra_sse_kernel.*.pyd

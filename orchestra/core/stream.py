@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from _orchestra_sse_kernel import SSESplitter
+
 from .ir import Collector, Event, Usage
 
 
@@ -26,61 +28,6 @@ def stream_terminal(protocol: str, data: str) -> bool:
             return False
         return isinstance(payload, dict) and payload.get("type") == "message_stop"
     return False
-
-
-class _PythonSSESplitter:
-    def __init__(self) -> None:
-        self._buf = bytearray()
-
-    def feed(self, chunk: bytes) -> list[str]:
-        """Feed bytes and return complete-frame data payloads; join multiline data with newlines."""
-        self._buf.extend(chunk)
-        out: list[str] = []
-        while True:
-            i_lf = self._buf.find(b"\n\n")
-            i_crlf = self._buf.find(b"\r\n\r\n")
-            if i_lf < 0 and i_crlf < 0:
-                break
-            # Take the earliest boundary. Searching only for `\n\n` would consume the preceding frame’s `\r\n\r\n` into the
-            # frame, merging two frames’ data and silently losing two events.
-            if i_crlf >= 0 and (i_lf < 0 or i_crlf < i_lf):
-                idx, sep = i_crlf, 4
-            else:
-                idx, sep = i_lf, 2
-            frame = bytes(self._buf[:idx])
-            del self._buf[: idx + sep]
-            data = _data_of(frame)
-            if data is not None:
-                out.append(data)
-        return out
-
-    def flush(self) -> list[str]:
-        if not self._buf:
-            return []
-        frame = bytes(self._buf)
-        self._buf.clear()
-        data = _data_of(frame)
-        return [data] if data is not None else []
-
-
-def _data_of(frame: bytes) -> str | None:
-    lines: list[str] = []
-    for raw in frame.split(b"\n"):
-        line = raw.strip(b"\r")
-        if line.startswith(b"data:"):
-            value = line[5:]
-            if value.startswith(b" "):
-                value = value[1:]
-            lines.append(value.decode("utf-8", "replace"))
-    return "\n".join(lines) if lines else None
-
-
-try:
-    from orchestra_sse_kernel import SSESplitter
-except ModuleNotFoundError as exc:
-    if exc.name != "orchestra_sse_kernel":
-        raise
-    SSESplitter = _PythonSSESplitter
 
 
 @dataclass

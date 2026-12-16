@@ -15,6 +15,7 @@ jobs:
           python-version: '3.12'
       - run: lscpu && free -h && uptime && df -h .
       - run: python -m pip install '.[dev,native]'
+      - run: python -m pytest -q tests/test_sse_kernel.py
       - name: Check independent configuration and service commands
         run: python -m pytest tests/test_config.py tests/test_service_commands.py tests/test_cli_probe.py -q
       - name: Check deployment scenarios and client settings without accounts

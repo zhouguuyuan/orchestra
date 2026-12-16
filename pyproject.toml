@@ -1,10 +1,10 @@
 [project]
 name = "orchestra-harness"
-version = "0.1.25"
+version = "0.1.26"
 description = "Execution policies, delegation and resource routing for native Agent Harnesses"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "RUST-LICENSES.txt"]
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.110",
@@ -16,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "build>=1.2"]
 praxismesh = ["praxismesh[plugins]>=2.0.0a1,<3"]
-native = ["cliweave @ git+https://github.com/zhouguuyuan/cliweave.git@0312095662b49325754028664598de1c70e183ba"]
+native = ["cliweave @ git+https://github.com/zhouguuyuan/cliweave.git@298b05b3730ff6132e355882f55bb00086eef874"]
 
 [project.urls]
 Source = "https://github.com/zhouguuyuan/orchestra"
@@ -28,8 +28,14 @@ orchestra = "orchestra.command:main"
 orchestra-praxismesh = "orchestra.praxismesh_plugin:main"
 
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77", "setuptools-rust>=1.11,<2"]
 build-backend = "setuptools.build_meta"
+
+[[tool.setuptools-rust.ext-modules]]
+target = "_orchestra_sse_kernel"
+path = "native/Cargo.toml"
+cargo-manifest-args = ["--locked"]
+debug = false
 
 [tool.setuptools.packages.find]
 include = ["orchestra*"]

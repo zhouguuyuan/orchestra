@@ -8,3 +8,5 @@ recursive-include docs *.md
 recursive-include scripts *.py *.sh *.mjs *.md
 recursive-include staging *.py *.sh *.md *.service
 recursive-include tests *.py *.mjs
+include native/Cargo.toml native/Cargo.lock native/README.md
+recursive-include native/src *.rs

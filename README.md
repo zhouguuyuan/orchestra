@@ -42,6 +42,8 @@ Run `orchestra --help` in a wide UTF-8 terminal to see the wordmark. Redirected 
 
 ## Quick start
 
+**Rust is required for incremental SSE splitting.** A compatible wheel includes the [native extension](native/README.md). To build from source, put stable [Rust and Cargo](https://rustup.rs/) and a C linker on `PATH` before installing. There is no separate kernel install or Python fallback.
+
 Requires **Python 3.10+ and [uv](https://docs.astral.sh/uv/)**. The managed local service currently requires **Linux with user-level systemd**. Install official CLIs separately for native execution.
 
 ```bash

@@ -43,7 +43,7 @@ fn data<'py>(py: Python<'py>, frame: &[u8]) -> PyResult<Option<Bound<'py, PyStri
     }
 }
 
-#[pyclass(module = "orchestra_sse_kernel")]
+#[pyclass(module = "_orchestra_sse_kernel")]
 struct SSESplitter {
     pending: Vec<u8>,
 }
@@ -97,6 +97,6 @@ impl SSESplitter {
 }
 
 #[pymodule]
-fn orchestra_sse_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _orchestra_sse_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SSESplitter>()
 }

@@ -1095,7 +1095,7 @@ class Gateway:
             choice = affinity.select(
                 session_key, cp.group, decision.model, states,
                 now=now, attempt=failures, excluded=tried_prefixes,
-                prefer_low_quota=(role == "sub"),
+                prefer_low_quota=(role == "sub"), prefer_few_bindings=(role == "super"),
             )
 
             if choice.prefix is None:

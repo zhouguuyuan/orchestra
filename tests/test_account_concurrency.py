@@ -171,6 +171,8 @@ def test_gateway_preserves_quota_direction(tmp_path, monkeypatch, explicit_role)
     async def run():
         try:
             superior = await _call(gateway, session="s-super", role="superior" if explicit_role else "")
+            other = await _call(gateway, session="s-new", role="superior" if explicit_role else "")
+            assert other.account == "beta"
             subordinate = await _call(
                 gateway, "agentos-subordinate", session="s-sub",
                 role="subordinate" if explicit_role else "",

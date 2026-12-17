@@ -194,3 +194,27 @@ def test_config_rejects_non_bool_flag():
     }
     with pytest.raises(ConfigError, match="thinking_echo_required 必须是布尔值"):
         _parse_provider("ds", raw)
+
+
+def test_adaptive_and_stale_tool_references():
+    from copy import deepcopy
+
+    body = tool_history()
+    body["thinking"] = {"type": "adaptive"}
+    body["output_config"] = {"effort": "high"}
+    body["tools"] = [{"name": "weather", "input_schema": {"type": "object"}}]
+    stale = {"type": "tool_reference", "tool_name": "gone"}
+    valid = {"type": "tool_reference", "tool_name": "weather"}
+    text = {"type": "text", "text": "sunny"}
+    body["system"] = [{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "gone"}}, text]
+    result = body["messages"][-1]["content"][0]
+    result["content"] = [stale, valid, text]
+    before = deepcopy(body)
+    sent = outbound(body, thinking_echo_required=True, supports_inline_tool_additions=False)
+    assert sent["thinking"] == body["thinking"] and sent["output_config"] == body["output_config"]
+    assert sent["system"] == [text]
+    assert sent["messages"][1]["content"] == [PLACEHOLDER, TOOL_USE]
+    assert sent["messages"][-1]["content"] == [{**result, "content": [valid, text]}]
+    assert body == before and outbound(body)["messages"] == before["messages"]
+    result["content"] = [stale]
+    assert outbound(body, thinking_echo_required=True)["messages"][-1]["content"] == [{**result, "content": ""}]

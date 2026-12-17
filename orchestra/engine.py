@@ -1030,6 +1030,8 @@ class Gateway:
             "stream": req.stream,
             "phase": "requesting",
         }
+        if decision.provider.cliproxy is not None:
+            entry["cpa_group"] = decision.provider.cliproxy.group
         self._active_calls[token] = entry
 
         def finish_call():
@@ -1092,6 +1094,13 @@ class Gateway:
                     status=504,
                 )
             states = self._cpa_states(spec, decision.model, now)
+            # 从现有请求生命周期取实时负载；到写入本次选择前不让出事件循环。
+            if role == "super":
+                for call in self._active_calls.values():
+                    if call.get("cpa_group") == cp.group:
+                        current = call["request_context"].get("_cpa_account")
+                        if current in states:
+                            states[current].live_calls += 1
             choice = affinity.select(
                 session_key, cp.group, decision.model, states,
                 now=now, attempt=failures, excluded=tried_prefixes,
@@ -1170,6 +1179,7 @@ class Gateway:
                 failures += 1
                 if failures >= max_failures:
                     raise
+                req.request_context.pop("_cpa_account", None)
                 continue
 
             result.account = prefix

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -14,10 +15,11 @@ from orchestra.engine import GatewayError
 from orchestra.quota.official import OfficialWindow
 
 
-def _setup(tmp_path, monkeypatch, *, accounts=None, legacy=False, wrap=None):
+def _setup(tmp_path, monkeypatch, *, accounts=None, legacy=False, wrap=None, limit=100.0):
     monkeypatch.setenv("FAKE_INFERENCE_KEY", "fake-inference")
     accounts = accounts or {"alpha": "alpha.json"}
     provider = _provider("cpa", "m", accounts)
+    provider["windows"][0]["limit"] = limit
     provider.pop("usage")
     if legacy:
         provider.pop("cliproxy")
@@ -183,6 +185,62 @@ def test_gateway_preserves_quota_direction(tmp_path, monkeypatch, explicit_role)
         finally:
             await gateway.aclose()
             await client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_super_uses_live_load_when_all_accounts_busy(tmp_path, monkeypatch, known):
+    accounts = {key: key + ".json" for key in ("alpha", "beta", "gamma")}
+    entered = asyncio.Queue()
+    gates = []
+
+    def wrap(fake):
+        async def handler(request):
+            if request.url.path == "/v1/messages":
+                gate = asyncio.Event()
+                gates.append(gate)
+                entered.put_nowait((json.loads(request.content)["model"].split("/")[0], gate))
+                await gate.wait()
+            return await fake(request)
+        return handler
+
+    gateway, client, _ = _setup(tmp_path, monkeypatch, accounts=accounts, wrap=wrap, limit=500.0)
+    if known:
+        now = time.time()
+        gateway._cpa_reads[("google", "m")] = SimpleNamespace(
+            accounts={k: {"primary": OfficialWindow("primary", "ok", 10.0, None, now)} for k in accounts},
+            fetched_at=now, complete_accounts=set(), disabled=set(), unavailable=set(),
+        )
+
+    async def run():
+        tasks = []
+
+        async def start():
+            task = asyncio.create_task(_call(gateway, session=f"live-{len(tasks)}"))
+            tasks.append(task)
+            account, gate = await asyncio.wait_for(entered.get(), 3)
+            return account, gate, task
+
+        try:
+            held = [await start() for _ in range(7)]
+            # 七条绑定 3/2/2，结束第一组的两条，实时负载变成 1/2/2。
+            light = held[-1][0]
+            group = [row for row in held if row[0] == light]
+            assert len(group) == 3
+            for _, gate, task in group[:2]:
+                gate.set()
+                assert (await task).status == 200
+            assert len(gateway._active_calls) == 5
+            assert (await start())[0] == light
+            assert len(gateway._active_calls) == 6
+        finally:
+            for gate in gates:
+                gate.set()
+            await asyncio.gather(*tasks)
+            await gateway.aclose()
+            await client.aclose()
+        assert not gateway._active_calls
 
     asyncio.run(run())
 

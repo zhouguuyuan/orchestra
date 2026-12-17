@@ -4,7 +4,7 @@ Preserves the account-level session semantics of ``orchestra/account_affinity.mj
 - 5% remaining quota bucketing (QUOTA_BUCKET = 0.05).
 - 6-hour active binding window (ACTIVE_BINDING_TTL_S = 21600.0).
 - Existing bindings never move ("新 session 才分流，老 session 不搬家").
-- Super prioritizes fewer active bindings; other roles keep quota-first ordering.
+- Super prioritizes fewer live calls, then fewer recent bindings; other roles keep quota-first ordering.
 - Failover when invalid, disabled, model not allowed, or known remaining_fraction <= 0
   (applies to existing bindings as well).
 - Short cooldown (<= 120s): returns wait_s without rebinding.
@@ -73,6 +73,7 @@ class AccountState:
     allowed: bool = True
     cooldown_until: float = 0.0
     last_used: float = 0.0
+    live_calls: int = 0
 
     def __post_init__(self) -> None:
         value = self.remaining_fraction
@@ -298,7 +299,7 @@ class CpaAccountAffinity:
           - Filters usable accounts (not excluded, not disabled, not invalid, allowed,
             known quota > 0 or unknown, not in cooldown).
           - Groups into 5% quota buckets (QUOTA_BUCKET = 0.05).
-          - Super ranks by fewest active bindings first, then highest bucket.
+          - Super ranks by live calls, then recent bindings, then highest bucket.
           - Chooses the highest bucket by default (unspecified), or the lowest
             bucket when ``prefer_low_quota`` is set (sub), so the fat accounts stay
             available for super; ties break by fewest active bindings (6h window),
@@ -469,9 +470,9 @@ class CpaAccountAffinity:
                 count = active_counts.get(prefix, 0)
                 last_used = float(state.last_used or 0.0)
 
-                # Super 先比有效绑定数，同数优先高余量；Sub 仍先选低余量档。
+                # Super 先比实时负载，再比近期绑定数和余量；Sub 仍先选低余量档。
                 bucket_rank = -bucket if prefer_low_quota else bucket
-                rank = (-count, bucket_rank) if prefer_few_bindings else (bucket_rank, -count)
+                rank = (-state.live_calls, -count, bucket_rank) if prefer_few_bindings else (bucket_rank, -count)
                 cand_tuple = (*rank, -last_used, -idx)
                 if best_tuple is None or cand_tuple > best_tuple:
                     best_tuple = cand_tuple
@@ -489,7 +490,7 @@ class CpaAccountAffinity:
             for idx, prefix, state in usable_entries:
                 count = active_counts.get(prefix, 0)
                 last_used = float(state.last_used or 0.0)
-                cand_tuple = (-count, -last_used, -idx)
+                cand_tuple = (-state.live_calls if prefer_few_bindings else 0, -count, -last_used, -idx)
                 if best_tuple is None or cand_tuple > best_tuple:
                     best_tuple = cand_tuple
                     best_candidate = (prefix, state)

@@ -44,12 +44,15 @@ def test_parse_inventory_uses_basename_and_skips_runtime_only():
     files = parse_inventory({"files": [
         {"name": "a.json", "provider": "codex"},
         {"id": "b.json", "type": "codex", "disabled": True},
+        {"id": "bad.json", "type": "codex", "status": "error", "unavailable": True},
         {"id": "runtime", "runtime_only": True},
     ]})
     assert [(f.filename, f.provider, f.disabled) for f in files] == [
         ("a.json", "codex", False),
         ("b.json", "codex", True),
+        ("bad.json", "codex", False),
     ]
+    assert files[-1].unavailable is True
 
 
 @pytest.mark.parametrize("name", ["../x.json", "a/b.json", "", None])
@@ -73,8 +76,10 @@ def test_eligible_requires_routable_prefix_and_respects_exclusions(tmp_path):
         CpaAuthFile("b.json", "codex", False),
         CpaAuthFile("unmaterialized.json", "codex", False),
         CpaAuthFile("off.json", "codex", True),
+        CpaAuthFile("bad.json", "codex", False, unavailable=True),
     ]
     _write_auth(auth, "off.json", prefix="c-off")
+    _write_auth(auth, "bad.json", prefix="c-bad")
     assert eligible_accounts(files, auth_dir=auth, provider="codex") == {
         "c-a": "a.json", "c-b": "b.json",
     }

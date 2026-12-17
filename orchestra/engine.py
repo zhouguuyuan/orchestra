@@ -1064,7 +1064,8 @@ class Gateway:
 
         失败只记到账号（AUTH 账号级、其余模型级，由 CpaAccountAffinity 负责），
         `Decision.provider` 不变 ⇒ 外层看到的仍是同一条腿。已知耗尽或长冷却直接换号；
-        短暂限流／服务故障可在同一绑定有界等待，冷却有效期内不逐请求复探。
+        普通短暂限流／服务故障可在同一绑定有界等待；容量削峰则本请求内直接换号，
+        不能在同一账号的短冷却内反复重撞。
         """
         spec = decision.provider
         cp = spec.cliproxy
@@ -1180,7 +1181,11 @@ class Gateway:
                     exc.error_class in {RATE_LIMIT, SERVER_ERROR}
                     and cooldown_until - time.time() <= SHORT_COOLDOWN_MAX_S
                 )
-                if not transient_wait:
+                # CAPACITY_SHED 表示该账号当前并发槽被上游削峰；即使 CPA 给出的
+                # 冷却很短，也不能在同一请求内等待后再次撞同一账号。外层路由已经
+                # 将这种失败定义为「本轮不可重撞」，这里必须把语义传递到账号层，
+                # 否则单个健康账号会连续等 15s 重试，最终把 429 误放大为 503。
+                if not transient_wait or exc.error_class == CAPACITY_SHED:
                     tried_prefixes.add(prefix)
                 failures += 1
                 if failures >= max_failures:

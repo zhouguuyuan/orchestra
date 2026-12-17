@@ -1090,6 +1090,47 @@ def test_sse_can_switch_accounts_before_first_byte(
     assert [c["prefix"] for c in fake.inference_calls] == ["alpha", "beta"]
 
 
+def test_capacity_shed_switches_accounts_without_rehitting_short_cooldown(
+    tmp_path, monkeypatch,
+):
+    """CPA 削峰必须在本请求内换号，而不是等待后再次撞同一账号。"""
+    monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
+    monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
+    cfg, accounts = _single(tmp_path)
+    fake = FakeCpa(accounts, {"gemini-3": {"alpha": 1.0, "beta": 0.5}})
+    fake.push(
+        "alpha",
+        httpx.Response(
+            503,
+            json={
+                "error": {
+                    "type": "session_capacity",
+                    "message": "Active session limit reached; model not started",
+                },
+            },
+        ),
+    )
+    fake.push("beta", "ok")
+    _clock, sleeps = _control_engine_clock(monkeypatch, time.time())
+
+    async def run():
+        gw, client = _gateway(cfg, tmp_path, fake)
+        try:
+            await gw.refresh_official_quota(now=time.time())
+            result = await gw.handle(
+                "anthropic", _body("s-capacity"), {"x-session-id": "s-capacity"},
+            )
+            assert result.status == 200
+            assert result.body["content"][0]["text"] == "ok"
+        finally:
+            await gw.aclose()
+            await client.aclose()
+
+    asyncio.run(run())
+    assert [c["prefix"] for c in fake.inference_calls] == ["alpha", "beta"]
+    assert sleeps == []
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("message", [
     'no auth available; upstream {"code":"refresh_token_invalidated"}',

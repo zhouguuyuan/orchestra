@@ -43,6 +43,7 @@ class CpaAuthFile:
     filename: str
     provider: str
     disabled: bool
+    unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,8 @@ def parse_inventory(payload: Any) -> list[CpaAuthFile]:
             filename=filename,
             provider=provider,
             disabled=item.get("disabled") is True,
+            unavailable=(item.get("unavailable") is True
+                         or item.get("status") == "error"),
         ))
     return out
 
@@ -177,7 +180,7 @@ def eligible_accounts(
     wanted = provider.casefold()
     accounts: dict[str, str] = {}
     for item in files:
-        if item.disabled:
+        if item.disabled or item.unavailable:
             continue
         if item.provider.casefold() != wanted:
             continue
@@ -197,7 +200,7 @@ def eligible_accounts(
 
 def usable_filenames(files: Iterable[CpaAuthFile]) -> set[str]:
     """CPA 仍然持有且未禁用的文件名集合（手工层的准入依据）。"""
-    return {item.filename for item in files if not item.disabled}
+    return {item.filename for item in files if not item.disabled and not item.unavailable}
 
 
 async def fetch_inventory(

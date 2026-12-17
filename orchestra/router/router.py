@@ -988,6 +988,17 @@ class Router:
             # 实时读数缺失/过期，或读数本身已达耗尽阈值 ⇒ 不得把它乐观改判成削峰。
             # quota exhausted = 本窗口内这个 provider 等于别人的 limit
             until = now + (retry_after_s if retry_after_s else 3600.0)
+            # CPA 的 QUOTA_EXHAUSTED 已在 `_invoke_cpa()` 按 prefix/model 记录，
+            # 此处只说明「本次 provider 内账号都失败」，不能把一个账号的 Retry-After
+            # 再投影成整条多账号 provider 的 breaker / `_quota_bans`。
+            # 账号池下一次选择由 CpaAccountAffinity 和官方逐账号读数负责。
+            if spec.cliproxy is not None:
+                log.warning(
+                    "CPA 账号池 %s 本次耗尽：保留账号级冷却，不设置 provider 额度封禁 "
+                    "（retry_after=%r）",
+                    spec.id, retry_after_s,
+                )
+                return
             # 只有**真的落了硬封**的额度耗尽才记进 `_quota_bans`（削峰已在上面的
             # capacity_shed 分支提前 return，不会走到这里）。
             if spec.usage is not None:

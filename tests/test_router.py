@@ -14,6 +14,7 @@ from orchestra.router.affinity import AffinityStore
 from orchestra.router.breaker import Breaker
 from orchestra.router.router import QUOTA_BLIND_COOLDOWN_S, NoProviderAvailable, Router
 from orchestra.types import (
+    CliproxySpec,
     GatewayRequest,
     ModelSpec,
     ProviderSpec,
@@ -533,6 +534,46 @@ def test_live_readout_overrides_the_upstream_quota_sentence(tmp_path):
         r.on_error(gem, "quota_exhausted", 7200.0, now=now)
     assert br._st["gem"]["opened_until"] == pytest.approx(now + CAPACITY_SHED_COOLDOWN_S)
     assert br.allow("gem", now + 2) is True, "削峰让路一秒后允许新探针"
+
+
+def test_multi_account_cpa_quota_failure_stays_at_account_scope(tmp_path):
+    """一个 CPA 账号耗尽不能把同组多账号 provider 封到 Retry-After。"""
+    spec = replace(
+        provider("cpa", windows=[W5H]),
+        cliproxy=CliproxySpec(
+            group="codex", accounts={"c-a": "a.json", "c-b": "b.json"}
+        ),
+    )
+    _cfg, _router, _ledger, _qm, _aff, breaker = build(
+        tmp_path, [spec], [("cpa", "m")]
+    )
+    now = 1_000_000.0
+
+    _router.on_error(spec, "quota_exhausted", retry_after_s=86400.0, now=now)
+
+    assert breaker.state("cpa", now) == "closed"
+    assert breaker._st["cpa"]["consecutive"] == 0
+    assert "cpa" not in _router._quota_bans
+    assert breaker.allow("cpa", now + 1.0) is True
+
+
+def test_non_cpa_quota_failure_keeps_retry_after_provider_cooldown(tmp_path):
+    """CPA 特例不能改变普通 provider 的精确 Retry-After 语义。"""
+    spec = replace(
+        provider("plain", windows=[W5H]),
+        usage=UsageEndpointSpec(
+            path="/usage", format="usage", window_map={"primary": "5h"}
+        ),
+    )
+    _cfg, router, _ledger, _qm, _aff, breaker = build(
+        tmp_path, [spec], [("plain", "m")]
+    )
+    now = 1_000_000.0
+
+    router.on_error(spec, "quota_exhausted", retry_after_s=42.0, now=now)
+
+    assert breaker._st["plain"]["opened_until"] == pytest.approx(now + 42.0)
+    assert router._quota_bans["plain"] == pytest.approx(now + 42.0)
 
 
 def test_live_readout_flag_absent_keeps_the_upstream_sentence(tmp_path):

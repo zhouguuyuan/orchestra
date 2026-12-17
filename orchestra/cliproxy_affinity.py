@@ -3,8 +3,8 @@
 Preserves the account-level session semantics of ``orchestra/account_affinity.mjs``:
 - 5% remaining quota bucketing (QUOTA_BUCKET = 0.05).
 - 6-hour active binding window (ACTIVE_BINDING_TTL_S = 21600.0).
-- Existing bindings never move ("Distribute new sessions only; retain existing session bindings").
-- New sessions pick within the highest remaining quota bucket by least active bindings.
+- Existing bindings never move.
+- Super prioritizes fewer active bindings; other roles keep quota-first ordering.
 - Failover when invalid, disabled, model not allowed, or known remaining_fraction <= 0
   (applies to existing bindings as well).
 - Short cooldown (<= 120s): returns wait_s without rebinding.
@@ -278,6 +278,7 @@ class CpaAccountAffinity:
         attempt: int = 0,
         excluded: Collection[str] | None = None,
         prefer_low_quota: bool = False,
+        prefer_few_bindings: bool = False,
     ) -> AccountChoice:
         """Select an account prefix for a session request.
 
@@ -297,7 +298,8 @@ class CpaAccountAffinity:
           - Filters usable accounts (not excluded, not disabled, not invalid, allowed,
             known quota > 0 or unknown, not in cooldown).
           - Groups into 5% quota buckets (QUOTA_BUCKET = 0.05).
-          - Chooses the highest bucket by default (super/unspecified), or the lowest
+          - Super ranks by fewest active bindings first, then highest bucket.
+          - Chooses the highest bucket by default (unspecified), or the lowest
             bucket when ``prefer_low_quota`` is set (sub), so the fat accounts stay
             available for super; ties break by fewest active bindings (6h window),
             then least recently used, then index in accounts mapping.
@@ -312,7 +314,7 @@ class CpaAccountAffinity:
         if not session_id:
             return self._choose_new(
                 group, model, accounts, now=now_val, excluded=excluded_set,
-                prefer_low_quota=prefer_low_quota,
+                prefer_low_quota=prefer_low_quota, prefer_few_bindings=prefer_few_bindings,
             )
 
         session_hash = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
@@ -358,7 +360,7 @@ class CpaAccountAffinity:
         # New session, or bound account requires failover / is excluded
         choice = self._choose_new(
             group, model, accounts, now=now_val, excluded=excluded_set,
-            prefer_low_quota=prefer_low_quota,
+            prefer_low_quota=prefer_low_quota, prefer_few_bindings=prefer_few_bindings,
         )
         if choice.prefix is not None:
             self._put(group, session_hash, choice.prefix, now_val)
@@ -424,6 +426,7 @@ class CpaAccountAffinity:
         now: float,
         excluded: frozenset[str] = frozenset(),
         prefer_low_quota: bool = False,
+        prefer_few_bindings: bool = False,
     ) -> AccountChoice:
         if not accounts:
             return AccountChoice(prefix=None, wait_s=0.0, unknown=False)
@@ -466,13 +469,10 @@ class CpaAccountAffinity:
                 count = active_counts.get(prefix, 0)
                 last_used = float(state.last_used or 0.0)
 
-                # Sorting criteria:
-                #1. Quota tier: super, the default, selects the highest tier; sub selects the lowest available.
-                #2. Fewer active bindings.
-                #3. Least recently used.
-                #4. Order in the accounts mapping.
+                # Super ranks by active bindings first; Sub still ranks by lowest quota bucket first.
                 bucket_rank = -bucket if prefer_low_quota else bucket
-                cand_tuple = (bucket_rank, -count, -last_used, -idx)
+                rank = (-count, bucket_rank) if prefer_few_bindings else (bucket_rank, -count)
+                cand_tuple = (*rank, -last_used, -idx)
                 if best_tuple is None or cand_tuple > best_tuple:
                     best_tuple = cand_tuple
                     best_candidate = (prefix, state)

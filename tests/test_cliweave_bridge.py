@@ -27,7 +27,8 @@ for line in sys.stdin:
  elif method=='account/read': reply(i,{'account':{'type':'chatgpt'},'requiresOpenaiAuth':True})
  elif method=='config/read': reply(i,{'config':{'mcp_servers':{}}})
  elif method=='thread/start':
-  assert p['ephemeral'] and p['sandbox']=='read-only' and p['approvalPolicy']=='never'
+  assert p['ephemeral'] and p['sandbox']=='workspace-write' and p['approvalPolicy']=='never'
+  assert p['environments'] == [] and p['dynamicTools'][0]['type'] == 'function'
   assert p['dynamicTools'][0]['name']=='t0'
   reply(i,{'thread':{'id':'fixture-thread'},'model':'served-fixture'})
  elif method=='turn/start':
@@ -73,6 +74,11 @@ def test_codex_host_injection_tool_roundtrip_and_provider_identity(tmp_path, mon
     class Session(CodexSession):
         def command(self, *args):
             assert args == ('app-server', '--listen', 'stdio://')
+            restrictions = dict(option.split('=', 1) for option in self.overrides)
+            for key in ('features.shell_tool', 'features.unified_exec', 'features.apply_patch_freeform',
+                        'features.multi_agent', 'sandbox_workspace_write.network_access'):
+                assert restrictions[key] == 'false'
+            assert restrictions['sandbox_workspace_write.writable_roots'] == '[]'
             return [sys.executable, str(script)]
     def prepare(channel, cwd, model):
         prepared.append((channel, model))

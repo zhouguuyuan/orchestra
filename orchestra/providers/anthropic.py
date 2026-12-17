@@ -20,7 +20,7 @@ class AnthropicAdapter(ProviderAdapter):
         if not self.spec.supports_inline_tool_additions:
             body = lower_inline_tool_additions(body)
         if self.spec.thinking_echo_required:
-            body = repair_thinking_history(body)
+            body = repair_thinking_history(_clean_references(body))
         return super().prepare(body, model, stream, session_id, query)
 
     def auth_headers(self) -> dict[str, str]:
@@ -68,6 +68,42 @@ class AnthropicAdapter(ProviderAdapter):
 _THINKING_PLACEHOLDER = {"type": "thinking", "thinking": "", "signature": ""}
 
 
+def _clean_references(body: dict) -> dict:
+    # 在工具定义提升后检查最终目录。不要递归修改工具参数或删除配对的结果。
+    names = {t["name"] for t in body.get("tools") or []
+             if isinstance(t, dict) and isinstance(t.get("name"), str)}
+
+    def clean(blocks):
+        result = []
+        for block in blocks:
+            if isinstance(block, dict):
+                kind = block.get("type")
+                ref = block.get("tool") if kind == "tool_addition" else block
+                if isinstance(ref, dict) and ref.get("type") == "tool_reference":
+                    name = ref.get("name" if kind == "tool_addition" else "tool_name")
+                    if not isinstance(name, str) or name not in names:
+                        continue
+                if kind == "tool_result" and isinstance(block.get("content"), list) and block["content"]:
+                    block = {**block, "content": clean(block["content"]) or ""}
+            result.append(block)
+        return result
+
+    out = dict(body)
+    if isinstance(body.get("system"), list):
+        out["system"] = clean(body["system"])
+    if isinstance(body.get("messages"), list):
+        messages = []
+        for message in body["messages"]:
+            if isinstance(message, dict) and isinstance(message.get("content"), list) and message["content"]:
+                content = clean(message["content"])
+                if not content:
+                    continue
+                message = {**message, "content": content}
+            messages.append(message)
+        out["messages"] = messages
+    return out
+
+
 def repair_thinking_history(body: dict) -> dict:
     """Add missing historical thinking placeholders only for upstreams requiring replayed thinking blocks.
 
@@ -100,7 +136,7 @@ def repair_thinking_history(body: dict) -> dict:
     # requires replayed thinking blocks and returns the same400 otherwise. Only explicit disabled exempts it.
     # The old enabled-only criterion caused repeated400 after switching routes when clients omitted thinking.
     thinking_type = thinking.get("type") if isinstance(thinking, dict) else None
-    if thinking_type in (None, "enabled"):
+    if thinking_type in (None, "enabled", "adaptive"):
         last_idx = len(raw_messages) - 1
         for i, m in enumerate(raw_messages):
             if i >= last_idx:

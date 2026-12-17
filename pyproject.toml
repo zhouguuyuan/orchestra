@@ -16,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "build>=1.2"]
 praxismesh = ["praxismesh[plugins]>=2.0.0a1,<3"]
-native = ["cliweave @ git+https://github.com/zhouguuyuan/cliweave.git@298b05b3730ff6132e355882f55bb00086eef874"]
+native = ["cliweave @ git+https://github.com/zhouguuyuan/cliweave.git@494fdacbcbb4fc117700abdf17853ba51785a7dc"]
 
 [project.urls]
 Source = "https://github.com/zhouguuyuan/orchestra"

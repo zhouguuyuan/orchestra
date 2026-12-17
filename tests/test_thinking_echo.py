@@ -192,7 +192,7 @@ def test_config_rejects_non_bool_flag():
         "thinking_echo_required": "yes",
         "models": {"deepseek-flash": {}},
     }
-    with pytest.raises(ConfigError, match="thinking_echo_required 必须是布尔值"):
+    with pytest.raises(ConfigError, match=r"thinking_echo_required (?:必须是布尔值|must be a boolean)$"):
         _parse_provider("ds", raw)
 
 

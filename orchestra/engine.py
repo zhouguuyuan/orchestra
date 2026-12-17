@@ -973,9 +973,12 @@ class Gateway:
                 if exc.error_class not in _RESCUE_CLASSES:
                     no_retry.add(decision.provider.id)
                 attempts.append(_attempt_reason(decision.provider.id, exc))
-                self.router.on_error(
-                    decision.provider, exc.error_class, exc.retry_after_s
-                )
+                # CPA 的单账号失败已在账号亲和层记录；即使账号池最终耗尽，
+                # 也不能把该账号的 Retry-After / breaker 语义提升到整个 provider。
+                if not exc.account_scoped:
+                    self.router.on_error(
+                        decision.provider, exc.error_class, exc.retry_after_s
+                    )
                 if exc.error_class == AUTH:
                     # 鉴权失败单列：它不计入熔断（换 key 才行），最容易被静默吞掉 ——
                     # 一次「谁都没报错、请求全 401」的事故就是这么来的。
@@ -1127,6 +1130,7 @@ class Gateway:
                             "按本请求不可用换下一条腿",
                             status=429,
                             diagnostic_code="local_account_cooldown", source="gateway",
+                            account_scoped=True,
                         )
                     await asyncio.sleep(choice.wait_s)
                     continue
@@ -1141,6 +1145,7 @@ class Gateway:
                     f"{spec.id}: 没有可用 CPA 账号（禁用、耗尽或模型不可用）",
                     status=401 if auth_blocked else 429,
                     diagnostic_code="local_account_cooldown", source="gateway",
+                    account_scoped=True,
                 )
 
             prefix = choice.prefix
@@ -1164,6 +1169,7 @@ class Gateway:
                 # 换号只会把同一把错误 key 重试 N 次，还可能污染账号冷却。
                 if exc.reason in _CPA_NO_ACCOUNT_FAILOVER:
                     raise
+                exc.account_scoped = True
                 last_exc = exc
                 # 请求截止只限制本次等待，不改变上游真实的账户恢复时间。
                 cooldown_until = affinity.note_failure(
@@ -2146,7 +2152,8 @@ class _Retryable(Exception):
 
     def __init__(self, reason: str, error_class: str, retry_after_s: float | None,
                  detail: str = "", status: int = 502, *,
-                 diagnostic_code: str | None = None, source: str | None = None) -> None:
+                 diagnostic_code: str | None = None, source: str | None = None,
+                 account_scoped: bool = False) -> None:
         super().__init__(detail or reason)
         self.reason = reason
         self.error_class = error_class
@@ -2154,6 +2161,7 @@ class _Retryable(Exception):
         self.status = status
         self.diagnostic_code = diagnostic_code
         self.source = source
+        self.account_scoped = account_scoped
 
 
 class _Fatal(Exception):

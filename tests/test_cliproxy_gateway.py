@@ -395,12 +395,56 @@ def test_first_account_auth_or_long_rate_limit_switches_account_not_payg(
             assert result.status == 200
             assert result.provider_id == "cpa"  # 仍在同一 provider 内换号
             assert gw.ledger.stats() == {"charges": 1, "open_reservations": 0}
+            assert gw.router.breaker.state("cpa", time.time()) == "closed"
+            assert "cpa" not in gw.router._quota_bans
         finally:
             await gw.aclose()
             await client.aclose()
 
     asyncio.run(run())
     assert [c["prefix"] for c in fake.inference_calls] == ["alpha", "beta"]
+
+
+@pytest.mark.parametrize("retry_after", ["300", "86400"])
+def test_all_cpa_accounts_quota_failure_does_not_ban_provider(
+    tmp_path, monkeypatch, retry_after,
+):
+    """即使全部 CPA 账号耗尽，长 Retry-After 也只留在账号冷却层。"""
+    monkeypatch.setenv("FAKE_MANAGEMENT_KEY", MANAGEMENT_KEY)
+    monkeypatch.setenv("FAKE_INFERENCE_KEY", INFERENCE_KEY)
+    cfg, accounts = _single(tmp_path)
+    fake = FakeCpa(accounts, {"gemini-3": {"alpha": 1.0, "beta": 1.0}})
+    quota_error = httpx.Response(
+        429,
+        headers={"retry-after": retry_after},
+        json={"error": {"type": "insufficient_quota", "message": "quota exceeded"}},
+    )
+    for prefix in accounts:
+        fake.push(prefix, quota_error)
+
+    async def run():
+        gw, client = _gateway(cfg, tmp_path, fake, max_attempts=1)
+        try:
+            await gw.refresh_official_quota(now=time.time())
+            with pytest.raises(engine.GatewayError) as caught:
+                await gw.handle(
+                    "anthropic", _body("s-all-quota"), {"x-session-id": "s-all-quota"}
+                )
+            assert caught.value.status == 429
+            assert caught.value.code == "quota_exhausted"
+            assert gw.router.breaker.state("cpa", time.time()) == "closed"
+            assert "cpa" not in gw.router._quota_bans
+            now = time.time()
+            assert all(
+                gw._cpa_affinity._cooldown_until("google", prefix, "gemini-3") > now
+                for prefix in accounts
+            )
+        finally:
+            await gw.aclose()
+            await client.aclose()
+
+    asyncio.run(run())
+    assert sorted(c["prefix"] for c in fake.inference_calls) == ["alpha", "beta"]
 
 
 def test_short_cooldown_waits_on_same_binding(tmp_path, monkeypatch):
@@ -668,9 +712,9 @@ def test_pure_local_cooldown_has_structured_http_diagnostic(
             assert exc.diagnostic_code == "local_account_cooldown"
             assert exc.source == "gateway"
             assert exc.upstream_attempted is False
-            assert len(errors) == 1
-            assert errors[0][0] == "quota_exhausted"
-            assert errors[0][1] == pytest.approx(60.0, abs=0.5)
+            assert errors == []
+            assert gw.router.breaker.state("cpa", time.time()) == "closed"
+            assert "cpa" not in gw.router._quota_bans
         finally:
             await gw.aclose()
             await client.aclose()

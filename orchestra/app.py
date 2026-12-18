@@ -578,7 +578,7 @@ def create_app(
             )
             # 对外呈现与内部控制分类分离；仅接受引擎证明的纯本地等待超时。
             local_cooldown = (
-                exc.status == 429 and exc.code == "quota_exhausted"
+                exc.status == 429 and exc.code == "account_unavailable"
                 and exc.diagnostic_code == "local_account_cooldown"
                 and exc.source == "gateway" and exc.upstream_attempted is False
             )

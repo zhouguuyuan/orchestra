@@ -340,6 +340,24 @@ def test_note_failure_without_cap_keeps_original_defaults(temp_db_path, error_cl
         affinity.close()
 
 
+def test_account_auth_cooldown_wins_equal_model_quota_cooldown(temp_db_path):
+    affinity = CpaAccountAffinity(temp_db_path)
+    try:
+        now = 1000.0
+        affinity.note_failure(
+            "google", "alpha", "gemini-3", "quota_exhausted", 100.0, now=now,
+        )
+        affinity.note_failure(
+            "google", "alpha", "gemini-3", "auth", 100.0, now=now,
+        )
+        states = {"alpha": AccountState(remaining_fraction=1.0)}
+        choice = affinity.select("session", "google", "gemini-3", states, now=now)
+        assert choice.prefix is None
+        assert not choice.all_accounts_exhausted
+    finally:
+        affinity.close()
+
+
 @pytest.mark.parametrize("cap", [None, 0, -1, float("nan"), float("inf"), True, "180"])
 def test_note_failure_ignores_invalid_cooldown_cap(temp_db_path, cap):
     affinity = CpaAccountAffinity(temp_db_path)

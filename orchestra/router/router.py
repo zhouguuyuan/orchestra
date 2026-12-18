@@ -392,6 +392,14 @@ class Router:
         quota_exhausted = bool(quota_candidates) and all(
             quota_rejection(why) for why in quota_candidates
         )
+        # `req.quota_exhausted` 只代表真实上游额度耗尽；CPA 账号在进入
+        # `account_unavailable` 前已全部由此集合确认时，不能再被本地冷却理由覆盖。
+        cpa_quota_only = bool(req.quota_exhausted) and all(
+            any(spec.id == provider_id and spec.is_plan for spec, _ in cands)
+            for provider_id in req.quota_exhausted
+        )
+        if cpa_quota_only:
+            quota_exhausted = True
         transient_plan_failure = (
             bool(blocked)
             or bool(self.transient_cooldowns(req.model_alias, now))

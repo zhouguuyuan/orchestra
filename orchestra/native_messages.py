@@ -475,7 +475,7 @@ class NativeMessages:
     async def http_target(self, key, session, protocol, body, headers, query, request_id, request_context):
         """HTTP 后继复用会话级路由绑定；执行对象仍只保留到工具轮结束。"""
         from .core.stream import SSESplitter
-        from .engine import GatewayError
+        from .engine import GatewayError, _StreamFailure, _TRANSPORT_ERRORS
 
         if session.lock.locked():
             raise GatewayError(409, "native_session_busy", "同一完整池会话已有在途请求")
@@ -517,7 +517,8 @@ class NativeMessages:
             # 仅本地未选出渠道且确实未发出 HTTP 时，保留已匹配的续接 ID。
             # 由客户端重试，仍须匹配同一会话和完整集合；未知发送状态不可重放。
             await finish(bool(session.pending) and isinstance(exc, GatewayError)
-                         and exc.code == "no_provider_available" and exc.upstream_attempted is False)
+                         and exc.code in {"no_provider_available", "account_unavailable"}
+                         and exc.upstream_attempted is False)
             raise
 
         choice = body.get("tool_choice", {"type": "auto"})
@@ -587,7 +588,13 @@ class NativeMessages:
                     yield chunk
                 for data in splitter.flush():
                     await inspect(data)
-            except (GatewayError, ValueError, TypeError, OSError, RuntimeError, TimeoutError) as exc:
+            except (ValueError, TypeError, RuntimeError, *_TRANSPORT_ERRORS) as exc:
+                stage = (exc.stage if isinstance(exc, _StreamFailure) else
+                         "transport" if isinstance(exc, _TRANSPORT_ERRORS) else
+                         "tool_validation" if isinstance(exc, GatewayError) else "stream")
+                logging.getLogger(__name__).warning(
+                    "native_http_stream_failed request_id=%s stage=%s exception=%s error_frame=%s; no replay",
+                    request_id, stage, type(exc.__cause__ or exc).__name__, upstream_error)
                 # HTTP 头已发出后不能再抛成 ASGI 断流；保留已转发的上游 error，
                 # 没有 error 帧时补一个失败帧，不伪造 message_stop 或重新请求。
                 if not upstream_error:
@@ -596,8 +603,6 @@ class NativeMessages:
                             code=getattr(exc, "code", "upstream_stream_failed"),
                             text="HTTP 后继流中断；本回合未重放，请检查上游状态")):
                         yield frame
-                logging.getLogger(__name__).warning(
-                    "native_http_stream_failed request_id=%s; no replay", request_id)
             finally:
                 try:
                     await upstream.aclose()

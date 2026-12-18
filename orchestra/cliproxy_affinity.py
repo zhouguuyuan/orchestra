@@ -97,6 +97,10 @@ class AccountChoice:
     prefix: str | None
     wait_s: float = 0.0
     unknown: bool = False
+    # True only when every structurally valid account has explicit quota evidence.
+    # Temporary capacity/rate-limit cooldowns and unknown/model-unavailable accounts
+    # deliberately keep this false so the caller cannot open a paid fallback.
+    all_accounts_exhausted: bool = False
 
     def __iter__(self):
         yield self.prefix
@@ -118,6 +122,11 @@ class CpaAccountAffinity:
         self._init_db()
         # (group, prefix, model) -> cooldown_until. model=None means account-wide (AUTH only).
         self._cooldowns: dict[tuple[str, str, str | None], float] = {}
+        # Keep the structured producer of each in-memory cooldown next to its
+        # timestamp.  A timestamp alone cannot distinguish quota exhaustion from
+        # temporary capacity shedding when the selector has to fail over without
+        # sending another upstream request.
+        self._cooldown_classes: dict[tuple[str, str, str | None], str] = {}
 
     def _ensure_storage(self, path: Path) -> None:
         parent = path.parent
@@ -259,6 +268,62 @@ class CpaAccountAffinity:
         account_until = self._cooldowns.get((group, prefix, None), 0.0)
         return max(model_until, account_until)
 
+    def _cooldown_class(
+        self, group: str, prefix: str, model: str, *, now: float | None = None,
+    ) -> str | None:
+        """Return the class that produced the currently effective cooldown."""
+        model_key = (group, prefix, model)
+        account_key = (group, prefix, None)
+        model_until = self._cooldowns.get(model_key, 0.0)
+        account_until = self._cooldowns.get(account_key, 0.0)
+        if now is not None:
+            if model_until <= now:
+                model_until = 0.0
+            if account_until <= now:
+                account_until = 0.0
+        # An account-wide AUTH cooldown wins ties with a model cooldown.  It is
+        # the stricter explanation and must never be downgraded to quota evidence.
+        if account_until > 0.0 and account_until >= model_until:
+            return self._cooldown_classes.get(account_key)
+        if model_until > 0.0:
+            return self._cooldown_classes.get(model_key)
+        return None
+
+    def _all_accounts_exhausted(
+        self,
+        group: str,
+        model: str,
+        accounts: Mapping[str, AccountState],
+        now: float,
+    ) -> bool:
+        """Prove that no structurally valid account has a non-quota explanation.
+
+        This is deliberately stricter than ``all accounts are cooling``.  A
+        capacity/rate-limit cooldown, unknown quota, or model-unavailable account
+        is not evidence that the Plan is exhausted and must keep PAYG closed.
+        """
+        considered = 0
+        for prefix, state in accounts.items():
+            if state.disabled or state.invalid:
+                continue
+            # Official exhausted readouts set both remaining_fraction=0 and
+            # allowed=False.  Consume the explicit quota evidence before the
+            # generic model-unavailable check; otherwise known pool exhaustion
+            # is silently downgraded to an unknown account failure.
+            if state.remaining_fraction is not None and state.remaining_fraction <= 0.0:
+                considered += 1
+                continue
+            if not state.allowed:
+                return False
+            considered += 1
+            until = max(state.cooldown_until, self._cooldown_until(group, prefix, model))
+            if (
+                until <= now
+                or self._cooldown_class(group, prefix, model, now=now) != QUOTA_EXHAUSTED
+            ):
+                return False
+        return considered > 0
+
     @staticmethod
     def _is_structurally_usable(state: AccountState) -> bool:
         return (
@@ -355,6 +420,9 @@ class CpaAccountAffinity:
                         prefix=None,
                         wait_s=delay,
                         unknown=(state.remaining_fraction is None),
+                        all_accounts_exhausted=self._all_accounts_exhausted(
+                            group, model, accounts, now_val,
+                        ),
                     )
                 # Long cooldown (> 120s): skip without probing and fail over below.
 
@@ -449,9 +517,22 @@ class CpaAccountAffinity:
                 usable_entries.append((idx, prefix, state))
 
         if not usable_entries:
+            all_exhausted = self._all_accounts_exhausted(
+                group, model, accounts, now,
+            )
             if cooling_delays:
-                return AccountChoice(prefix=None, wait_s=min(cooling_delays), unknown=False)
-            return AccountChoice(prefix=None, wait_s=0.0, unknown=False)
+                return AccountChoice(
+                    prefix=None,
+                    wait_s=min(cooling_delays),
+                    unknown=False,
+                    all_accounts_exhausted=all_exhausted,
+                )
+            return AccountChoice(
+                prefix=None,
+                wait_s=0.0,
+                unknown=False,
+                all_accounts_exhausted=all_exhausted,
+            )
 
         active_counts = self.get_active_counts(group, now=now)
 
@@ -554,6 +635,7 @@ class CpaAccountAffinity:
         # 其余错误（尤其 model 额度/容量）绝不能变成全账号禁令。
         key = (group, prefix, None) if error_class == AUTH else (group, prefix, model)
         self._cooldowns[key] = cooldown_until
+        self._cooldown_classes[key] = error_class
         return cooldown_until
 
     def note_success(self, group: str, prefix: str, model: str | None = None) -> None:
@@ -564,10 +646,13 @@ class CpaAccountAffinity:
         account is cleared, including an account-wide AUTH cooldown.
         """
         if model is not None:
-            self._cooldowns.pop((group, prefix, model), None)
+            key = (group, prefix, model)
+            self._cooldowns.pop(key, None)
+            self._cooldown_classes.pop(key, None)
             return
         for key in [k for k in self._cooldowns if k[0] == group and k[1] == prefix]:
             del self._cooldowns[key]
+            self._cooldown_classes.pop(key, None)
 
     def import_legacy_bindings(
         self,

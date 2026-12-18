@@ -91,7 +91,7 @@ def test_invalid_tool_turn_never_parks_or_leaks_a_session(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("terminal", [b'', b'data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}\n\n'])
-def test_truncated_http_tool_stream_cannot_leave_pending_calls(tmp_path, monkeypatch, terminal):
+def test_truncated_http_tool_stream_cannot_leave_pending_calls(tmp_path, monkeypatch, terminal, caplog):
     async def check():
         gw = make_app(tmp_path, monkeypatch).state.gateway
         gw.native_messages.cooldowns["official"] = time.time() + 3600
@@ -110,7 +110,10 @@ def test_truncated_http_tool_stream_cannot_leave_pending_calls(tmp_path, monkeyp
             result = await gw.handle("anthropic", body(True))
             output = b"".join([chunk async for chunk in result.stream])
             assert b'"error"' in output and b'message_stop' not in output
+            expected = 'upstream_error' if terminal else 'missing_terminal'
+            assert f'stage={expected}' in caplog.text
             assert not gw.native_messages.sessions
+            assert gw.ledger.stats()['open_reservations'] == 0
         finally:
             await gw.aclose()
     asyncio.run(check())

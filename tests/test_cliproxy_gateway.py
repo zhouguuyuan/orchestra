@@ -703,12 +703,12 @@ def test_pure_local_cooldown_has_structured_http_diagnostic(
         monkeypatch.setattr(gw.router, "on_error", on_error)
         _cool_accounts(gw)
         try:
-            # 先验证引擎控制分类未改，再用全新的网关状态验证 HTTP 呈现。
+            # 本地等待不产生额度耗尽证据；再用全新的网关状态验证 HTTP 呈现。
             with pytest.raises(engine.GatewayError) as caught:
                 await gw.handle(protocol, _body(stream=stream), {})
             exc = caught.value
             assert exc.status == 429
-            assert exc.code == "quota_exhausted"
+            assert exc.code == "account_unavailable"
             assert exc.diagnostic_code == "local_account_cooldown"
             assert exc.source == "gateway"
             assert exc.upstream_attempted is False
@@ -1090,6 +1090,60 @@ def test_sse_can_switch_accounts_before_first_byte(
     assert [c["prefix"] for c in fake.inference_calls] == ["alpha", "beta"]
 
 
+@pytest.mark.parametrize('empty', [True, False])
+@pytest.mark.parametrize('order', [('shed', 'bad', 'cpa'), ('cpa', 'shed', 'bad'), ('bad', 'cpa', 'shed')])
+def test_mixed_failures_preserve_capacity_without_false_plan_exhaustion(tmp_path, monkeypatch, order, empty):
+    monkeypatch.setenv('FAKE_INFERENCE_KEY', INFERENCE_KEY)
+    providers = {}
+    for tier, name in enumerate(order, 1):
+        if name == 'cpa':
+            spec = _provider(name, 'gemini-3', _accounts(), tier=tier, timeout_s=5)
+        else:
+            spec = _provider(name, 'gemini-3', {}, tier=tier, usage=None, windows=[])
+            spec.pop('cliproxy')
+        providers[name] = spec
+    cfg = _load_cfg(tmp_path, providers, {'smart': [f'{name}/gemini-3' for name in order]})
+
+    async def run():
+        gw, client = _gateway(cfg, tmp_path, lambda req: pytest.fail("unexpected upstream"), max_attempts=1, retry_backoff_s=0)
+        if empty:
+            monkeypatch.setattr(gw, "_cpa_states", lambda *args: {})
+        else:
+            _cool_accounts(gw)
+        invoke = gw._invoke
+        attempts = []
+        selected = []
+        select = gw.router.select
+
+        def observe(req):
+            selected.append(req.quota_exhausted)
+            return select(req)
+
+        async def fail(decision, protocol, body, req):
+            name = decision.provider.id
+            attempts.append(name)
+            if name == 'cpa':
+                return await invoke(decision, protocol, body, req)
+            req.diagnostics.upstream_attempted = True
+            code = 'capacity_shed' if name == 'shed' else 'invalid_request'
+            raise engine._Retryable(code, code, None, code, status=429 if name == 'shed' else 400)
+
+        monkeypatch.setattr(gw.router, 'select', observe)
+        monkeypatch.setattr(gw, '_invoke', fail)
+        try:
+            with pytest.raises(engine.GatewayError) as caught:
+                await gw.handle('anthropic', _body(), {})
+            assert tuple(attempts) == order
+            assert not any(selected)
+            assert (caught.value.status, caught.value.code) == (429, 'capacity_shed')
+            assert caught.value.retry_after_s == engine.CAPACITY_SHED_RETRY_AFTER_S
+            assert caught.value.diagnostic_code is None
+        finally:
+            await gw.aclose()
+            await client.aclose()
+    asyncio.run(run())
+
+
 def test_capacity_shed_switches_accounts_without_rehitting_short_cooldown(
     tmp_path, monkeypatch,
 ):
@@ -1229,9 +1283,14 @@ def test_sse_after_first_byte_never_replays_on_another_account(tmp_path, monkeyp
                 "anthropic", _body("s-mid", stream=True), {"x-session-id": "s-mid"}
             )
             assert result.stream is not None
-            with pytest.raises(RuntimeError, match="不再切换"):
+            with pytest.raises(RuntimeError, match="不再切换") as caught:
                 async for _ in result.stream:
                     pass
+            assert caught.value.stage == 'transport'
+            assert not gw._active_calls
+            assert gw._cpa_affinity._cooldown_until('google', 'alpha', 'gemini-3') > time.time()
+            assert gw._cpa_affinity._cooldown_until('google', 'beta', 'gemini-3') == 0
+            assert gw.router.breaker.state('cpa', time.time()) == 'closed'
             assert gw.ledger.stats() == {"charges": 1, "open_reservations": 0}
         finally:
             await gw.aclose()

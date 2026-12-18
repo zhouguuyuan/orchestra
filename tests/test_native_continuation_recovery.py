@@ -3,6 +3,7 @@ import asyncio
 import copy
 import json
 
+import httpx
 import pytest
 
 from orchestra.engine import EngineResult, GatewayError
@@ -72,8 +73,9 @@ def test_http_tool_continuation_survives_mutable_request_prefix(native_app, monk
 
 
 @pytest.mark.parametrize("code,attempted", [("no_provider_available", True), ("no_provider_available", None),
-                                           ("permission_denied", False)])
-def test_failed_http_continuation_does_not_park_on_uncertain_send_or_denial(native_app, monkeypatch, code, attempted):
+                                           ("permission_denied", False), ("account_unavailable", False),
+                                           ("account_unavailable", True), ("account_unavailable", None)])
+def test_http_continuation_only_parks_on_confirmed_unsent_route_failure(native_app, monkeypatch, code, attempted):
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
     monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
@@ -83,7 +85,8 @@ def test_failed_http_continuation_does_not_park_on_uncertain_send_or_denial(nati
         if body["model"] == "agentos-subordinate":
             return await original(protocol, body, *args, **kwargs)
         if len(body["messages"]) > 1:
-            raise GatewayError(403 if code == "permission_denied" else 503, code, "拒绝", upstream_attempted=attempted)
+            status = {"permission_denied": 403, "account_unavailable": 429}.get(code, 503)
+            raise GatewayError(status, code, "拒绝", upstream_attempted=attempted)
         return EngineResult(status=200, body={"stop_reason": "tool_use", "content": [
             {"type": "tool_use", "id": "pending", "name": "Read", "input": {}}]})
 
@@ -96,14 +99,19 @@ def test_failed_http_continuation_does_not_park_on_uncertain_send_or_denial(nati
             with pytest.raises(GatewayError) as error:
                 await gw.handle("anthropic", follow)
             assert error.value.code == code
-            assert not gw.native_messages.sessions
+            if code == "account_unavailable" and attempted is False:
+                session, = gw.native_messages.sessions.values()
+                assert session.pending == {"pending"} and not session.lock.locked()
+            else:
+                assert not gw.native_messages.sessions
         finally:
             await gw.aclose()
     asyncio.run(check())
 
 
 @pytest.mark.parametrize("has_error_frame", [False, True])
-def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app, monkeypatch, has_error_frame):
+@pytest.mark.parametrize('failure', [RuntimeError, TimeoutError, httpx.RemoteProtocolError])
+def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app, monkeypatch, has_error_frame, failure, caplog):
     gw = native_app.state.gateway
     gw.cfg.external_sub = None
     monkeypatch.setattr(gw.router, "message_admission", lambda *args: (True, "test"))
@@ -121,7 +129,7 @@ def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app,
                 yield b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}\n\n'
                 if has_error_frame:
                     yield b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}\n\n'
-                raise RuntimeError("upstream failed with sensitive internal detail")
+                raise failure("upstream failed with sensitive internal detail")
             finally:
                 closed.append(True)
         return EngineResult(status=200, stream=frames())
@@ -136,7 +144,8 @@ def test_http_successor_stream_failure_emits_one_error_and_cleans_up(native_app,
             assert "partial" in text
             assert text.count("event: error") == 1
             assert "message_stop" not in text
-            assert "sensitive internal detail" not in text
+            assert "sensitive internal detail" not in text + caplog.text
+            assert f"exception={failure.__name__}" in caplog.text
             assert len(calls) == 1 and closed == [True]
             assert not gw.native_messages.sessions
         finally:

@@ -54,6 +54,7 @@ from .quota.collectors import (
     TIMEOUT,
     UNKNOWN,
     AUTH,
+    REGION_BLOCKED,
     CAPACITY_SHED,
     classify_error,
     header_usage,
@@ -109,6 +110,14 @@ _TRANSPORT_ERRORS = (
     anyio.BrokenResourceError,
     anyio.ClosedResourceError,
 )
+
+
+class _StreamFailure(RuntimeError):
+    """已锁定的流失败；只在内部传递固定分类，不记录原始上游内容。"""
+
+    def __init__(self, stage: str, message: str):
+        super().__init__(message)
+        self.stage = stage
 
 
 class GatewayError(RuntimeError):
@@ -834,6 +843,9 @@ class Gateway:
         failed_class: dict[str, str] = {}
         upstream_retryable_classes: set[str] = set()
         quota_exhausted: set[str] = set()
+        # 当前请求只要出现真实 capacity shed，付费下沉必须保持关闭；
+        # 这条证据优先于此前缓存的 Plan quota 状态，避免混合失败顺序改变计费决策。
+        capacity_seen = False
         last_status, last_class = 502, "upstream_failed"
         # 鉴权失败要**压过**后来的瞬时失败作为最终状态码：它是唯一需要人动手换 key 的一类，
         # 报成 500/502 会把排查方向带到「网络/上游抖动」上去。救援成功后照样回 200，
@@ -848,19 +860,25 @@ class Gateway:
             # 一条腿的账号失败不能把另一条腿的真实 429 变成整个别名的
             # 403 /login。保留逐腿鉴权告警，但让客户端按实际可重试失败退避。
             # 只有 5xx + AUTH 时仍保留原有鉴权优先，避免掩盖坏凭据。
-            if code == AUTH:
-                for retryable_class in (CAPACITY_SHED, RATE_LIMIT, QUOTA_EXHAUSTED):
-                    if retryable_class in upstream_retryable_classes:
-                        status, code = 429, retryable_class
-                        if code == CAPACITY_SHED:
-                            retry_after_s = CAPACITY_SHED_RETRY_AFTER_S
-                        break
+            # 有可重试的真实削峰时，不能由最后一条腿的参数错误或本地冷却决定结果。
+            if CAPACITY_SHED in upstream_retryable_classes:
+                status, code, retry_after_s = 429, CAPACITY_SHED, CAPACITY_SHED_RETRY_AFTER_S
+            elif RATE_LIMIT in upstream_retryable_classes and code in (
+                AUTH, QUOTA_EXHAUSTED, "account_unavailable", "invalid_request",
+            ):
+                status, code = 429, RATE_LIMIT
+            elif code == AUTH and QUOTA_EXHAUSTED in upstream_retryable_classes:
+                status, code = 429, QUOTA_EXHAUSTED
+            elif code in (QUOTA_EXHAUSTED, "account_unavailable") and "invalid_request" in upstream_retryable_classes:
+                status, code = 400, "invalid_request"
+            elif code == QUOTA_EXHAUSTED and "account_unavailable" in failed_class.values():
+                status, code = 429, "account_unavailable"
             # 只信结构化来源与发送事实，绝不从上游/用户可控文本推断本地冷却。
             # 曾经发送过任何一条腿（含连接失败/SSE 首包前失败）都不能宣称未尝试上游。
             local_cooldown = (
                 not req.diagnostics.upstream_attempted
                 and auth_status is None
-                and status == 429 and code == QUOTA_EXHAUSTED
+                and status == 429 and code == "account_unavailable"
                 and last_failure is not None
                 and last_failure.diagnostic_code == "local_account_cooldown"
                 and last_failure.source == "gateway"
@@ -870,7 +888,7 @@ class Gateway:
                 diagnostic_code="local_account_cooldown" if local_cooldown else None,
                 source="gateway" if local_cooldown else None,
                 upstream_attempted=(req.diagnostics.upstream_attempted
-                                    if local_cooldown or code == "no_provider_available" else None),
+                                    if code in {"account_unavailable", "no_provider_available"} else None),
             )
 
         # 每圈每 provider 至多一次，由排除集自然收敛到 NoProviderAvailable。
@@ -966,7 +984,26 @@ class Gateway:
                 failed_class[decision.provider.id] = exc.error_class
                 if exc.source != "gateway" and exc.reason != "quota_reserved_away":
                     upstream_retryable_classes.add(exc.error_class)
-                if exc.error_class == QUOTA_EXHAUSTED and decision.provider.is_plan:
+                if exc.error_class == CAPACITY_SHED:
+                    capacity_seen = True
+                    quota_exhausted.clear()
+                other_plan_pending = any(
+                    spec.is_plan
+                    and spec.id != decision.provider.id
+                    and spec.id not in (round_tried | no_retry)
+                    for spec, _ in self.router.cfg.candidates(req.model_alias)
+                )
+                if decision.provider.is_plan and not capacity_seen and not other_plan_pending and (
+                    exc.all_accounts_exhausted
+                    or (
+                        exc.error_class == QUOTA_EXHAUSTED
+                        and not exc.account_scoped
+                    )
+                ):
+                    # CPA 的 all_accounts_exhausted 是结构化的全池额度证据；
+                    # 即使本次只是在本地命中已知 quota cooldown，也要把证据
+                    # 传给 Router，但保留 account_unavailable/local diagnostic，
+                    # 这样没有 PAYG 时不会伪装成已发出上游请求的 429。
                     quota_exhausted.add(decision.provider.id)
                 # 只有明确的瞬时类允许跨轮再探；鉴权、真实额度、削峰以及
                 # 请求/响应本身的问题都留在本请求的 no_retry 集合中。
@@ -975,7 +1012,7 @@ class Gateway:
                 attempts.append(_attempt_reason(decision.provider.id, exc))
                 # CPA 的单账号失败已在账号亲和层记录；即使账号池最终耗尽，
                 # 也不能把该账号的 Retry-After / breaker 语义提升到整个 provider。
-                if not exc.account_scoped:
+                if not exc.account_scoped and exc.reason != "quota_reserved_away":
                     self.router.on_error(
                         decision.provider, exc.error_class, exc.retry_after_s
                     )
@@ -1081,6 +1118,7 @@ class Gateway:
         max_failures = max(1, len(self._cpa_accounts(spec)))
         failures = 0
         tried_prefixes: set[str] = set()
+        exhausted_prefixes: set[str] = set()
         session_key = scope_key(req.session_id, req.model_alias)
         role = _request_role(req)
         last_exc: _Retryable | None = None
@@ -1112,6 +1150,20 @@ class Gateway:
             )
 
             if choice.prefix is None:
+                if choice.all_accounts_exhausted:
+                    # 所有账号都有明确 quota 证据时，不能把长冷却伪装成
+                    # account_unavailable；这是唯一允许外层打开 PAYG 闸门的 CPA
+                    # 本地判定。capacity/rate-limit/unknown 不会设置此字段。
+                    exhausted = _Retryable(
+                        "cpa_all_accounts_exhausted", "account_unavailable",
+                        choice.wait_s if choice.wait_s > 0.0 else None,
+                        f"{spec.id}: 所有 CPA 账号额度均已明确耗尽",
+                        status=429,
+                        diagnostic_code="local_account_cooldown", source="gateway",
+                        account_scoped=True,
+                    )
+                    exhausted.all_accounts_exhausted = True
+                    raise exhausted
                 if choice.wait_s > 0.0:
                     # 短冷却（<=120s）由 affinity 返回 wait_s 而不是换号；
                     # 等到期后重选，仍是同一绑定。等待有截止，不把请求挂死。
@@ -1122,10 +1174,9 @@ class Gateway:
                         # 不可用。⛔ 不能报 RATE_LIMIT：它在救援类别里，外层会把它
                         # 从 tried 移除后**再撞同一条腿**（实测 2026-11-09：Opus 的
                         # 额度 5.6 天后重置，每个请求都先在这里空转 0.5~1s 才换腿）。
-                        # 内部仍按额度耗尽控制 ⇒ 不救援、沿用已有 Plan 下沉判据。
-                        # 对外诊断独立标记本地冷却；最终出口还须确认整请求未发送上游。
+                        # 本地冷却不可重撞，也不是允许付费下沉的额度证据。
                         raise _Retryable(
-                            "cpa_wait_timeout", QUOTA_EXHAUSTED,
+                            "cpa_wait_timeout", "account_unavailable",
                             choice.wait_s,
                             f"{spec.id}: 账号冷却 {choice.wait_s:.1f}s 超过渠道超时，"
                             "按本请求不可用换下一条腿",
@@ -1142,11 +1193,10 @@ class Gateway:
                     state.disabled or state.invalid for state in states.values()
                 )
                 raise _Retryable(
-                    "no_cpa_account", AUTH if auth_blocked else QUOTA_EXHAUSTED, None,
+                    "no_cpa_account", AUTH if auth_blocked else "account_unavailable", None,
                     f"{spec.id}: 没有可用 CPA 账号（禁用、耗尽或模型不可用）",
                     status=401 if auth_blocked else 429,
-                    diagnostic_code="local_account_cooldown", source="gateway",
-                    account_scoped=True,
+                    source="gateway", account_scoped=True,
                 )
 
             prefix = choice.prefix
@@ -1171,7 +1221,12 @@ class Gateway:
                 if exc.reason in _CPA_NO_ACCOUNT_FAILOVER:
                     raise
                 exc.account_scoped = True
-                last_exc = exc
+                if exc.error_class == QUOTA_EXHAUSTED:
+                    exhausted_prefixes.add(prefix)
+                    exc.all_accounts_exhausted = len(exhausted_prefixes) == max_failures
+                # 末账号的额度错误不能覆盖同池另一账号的可恢复削峰。
+                if last_exc is None or last_exc.error_class != CAPACITY_SHED:
+                    last_exc = exc
                 # 请求截止只限制本次等待，不改变上游真实的账户恢复时间。
                 cooldown_until = affinity.note_failure(
                     cp.group, prefix, decision.model, exc.error_class,
@@ -1185,11 +1240,12 @@ class Gateway:
                 # 冷却很短，也不能在同一请求内等待后再次撞同一账号。外层路由已经
                 # 将这种失败定义为「本轮不可重撞」，这里必须把语义传递到账号层，
                 # 否则单个健康账号会连续等 15s 重试，最终把 429 误放大为 503。
-                if not transient_wait or exc.error_class == CAPACITY_SHED:
+                if (not transient_wait or exc.error_class == CAPACITY_SHED
+                        or exc.error_class in {QUOTA_EXHAUSTED, AUTH, REGION_BLOCKED}):
                     tried_prefixes.add(prefix)
                 failures += 1
                 if failures >= max_failures:
-                    raise
+                    raise last_exc
                 req.request_context.pop("_cpa_account", None)
                 continue
 
@@ -1443,7 +1499,7 @@ class Gateway:
                 outbound_body["max_tokens"] = MIN_STREAM_REASONING_MAX_TOKENS
         ok, why = self.quota.can_reserve(spec, req.estimated_usage)
         if not ok:
-            raise _Retryable("quota_reserved_away", QUOTA_EXHAUSTED, None, why,
+            raise _Retryable("quota_reserved_away", "quota_reserved_away", None, why,
                              status=429)
         client = await self._client_for(spec)
         rid = self.quota.reserve(spec, req.estimated_usage)
@@ -1629,7 +1685,7 @@ class Gateway:
                     bump += 1
                     ok, why = self.quota.can_reserve(spec, req.estimated_usage)
                     if not ok:
-                        raise _Retryable("quota_reserved_away", QUOTA_EXHAUSTED, None,
+                        raise _Retryable("quota_reserved_away", "quota_reserved_away", None,
                                          why, status=429)
                     rid = self.quota.reserve(spec, req.estimated_usage)
                     continue
@@ -1816,11 +1872,11 @@ class Gateway:
                             yield frame
                         if observer.error is not None:
                             status, eclass = _stream_error_status(observer.error)
-                            raise RuntimeError(f"上游流内错误：{observer.error.text}")
+                            raise _StreamFailure("upstream_error", f"上游流内错误：{observer.error.text}")
                 if translator is not None:
                     final_frames = translator.finish()
                     if not translator.complete and observer.error is None:
-                        raise RuntimeError("上游 SSE 未给出结束事件即断流")
+                        raise _StreamFailure("missing_terminal", "上游 SSE 未给出结束事件即断流")
                     for frame in final_frames:
                         yield frame
                 else:
@@ -1832,13 +1888,13 @@ class Gateway:
                         if event is not None:
                             observer.add(event)
                     if responses_state is not None and not responses_state.terminal and observer.error is None:
-                        raise RuntimeError("Responses SSE 缺少终态；不重放请求")
+                        raise _StreamFailure("missing_terminal", "Responses SSE 缺少终态；不重放请求")
                     if (adapter.protocol in {PROTOCOL_ANTHROPIC, PROTOCOL_OPENAI}
                             and not saw_terminal and observer.error is None):
-                        raise RuntimeError("上游 SSE 缺少终态；不重放请求")
+                        raise _StreamFailure("missing_terminal", "上游 SSE 缺少终态；不重放请求")
                 if observer.error is not None:
                     status, eclass = _stream_error_status(observer.error)
-                    raise RuntimeError(f"上游流内错误：{observer.error.text}")
+                    raise _StreamFailure("upstream_error", f"上游流内错误：{observer.error.text}")
             except asyncio.CancelledError:
                 status, eclass = 499, "cancelled"
                 raise
@@ -1848,7 +1904,7 @@ class Gateway:
             except _TRANSPORT_ERRORS as exc:
                 status, eclass = 502, "server_error"
                 self._log_transport(spec, "stream_mid", exc)
-                raise RuntimeError(f"流式传输中断（provider 已锁定，不再切换）：{exc}") from exc
+                raise _StreamFailure("transport", "流式传输中断（provider 已锁定，不再切换）") from exc
             except Exception:
                 if eclass == "ok":
                     status, eclass = 502, SERVER_ERROR
@@ -1875,7 +1931,12 @@ class Gateway:
                         if usage is None:
                             self._record_headers(spec, resp.headers)
                     elif eclass != "cancelled":
-                        self.router.on_error(spec, eclass)
+                        prefix = req.request_context.get("_cpa_account")
+                        if spec.cliproxy and prefix and self._cpa_affinity is not None:
+                            # 首包之后也只冷却实际失败的账号，不能封住同组并发会话。
+                            self._cpa_affinity.note_failure(spec.cliproxy.group, prefix, model, eclass)
+                        else:
+                            self.router.on_error(spec, eclass)
                     # reason 用**选路时**那一个，⛔ 不要写成字面量 "stream"：这个
                     # 字段是「为什么是它」，写成传输形态等于把病因字段填成噪声
                     # （实测：流式请求在 /admin/health 里一律读成 reason="stream"，
@@ -1938,6 +1999,10 @@ class Gateway:
         """纠正代理包装的认证失效、短暂 OAuth 401 与容量削峰。"""
         if spec.cliproxy is not None and eclass == SERVER_ERROR:
             text = err_text.lower()
+            # CPA 的会话槽削峰有时以 503/session_capacity 返回；它是账号级
+            # 瞬时容量，不是 provider 故障或额度耗尽，必须在本请求内换账号。
+            if "active session limit reached" in text or "session_capacity" in text:
+                return CAPACITY_SHED
             # 单独的 no auth available 也可能是临时冷却。只有明确的内层认证拒绝才按账号隔离。
             if "no auth available" in text and (
                 "refresh_token_invalidated" in text or "last upstream error: unauthorized:" in text
@@ -2167,6 +2232,7 @@ class _Retryable(Exception):
         self.diagnostic_code = diagnostic_code
         self.source = source
         self.account_scoped = account_scoped
+        self.all_accounts_exhausted = False
 
 
 class _Fatal(Exception):
